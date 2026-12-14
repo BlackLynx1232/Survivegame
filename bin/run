@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+project_root="$(cd "$(dirname "$0")/.." && pwd)"
+
+export PATH="/usr/bin:/bin:$PATH"
+export BUNDLE_PATH="$HOME/.local/share/gem/bundle/cruby/3.3.0"
+
+if [[ ! -f "$project_root/rust_engine/target/release/survive_engine.so" ]]; then
+  echo "Rust engine is not built. Run: bash bin/build-rust-engine" >&2
+  exit 1
+fi
+
+cd "$project_root"
+exec /usr/bin/bundle3.3 exec /usr/bin/ruby lib/main.rb

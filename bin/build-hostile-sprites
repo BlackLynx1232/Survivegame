@@ -1,0 +1,78 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require 'chunky_png'
+require 'rexml/document'
+require 'open3'
+
+DIRECTORY = File.expand_path('../assets/sprites', __dir__)
+INK = ChunkyPNG::Color.rgb(27, 31, 35)
+RED = ChunkyPNG::Color.rgb(188, 42, 48)
+WHITE = ChunkyPNG::Color.rgb(242, 238, 222)
+def humanoid(kind, pose)
+  document = REXML::Document.new(File.read(File.join(DIRECTORY, 'player.svg')))
+  group = document.root.elements['g']
+  parts = group.elements.to_a
+  skin, shirt, trousers = {
+    'zombie' => %w[#85a479 #526d68 #414a3e],
+    'skeleton' => %w[#dfd6bd #b9b29f #928a7d],
+    'vampire' => %w[#d6c6c2 #562e42 #252536]
+  }.fetch(kind)
+  skin = '#cf7772' if pose == 'hurt'
+  parts[1].attributes['fill'] = trousers
+  parts[3].attributes['fill'] = shirt
+  parts[7].attributes['fill'] = shirt
+  [5, 6, 9].each { |i| parts[i].attributes['fill'] = skin }
+  if pose == 'walk1'
+    parts[1].attributes['d'] = 'M57 132 51 152 33 163 38 173 51 173 68 160 78 146 84 150 91 175 111 177 113 169 103 161 103 130Z'
+    parts[2].attributes['opacity'] = '0'
+  elsif pose == 'walk2'
+    parts[1].attributes['d'] = 'M57 132 56 160 46 170 46 177 65 177 77 151 82 147 91 160 109 173 123 172 123 164 108 151 103 130Z'
+    parts[2].attributes['opacity'] = '0'
+  end
+  if pose == 'attack'
+    parts[3].attributes['d'] = 'M48 91 35 100 29 128 38 135 50 114 56 136 101 136 108 113 129 94 136 102 120 124 105 91Z'
+    parts[4].attributes['opacity'] = '0'
+    parts[5].attributes['d'] = 'M30 127 26 137 30 142 37 141 41 132M128 94 132 86 138 87 141 94 136 102Z'
+  end
+  parts[10].attributes['fill'] = kind == 'skeleton' ? '#9a968b' : '#242327'
+  parts[12].attributes['stroke'] = '#bd302c' if kind == 'vampire'
+  if kind == 'skeleton'
+    parts[10].attributes['opacity'] = '0'
+    group.add_element('path', 'd' => 'M64 105Q79 113 96 105M63 113Q79 122 97 113M65 121Q79 130 95 121',
+                              'fill' => 'none', 'stroke' => '#ede7d6', 'stroke-width' => '3')
+  end
+  svg = +''
+  document.write(svg)
+  bytes, errors, status = Open3.capture3('convert', '-background', 'none', 'svg:-', 'png:-', stdin_data: svg)
+  raise "Cannot render #{kind}: #{errors}" unless status.success?
+
+  ChunkyPNG::Image.from_blob(bytes)
+end
+
+def spider(pose)
+  image = ChunkyPNG::Image.new(32, 32, ChunkyPNG::Color::TRANSPARENT)
+  body = pose == 'hurt' ? ChunkyPNG::Color.rgb(168, 70, 72) : ChunkyPNG::Color.rgb(65, 53, 65)
+  shift = pose == 'walk1' ? -3 : pose == 'walk2' ? 3 : 0
+  legs = [[4, 8 + shift, 12, 16], [27, 8 - shift, 20, 16],
+          [2, 17 - shift, 12, 20], [29, 17 + shift, 20, 20],
+          [4, 27 + shift, 12, 23], [27, 27 - shift, 20, 23]]
+  legs.each { |x1, y1, x2, y2| image.line(x1, y1.clamp(0, 31), x2, y2, INK) }
+  image.circle(16, 19, 8, INK, body)
+  image.rect(11, 15, 13, 17, RED, RED)
+  image.rect(19, 15, 21, 17, RED, RED)
+  image.line(12, 22, 20, 22, WHITE) if pose == 'attack'
+  image
+end
+
+%w[zombie skeleton spider vampire].each do |kind|
+  %w[idle walk1 walk2 attack hurt death].each do |pose|
+    base_pose = pose == 'death' ? 'hurt' : pose
+    image = kind == 'spider' ? spider(base_pose) : humanoid(kind, base_pose)
+    image = image.rotate_right if pose == 'death'
+    %w[left right].each do |direction|
+      frame = direction == 'left' ? image.flip_horizontally : image
+      frame.save(File.join(DIRECTORY, "#{kind}_#{direction}_#{pose}.png"))
+    end
+  end
+end

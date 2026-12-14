@@ -1,0 +1,368 @@
+# frozen_string_literal: true
+
+require 'json'
+require_relative 'survive_engine'
+require_relative 'inventory_layout'
+require_relative 'save_database'
+require_relative 'world_clock'
+require_relative 'climate'
+
+class GameSession
+  HOTBAR_FOOD_ACTIONS = { 'apples' => 'eat_apples', 'berries' => 'eat_berries',
+                          'raw_meat' => 'eat_raw_meat', 'cooked_meat' => 'eat_cooked_meat' }.freeze
+
+  attr_reader :state, :clock
+
+  def initialize(world)
+    @keep_inventory = world.fetch('settings', {}).fetch('keep_inventory', false)
+    @difficulty = world.fetch('settings', {}).fetch('difficulty', 'Нормальная')
+    @hostile_density = world.fetch('settings', {}).fetch('hostile_mobs', 'Обычно')
+    @clock = WorldClock.new(world.fetch('settings', {}))
+    @path = File.join(world.fetch('directory'), 'game-state.json')
+    @world_id = world.fetch('id')
+    @database = SaveDatabase.new(world.fetch('database_path', File.join(world.fetch('directory'), 'save.sqlite3')))
+    @database.open_session(@world_id) do |token|
+      @save_token = token
+      load_initial_state(world)
+    end
+  end
+
+  def load_initial_state(world)
+    saved = @database.load_state(@world_id)
+    if saved || File.exist?(@path)
+      loaded = JSON.parse(saved || File.read(@path))
+      clock_migrated = !loaded.key?('world_seconds')
+      loaded['world_seconds'] = @clock.initial_seconds if clock_migrated
+      @clock.at(loaded.fetch('world_seconds'))
+      totals = loaded.fetch('inventory')
+      migrated = false
+      loaded.fetch('drops', []).each do |drop|
+        items = drop.fetch('items')
+        (InventoryLayout::ITEMS - items.keys).each { |item| items[item] = 0; migrated = true }
+      end
+      if totals.is_a?(Hash) && (InventoryLayout::LEGACY_ITEMS - totals.keys).empty? &&
+         (totals.keys - InventoryLayout::ITEMS).empty?
+        (InventoryLayout::ITEMS - totals.keys).each { |item| totals[item] = 0; migrated = true }
+      end
+      layout = if loaded.key?('inventory_layout')
+                 loaded.fetch('inventory_layout')
+               else
+                 InventoryLayout.from_totals(totals)
+               end
+      if layout.is_a?(Hash) && layout.keys.sort == %w[craft cursor selected_hotbar slots]
+        layout['offhand'] = [nil]
+        migrated = true
+      end
+      InventoryLayout.validate!(layout, totals)
+      inspected = engine_action(loaded, 'inspect')
+      InventoryLayout.validate!(layout, inspected.fetch('inventory'))
+      inspected['inventory_layout'] = layout
+      validate_drops!(inspected.fetch('drops', []))
+      record_death!(inspected) if inspected.fetch('health').zero? && !inspected['death_recorded']
+      save!(inspected) if !saved || migrated || clock_migrated || inspected != loaded || !@database.partitioned?(@world_id)
+      @state = deep_freeze(inspected)
+    else
+      id = world.fetch('id')
+      raise ArgumentError, 'invalid world identifier' unless /\A[0-9a-f]{16}\z/.match?(id)
+
+      state = if world.key?('generation_seed')
+                JSON.parse(SurviveEngine.new_configured_game(world.fetch('generation_seed'), JSON.generate(world.fetch('settings'))))
+              else
+                JSON.parse(SurviveEngine.new_game(id.to_i(16)))
+              end
+      state['world_seconds'] = @clock.initial_seconds
+      state['inventory_layout'] = InventoryLayout.from_totals(state.fetch('inventory'))
+      save!(state)
+      @state = deep_freeze(state)
+    end
+  end
+  private :load_initial_state
+
+  def perform(action, spawn_bounds: nil)
+    check_save
+    input = @state
+    if action == 'tick' && spawn_bounds
+      input = @state.merge('spawn_context' => spawn_bounds.merge(
+        'night' => @clock.at(@state.fetch('world_seconds')).fetch(:part) == 'Ночь',
+        'difficulty' => @difficulty, 'density' => @hostile_density
+      ))
+    end
+    updated = engine_action(input, action)
+    layout = copy(inventory_layout)
+    selected = layout.fetch('slots')[layout.fetch('selected_hotbar')]
+    if selected && HOTBAR_FOOD_ACTIONS[selected['item']] == action
+      reconcile_selected_food!(layout, selected, updated)
+    else
+      InventoryLayout.reconcile!(layout, @state.fetch('inventory'), updated.fetch('inventory'))
+    end
+    updated['inventory_layout'] = layout
+    commit!(updated)
+  end
+
+  def inventory_layout
+    @state.fetch('inventory_layout')
+  end
+
+  def inventory_click(area, index, button:)
+    updated = copy(@state)
+    InventoryLayout.click!(updated.fetch('inventory_layout'), area, index, button)
+    commit!(updated)
+  end
+
+  def inventory_distribute(targets)
+    updated = copy(@state)
+    layout = updated.fetch('inventory_layout')
+    targets.uniq.each do |area, index|
+      break unless layout['cursor']
+
+      InventoryLayout.click!(layout, area, index, :right)
+    end
+    commit!(updated)
+  end
+
+  def select_hotbar(index)
+    raise ArgumentError, 'invalid hotbar index' unless index.is_a?(Integer) && index.between?(0, 8)
+
+    updated = copy(@state)
+    updated.fetch('inventory_layout')['selected_hotbar'] = index
+    commit!(updated)
+  end
+
+  def use_selected_for(action, item)
+    layout = inventory_layout
+    index = layout.fetch('selected_hotbar')
+    stack = layout.fetch('slots')[index]
+    return false unless stack && stack['item'] == item
+
+    updated = engine_action(@state, action)
+    expected = @state.fetch('inventory').dup
+    expected[item] -= 1
+    raise ArgumentError, "unexpected Rust #{action} result" unless updated.fetch('inventory') == expected
+
+    detached = copy(layout)
+    selected = detached.fetch('slots')[index]
+    selected['count'] -= 1
+    detached['slots'][index] = nil if selected['count'].zero?
+    updated['inventory_layout'] = detached
+    commit!(updated)
+  end
+
+  def use_selected_hotbar
+    return false if @state.fetch('health').zero?
+
+    slot = inventory_layout.fetch('slots')[inventory_layout.fetch('selected_hotbar')]
+    action = slot && HOTBAR_FOOD_ACTIONS[slot.fetch('item')]
+    return false unless action
+
+    perform(action)
+  end
+
+  def held_food
+    layout = inventory_layout
+    index = layout.fetch('selected_hotbar')
+    stack = layout.fetch('slots')[index]
+    return ['slots', index, stack['item']] if stack && HOTBAR_FOOD_ACTIONS.key?(stack['item'])
+
+    stack = layout.fetch('offhand')[0]
+    ['offhand', 0, stack['item']] if stack && HOTBAR_FOOD_ACTIONS.key?(stack['item'])
+  end
+
+  def use_held_food
+    held = held_food
+    return false unless held && @state.fetch('health').positive?
+    return use_selected_hotbar if held[0] == 'slots'
+
+    updated = engine_action(@state, HOTBAR_FOOD_ACTIONS.fetch(held[2]))
+    expected = @state.fetch('inventory').dup
+    expected[held[2]] -= 1
+    raise ArgumentError, 'unexpected Rust held food result' unless updated.fetch('inventory') == expected
+
+    layout = copy(inventory_layout)
+    stack = layout.fetch('offhand')[0]
+    stack['count'] -= 1
+    layout['offhand'][0] = nil if stack['count'].zero?
+    updated['inventory_layout'] = layout
+    commit!(updated)
+  end
+
+  def craft_result?
+    !craft_result.nil?
+  end
+
+  def craft_result
+    result = InventoryLayout.recipe_result(inventory_layout)
+    return unless result && @state.fetch('health').positive?
+    return if InventoryLayout::UNIQUE_ITEMS.include?(result) && @state.fetch('inventory').fetch(result).positive?
+
+    result
+  end
+
+  def fill_recipe(result)
+    raise ArgumentError, 'unknown recipe' unless InventoryLayout::RECIPES.key?(result)
+
+    updated = copy(@state)
+    InventoryLayout.fill_recipe!(updated.fetch('inventory_layout'), result)
+    commit!(updated)
+  end
+
+  def craft_from_grid
+    result = craft_result
+    return false unless result && inventory_layout['cursor'].nil?
+
+    matched_recipe = InventoryLayout.recipe_match(inventory_layout).fetch(1)
+    updated = engine_action(@state, result == 'axe' ? 'craft' : "craft_#{result}")
+    expected = @state.fetch('inventory').dup
+    matched_recipe.each_value { |item| expected[item] -= 1 }
+    count = InventoryLayout::RECIPE_OUTPUTS.fetch(result)
+    expected[result] += count
+    raise ArgumentError, 'unexpected Rust crafting result' unless updated.fetch('inventory') == expected
+
+    layout = copy(inventory_layout)
+    matched_recipe.each_key do |index|
+      stack = layout.fetch('craft')[index]
+      stack['count'] -= 1
+      layout['craft'][index] = nil if stack['count'].zero?
+    end
+    layout['cursor'] = { 'item' => result, 'count' => count }
+    updated['inventory_layout'] = layout
+    commit!(updated)
+  end
+
+  def save
+    @database.flush_state(@world_id, @save_token)
+    true
+  end
+
+  # Nonblocking check for UI timers, including while the simulation is paused.
+  def check_save
+    @database.check_save(@world_id, @save_token)
+    true
+  end
+
+  # A failed background write retains the latest snapshot. Fix the underlying
+  # problem, then call this explicitly to retry it.
+  def retry_save
+    @database.retry_state(@world_id, @save_token)
+  end
+
+  def close
+    @database.close_session(@world_id, @save_token)
+  end
+
+  def respawn
+    raise ArgumentError, 'player is alive' unless @state.fetch('health').zero?
+
+    before = copy(@state)
+    record_death!(before) unless before['death_recorded']
+    updated = engine_action(before, 'respawn')
+    updated['inventory_layout'] = before.fetch('inventory_layout')
+    updated['death_recorded'] = false
+    commit!(updated)
+  end
+
+  def collect_drop(index)
+    raise ArgumentError, 'player is dead' if @state.fetch('health').zero?
+    updated = copy(@state)
+    drop = updated.fetch('drops').fetch(index)
+    distance = (drop.fetch('x') - updated.fetch('x')).abs + (drop.fetch('y') - updated.fetch('y')).abs
+    raise ArgumentError, 'drop is out of reach' if distance > 1
+
+    drop.fetch('items').each do |item, count|
+      next if count.zero?
+
+      total = updated.fetch('inventory').fetch(item) + count
+      raise ArgumentError, "too many #{item}" if total > InventoryLayout::MAX_U32
+      if InventoryLayout::UNIQUE_ITEMS.include?(item) && total > 1
+        raise InventoryLayout::FullError, "already carrying #{item}"
+      end
+
+      InventoryLayout.add!(updated.fetch('inventory_layout'), item, count)
+      updated.fetch('inventory')[item] = total
+    end
+    updated.fetch('drops').delete_at(index)
+    commit!(updated)
+  end
+
+  private
+
+  def reconcile_selected_food!(layout, selected, updated)
+    before = @state.fetch('inventory')
+    InventoryLayout.validate!(layout, before)
+    expected = before.dup
+    if @state.fetch('health').positive?
+      expected[selected.fetch('item')] -= 1
+      selected['count'] -= 1
+      layout.fetch('slots')[layout.fetch('selected_hotbar')] = nil if selected['count'].zero?
+    end
+    unless updated.fetch('inventory') == expected
+      raise ArgumentError, 'unexpected Rust selected food result'
+    end
+    InventoryLayout.validate!(layout, expected)
+  end
+
+  def engine_action(state, action)
+    climate = Climate.at(@clock.at(state.fetch('world_seconds')), state.fetch('seed'))
+    input = state.merge('climate_context' => {
+      'temperature' => climate.fetch(:temperature).round, 'frozen' => climate.fetch(:ice) >= 0.65
+    })
+    result = JSON.parse(SurviveEngine.game_action(JSON.generate(input), action))
+    %w[drops death_recorded world_seconds].each { |key| result[key] = copy(state[key]) if state.key?(key) }
+    result['world_seconds'] += 1 if action == 'tick' && state.fetch('health').positive?
+    result
+  end
+
+  def copy(value)
+    JSON.parse(JSON.generate(value))
+  end
+
+  def deep_freeze(value)
+    case value
+    when Hash
+      value.each { |key, item| deep_freeze(key); deep_freeze(item) }
+    when Array
+      value.each { |item| deep_freeze(item) }
+    end
+    value.freeze
+  end
+
+  def commit!(updated)
+    record_death!(updated) if updated.fetch('health').zero? && @state.fetch('health').positive?
+    InventoryLayout.validate!(updated.fetch('inventory_layout'), updated.fetch('inventory'))
+    @database.check_save(@world_id, @save_token)
+    return false if updated == @state
+
+    snapshot = deep_freeze(updated)
+    @database.enqueue_state(@world_id, @save_token, snapshot)
+    @state = snapshot
+    true
+  end
+
+  def record_death!(state)
+    unless @keep_inventory
+      items = state.fetch('inventory')
+      if items.values.any?(&:positive?)
+        state['drops'] ||= []
+        state['drops'] << { 'x' => state.fetch('x'), 'y' => state.fetch('y'), 'items' => items.dup }
+        state['inventory'] = items.transform_values { 0 }
+        state['inventory_layout'] = InventoryLayout.empty
+      end
+    end
+    state['death_recorded'] = true
+  end
+
+  def validate_drops!(drops)
+    raise ArgumentError, 'invalid dropped items' unless drops.is_a?(Array)
+
+    drops.each do |drop|
+      unless drop.is_a?(Hash) && drop['x'].is_a?(Integer) && drop['y'].is_a?(Integer) &&
+             drop['x'].abs <= 1_000_000_000 && drop['y'].abs <= 1_000_000_000
+        raise ArgumentError, 'invalid dropped item position'
+      end
+      InventoryLayout.validate_totals!(drop.fetch('items'))
+    end
+  end
+
+  def save!(state)
+    @database.save_state(@world_id, state)
+  end
+end

@@ -1,0 +1,77 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require 'rexml/document'
+require 'open3'
+
+root = File.expand_path('..', __dir__)
+sprites = File.join(root, 'assets', 'sprites')
+
+def rasterize(sprites, source, name)
+  document = REXML::Document.new(File.read(File.join(sprites, "#{source}.svg")))
+  group = document.root.elements['g']
+  elements = group.elements.to_a
+  yield elements
+  svg = +''
+  document.write(svg)
+  image, errors, status = Open3.capture3('convert', '-background', 'none', 'svg:-', 'png:-', stdin_data: svg)
+  raise "Cannot render #{name}: #{errors}" unless status.success?
+
+  File.binwrite(File.join(sprites, "#{name}.png"), image)
+end
+
+player_legs = {
+  'walk1' => 'M57 132 51 152 33 163 38 173 51 173 68 160 78 146 84 150 91 175 111 177 113 169 103 161 103 130Z',
+  'walk2' => 'M57 132 56 160 46 170 46 177 65 177 77 151 82 147 91 160 109 173 123 172 123 164 108 151 103 130Z'
+}.freeze
+
+%w[down up left right].each do |direction|
+  %w[idle walk1 walk2 action hurt].each do |pose|
+    rasterize(sprites, 'player', "player_#{direction}_#{pose}") do |parts|
+      parts[1].attributes['d'] = player_legs.fetch(pose) if player_legs.key?(pose)
+      parts[2].attributes['opacity'] = '0' if player_legs.key?(pose)
+      if pose == 'action'
+        parts[3].attributes['d'] = 'M48 91 35 100 29 128 38 135 50 114 56 136 101 136 108 113 129 94 136 102 120 124 105 91Z'
+        parts[4].attributes['opacity'] = '0'
+        parts[5].attributes['d'] = 'M30 127 26 137 30 142 37 141 41 132M128 94 132 86 138 87 141 94 136 102Z'
+      end
+      parts[7].attributes['fill'] = '#d96d62' if pose == 'hurt'
+      if direction == 'up'
+        parts[9].attributes['fill'] = '#302b28'
+        parts[10].attributes['d'] = 'M50 54Q40 43 50 30L45 25Q60 25 61 17L67 22Q78 8 85 20L93 15Q98 25 107 25L104 31Q117 37 109 57L108 72Q103 85 80 91 56 84 52 70Z'
+        (11..14).each { |i| parts[i].attributes['opacity'] = '0' }
+      elsif %w[left right].include?(direction)
+        parts[11].attributes['d'] = 'M83 56Q91 52 99 56'
+        parts[12].attributes['d'] = 'M88 62Q94 59 99 62'
+        parts[13].attributes['d'] = 'M103 61 107 72 102 74M89 81Q97 84 103 80'
+        parts[14].attributes['d'] = 'M98 73 101 71'
+      end
+      document_group = parts.first.parent
+      document_group.attributes['transform'] = 'translate(160 0) scale(-1 1)' if direction == 'left'
+    end
+  end
+end
+
+image, errors, status = Open3.capture3('convert', File.join(sprites, 'player_down_idle.png'),
+                                       '-background', 'none', '-rotate', '90', 'png:-')
+raise "Cannot render player death frame: #{errors}" unless status.success?
+
+File.binwrite(File.join(sprites, 'player_dead.png'), image)
+
+animal_legs = {
+  'walk1' => 'M46 109 34 127 40 136 49 136 64 112M94 111 104 128 114 133 119 128 108 106',
+  'walk2' => 'M46 109 50 130 58 136 65 132 65 112M94 111 87 129 95 136 105 134 108 106'
+}.freeze
+
+%w[left right].each do |direction|
+  %w[idle walk1 walk2 graze1 graze2 hurt].each do |pose|
+    rasterize(sprites, 'animal', "animal_#{direction}_#{pose}") do |parts|
+      parts[1].attributes['d'] = animal_legs.fetch(pose) if animal_legs.key?(pose)
+      if pose.start_with?('graze')
+        (5..8).each { |i| parts[i].attributes['transform'] = "translate(0 #{pose == 'graze1' ? 8 : 15})" }
+      end
+      parts[3].attributes['fill'] = '#d79081' if pose == 'hurt'
+      parts.first.parent.attributes['transform'] = 'translate(160 0) scale(-1 1)' if direction == 'left'
+    end
+  end
+end

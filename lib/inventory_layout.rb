@@ -1,0 +1,207 @@
+# frozen_string_literal: true
+
+# Validates and edits a detached, JSON-compatible inventory layout.
+module InventoryLayout
+  ITEMS = %w[wood stone apples berries axe pickaxe planks campfire lighter raw_meat cooked_meat oar boat iron iron_axe iron_pickaxe].freeze
+  UNIQUE_ITEMS = %w[axe pickaxe lighter iron_axe iron_pickaxe].freeze
+  LEGACY_ITEMS = %w[wood stone apples berries axe].freeze
+  RECIPE = { 0 => 'stone', 1 => 'stone', 3 => 'wood', 4 => 'wood', 7 => 'wood' }.freeze
+  RECIPES = {
+    'axe' => RECIPE,
+    'pickaxe' => { 0 => 'stone', 1 => 'stone', 2 => 'stone', 4 => 'wood', 7 => 'wood' }.freeze,
+    'planks' => { 0 => 'wood' }.freeze,
+    'campfire' => { 0 => 'stone', 2 => 'stone', 6 => 'planks', 7 => 'planks', 8 => 'planks' }.freeze,
+    'lighter' => { 0 => 'stone', 3 => 'planks' }.freeze,
+    'oar' => { 1 => 'planks', 4 => 'planks' }.freeze,
+    'boat' => { 0 => 'oar', 3 => 'planks', 5 => 'planks', 6 => 'planks', 7 => 'planks', 8 => 'planks' }.freeze,
+    'iron_axe' => { 0 => 'iron', 1 => 'iron', 3 => 'wood', 4 => 'wood', 7 => 'wood' }.freeze,
+    'iron_pickaxe' => { 0 => 'iron', 1 => 'iron', 2 => 'iron', 4 => 'wood', 7 => 'wood' }.freeze
+  }.freeze
+  RECIPE_OUTPUTS = { 'axe' => 1, 'pickaxe' => 1, 'planks' => 4, 'campfire' => 1, 'lighter' => 1, 'oar' => 1, 'boat' => 1, 'iron_axe' => 1, 'iron_pickaxe' => 1 }.freeze
+  MAX_U32 = (2**32) - 1
+
+  class FullError < StandardError; end
+
+  module_function
+
+  def limit(item)
+    UNIQUE_ITEMS.include?(item) ? 1 : 64
+  end
+
+  def validate_totals!(totals)
+    unless totals.is_a?(Hash) && totals.keys.sort == ITEMS.sort &&
+           totals.all? { |_, n| n.is_a?(Integer) && n.between?(0, MAX_U32) } &&
+           UNIQUE_ITEMS.all? { |item| totals[item] <= 1 }
+      raise ArgumentError, 'invalid inventory totals'
+    end
+  end
+
+  def empty
+    { 'slots' => Array.new(36), 'craft' => Array.new(9), 'offhand' => [nil], 'cursor' => nil, 'selected_hotbar' => 0 }
+  end
+
+  def from_totals(totals)
+    validate_totals!(totals)
+    layout = empty
+    ITEMS.each { |item| add!(layout, item, totals.fetch(item)) }
+    layout
+  end
+
+  def validate!(layout, totals)
+    validate_totals!(totals)
+    unless layout.is_a?(Hash) && layout.keys.sort == %w[craft cursor offhand selected_hotbar slots] &&
+           layout['slots'].is_a?(Array) && layout['slots'].length == 36 &&
+           layout['craft'].is_a?(Array) && layout['craft'].length == 9 &&
+           layout['offhand'].is_a?(Array) && layout['offhand'].length == 1 &&
+           layout['selected_hotbar'].is_a?(Integer) && layout['selected_hotbar'].between?(0, 8)
+      raise ArgumentError, 'invalid inventory layout'
+    end
+
+    counts = ITEMS.to_h { |item| [item, 0] }
+    (layout['slots'] + layout['craft'] + layout['offhand'] + [layout['cursor']]).each do |stack|
+      next if stack.nil?
+
+      unless stack.is_a?(Hash) && stack.keys.sort == %w[count item] &&
+             ITEMS.include?(stack['item']) && stack['count'].is_a?(Integer) &&
+             stack['count'].between?(1, limit(stack['item']))
+        raise ArgumentError, 'invalid inventory stack'
+      end
+      counts[stack['item']] += stack['count']
+    end
+    raise ArgumentError, 'inventory totals do not match layout' unless counts == totals
+
+    true
+  end
+
+  # Outputs go to inventory slots, merging first, never into craft or cursor.
+  def add!(layout, item, count)
+    slots = layout.fetch('slots')
+    slots.each do |stack|
+      next unless stack && stack['item'] == item
+
+      amount = [count, limit(item) - stack['count']].min
+      stack['count'] += amount
+      count -= amount
+    end
+    slots.each_index do |i|
+      break if count.zero?
+      next if slots[i]
+
+      amount = [count, limit(item)].min
+      slots[i] = { 'item' => item, 'count' => amount }
+      count -= amount
+    end
+    raise FullError, "not enough inventory space for #{item}" unless count.zero?
+  end
+
+  # Consume in stable order, including items placed outside the main inventory.
+  def remove!(layout, item, count)
+    [layout.fetch('slots'), layout.fetch('craft'), layout.fetch('offhand')].each do |area|
+      area.each_index do |i|
+        stack = area[i]
+        next unless stack && stack['item'] == item
+
+        amount = [count, stack['count']].min
+        stack['count'] -= amount
+        count -= amount
+        area[i] = nil if stack['count'].zero?
+      end
+    end
+    stack = layout['cursor']
+    if stack && stack['item'] == item
+      amount = [count, stack['count']].min
+      stack['count'] -= amount
+      count -= amount
+      layout['cursor'] = nil if stack['count'].zero?
+    end
+    raise ArgumentError, "not enough #{item} in inventory layout" unless count.zero?
+  end
+
+  def reconcile!(layout, before, after)
+    validate!(layout, before)
+    validate_totals!(after)
+    ITEMS.each { |item| remove!(layout, item, before[item] - after[item]) if before[item] > after[item] }
+    ITEMS.each { |item| add!(layout, item, after[item] - before[item]) if after[item] > before[item] }
+    validate!(layout, after)
+  end
+
+  def recipe?(layout)
+    recipe_result(layout) == 'axe'
+  end
+
+  def recipe_result(layout)
+    recipe_match(layout)&.first
+  end
+
+  def recipe_match(layout)
+    cells = layout.fetch('craft')
+    RECIPES.each do |result, recipe|
+      [false, true].each do |mirror|
+        points = recipe.map { |index, item| [mirror ? 2 - index % 3 : index % 3, index / 3, item] }
+        min_x, max_x = points.map(&:first).minmax
+        min_y, max_y = points.map { |point| point[1] }.minmax
+        (0..(2 - (max_y - min_y))).each do |dy|
+          (0..(2 - (max_x - min_x))).each do |dx|
+            pattern = points.to_h { |x, y, item| [(y - min_y + dy) * 3 + x - min_x + dx, item] }
+            if cells.each_with_index.all? { |stack, index| stack&.fetch('item') == pattern[index] }
+              return [result, pattern]
+            end
+          end
+        end
+      end
+    end
+    nil
+  end
+
+  def fill_recipe!(layout, result)
+    recipe = RECIPES.fetch(result)
+    layout.fetch('craft').each do |stack|
+      add!(layout, stack.fetch('item'), stack.fetch('count')) if stack
+    end
+    layout['craft'] = Array.new(9)
+    recipe.each do |index, item|
+      slots = layout.fetch('slots')
+      slot_index = slots.index { |stack| stack && stack['item'] == item }
+      raise ArgumentError, "not enough #{item} for recipe" unless slot_index
+
+      slots[slot_index]['count'] -= 1
+      slots[slot_index] = nil if slots[slot_index]['count'].zero?
+      layout['craft'][index] = { 'item' => item, 'count' => 1 }
+    end
+  end
+
+  def click!(layout, area, index, button)
+    raise ArgumentError, 'invalid inventory area' unless %w[slots craft offhand].include?(area)
+    cells = layout.fetch(area)
+    raise ArgumentError, 'invalid inventory index' unless index.is_a?(Integer) && index.between?(0, cells.length - 1)
+    raise ArgumentError, 'invalid inventory button' unless %i[left right].include?(button)
+
+    slot = cells[index]
+    cursor = layout['cursor']
+    if button == :left
+      if cursor.nil? || slot.nil?
+        cells[index], layout['cursor'] = cursor, slot
+      elsif cursor['item'] != slot['item']
+        cells[index], layout['cursor'] = cursor, slot
+      else
+        amount = [cursor['count'], limit(slot['item']) - slot['count']].min
+        slot['count'] += amount
+        cursor['count'] -= amount
+        layout['cursor'] = nil if cursor['count'].zero?
+      end
+    elsif cursor.nil? && slot
+      amount = (slot['count'] + 1) / 2
+      layout['cursor'] = { 'item' => slot['item'], 'count' => amount }
+      slot['count'] -= amount
+      cells[index] = nil if slot['count'].zero?
+    elsif cursor && (slot.nil? || (slot['item'] == cursor['item'] && slot['count'] < limit(slot['item'])))
+      if slot
+        slot['count'] += 1
+      else
+        cells[index] = { 'item' => cursor['item'], 'count' => 1 }
+      end
+      cursor['count'] -= 1
+      layout['cursor'] = nil if cursor['count'].zero?
+    end
+  end
+end

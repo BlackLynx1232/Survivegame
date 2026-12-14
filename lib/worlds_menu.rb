@@ -1,0 +1,1640 @@
+# frozen_string_literal: true
+
+require_relative 'survive_engine'
+require_relative 'locale_catalog'
+require_relative 'settings_window'
+require_relative 'world_manager'
+require_relative 'world_editor'
+require_relative 'seed_editor'
+require_relative 'season_palette'
+require_relative 'game_session'
+require_relative 'key_bindings'
+require_relative 'game_inventory_view'
+require_relative 'game_motion'
+require_relative 'mob_scenario'
+require_relative 'ground_texture' if RUBY_PLATFORM.include?('linux')
+require 'chunky_png'
+
+class WorldsMenu
+  include Glimmer
+  include GameInventoryView
+  include GameMotion
+  include MobScenario
+
+  GAME_MODES = ['Выживание', 'Творческий', 'Приключение'].freeze
+  DIFFICULTIES = ['Мирная', 'Лёгкая', 'Нормальная', 'Сложная'].freeze
+  WORLD_TYPES = ['Обычный', 'Плоский', 'Большие биомы', 'Усиленный'].freeze
+  SEASON_NAMES = SurviveEngine.season_names.freeze
+  SEASONS = SEASON_NAMES.to_h do |season|
+    [season, SurviveEngine.months_for_season(season).freeze]
+  end.freeze
+  RESOURCE_LEVELS = %w[Мало Обычно Много].freeze
+  SEASON_DEFAULT = SurviveEngine.default_duration('season')
+  EAT_HOLD_DURATION = 1.0
+  DAY_PART_DEFAULT = SurviveEngine.default_duration('day_part')
+  DAY_PARTS = %w[Утро День Вечер Ночь].freeze
+  DAY_ICONS = { 'Утро' => :sunrise, 'День' => :sun, 'Вечер' => :sunset, 'Ночь' => :moon }.freeze
+  SEASON_ICONS = { 'Весна' => :flower, 'Лето' => :sun, 'Осень' => :leaf, 'Зима' => :snowflake }.freeze
+  MONTH_ICONS = {
+    'Март' => :flower, 'Апрель' => :flower, 'Май' => :flower,
+    'Июнь' => :sun, 'Июль' => :sun, 'Август' => :sun,
+    'Сентябрь' => :leaf, 'Октябрь' => :leaf, 'Ноябрь' => :leaf,
+    'Декабрь' => :snowflake, 'Январь' => :snowflake, 'Февраль' => :snowflake
+  }.freeze
+  LOGO_SOURCE_PATH = File.expand_path('../Survive-menu.png', __dir__).freeze
+  ICON_SIZE = 18
+  GROUND_TEXTURE_PATH = File.expand_path('../assets/textures/aerial-grass-rock.png', __dir__).freeze
+  BARK_TEXTURE_PATH = File.expand_path('../assets/textures/bark.png', __dir__).freeze
+  ROCK_TEXTURE_PATH = File.expand_path('../assets/textures/rock.png', __dir__).freeze
+  ANIMATED_SPRITES = (%w[down up left right].product(%w[idle walk1 walk2 action hurt])
+    .map { |direction, pose| "player_#{direction}_#{pose}" } +
+    %w[left right].product(%w[idle walk1 walk2 graze1 graze2 hurt])
+    .map { |direction, pose| "animal_#{direction}_#{pose}" } +
+    %w[zombie skeleton spider vampire].product(%w[left right], %w[idle walk1 walk2 attack hurt death])
+    .map { |kind, direction, pose| "#{kind}_#{direction}_#{pose}" } + ['player_dead']).freeze
+  SPRITE_PATHS = (%w[player animal tree bush stone wood apples berries axe pickaxe planks campfire
+                     campfire_lit lighter raw_meat cooked_meat oar boat iron_ore iron iron_axe iron_pickaxe
+                     tree_autumn tree_winter tree_spring tree_bare zombie skeleton spider vampire] +
+                  ANIMATED_SPRITES).to_h do |name|
+    [name, File.expand_path("../assets/sprites/#{name}.png", __dir__).freeze]
+  end.freeze
+  ICON_EMOJI = {
+    flower: '🌸', sun: '☀️', sunrise: '🌅', sunset: '🌇', leaf: '🍂',
+    snowflake: '❄️', moon: '🌙', resource_low: '📉', resource_normal: '🌿',
+    resource_high: '✨', campfire: '🔥', hammer: '🔨', compass: '🧭',
+    globe: '🌍', flat_world: '🟩', mountains: '⛰️', peaks: '🏔️',
+    structure: '🏠', chest: '🎁', dice: '🎲', tree: '🌳', food: '🍎',
+    ore: '💎', paw: '🐾', monster: '👹', minus: '➖', plus: '➕',
+    back: '↩️', balance: '⚖️', play: '▶️', settings: '⚙️',
+    delete: '🗑️', world: '🌎', video: '📺', audio: '🔊',
+    controls: '🎮', accessibility: '♿'
+  }.freeze
+  ICON_PATHS = ICON_EMOJI.keys.to_h do |icon|
+    [icon, File.expand_path("../assets/icons/#{icon}.png", __dir__).freeze]
+  end.freeze
+  RESOURCE_LEVEL_ICONS = { 'Мало' => :resource_low, 'Обычно' => :resource_normal, 'Много' => :resource_high }.freeze
+  SETTING_ICONS = {
+    game_mode: { 'Выживание' => :campfire, 'Творческий' => :hammer, 'Приключение' => :compass },
+    world_type: { 'Обычный' => :globe, 'Плоский' => :flat_world, 'Большие биомы' => :mountains, 'Усиленный' => :peaks },
+    tree_resources: :tree,
+    food_resources: :food,
+    mineral_resources: :ore,
+    friendly_mobs: :paw,
+    hostile_mobs: :monster
+  }.freeze
+  DIFFICULTY_COLORS = {
+    'Мирная' => [235, 239, 239],
+    'Лёгкая' => [115, 205, 126],
+    'Нормальная' => [242, 194, 69],
+    'Сложная' => [220, 79, 74]
+  }.freeze
+
+  COLORS = {
+    background: [16, 77, 61],
+    background_deep: [11, 58, 47],
+    background_light: [27, 98, 76],
+    panel: [21, 86, 68],
+    panel_edge: [58, 133, 104],
+    text: [239, 246, 239],
+    muted: [174, 202, 185],
+    accent: [145, 207, 165],
+    button: [104, 112, 108],
+    button_edge: [174, 183, 176],
+    disabled: [75, 88, 81],
+    selected: [169, 178, 171],
+    selected_text: [25, 59, 43]
+  }.freeze
+
+  attr_accessor :canvas, :native_icon_overlay, :logo_path
+  attr_reader :raster_positions
+
+  def initialize(key_bindings: KeyBindings.new)
+    @screen = :main
+    @locale = LocaleCatalog.new
+    @logo_path = nil
+    @season = 'Осень'
+    @month = 'Сентябрь'
+    @start_time = 'Утро'
+    @settings = {
+      game_mode: 'Выживание',
+      difficulty: 'Нормальная',
+      world_type: 'Обычный',
+      structures: true,
+      bonus_chest: false,
+      keep_inventory: false,
+      seed: 'Случайный',
+      tree_resources: 'Обычно',
+      food_resources: 'Обычно',
+      mineral_resources: 'Обычно',
+      friendly_mobs: 'Обычно',
+      hostile_mobs: 'Обычно'
+    }
+    @season_durations = SEASONS.keys.to_h { |season| [season, SEASON_DEFAULT] }
+    @day_durations = DAY_PARTS.to_h { |part| [part, DAY_PART_DEFAULT] }
+    @hit_targets = []
+    @world_manager = WorldManager.new
+    @selected_world_id = nil
+    @world_page = 0
+    @key_bindings = key_bindings
+    @game_overlay = nil
+    @binding_action = nil
+    @mouse_x = @mouse_y = 0
+    @settings_window = SettingsWindow.new(
+      on_back: -> { @screen = :main },
+      translator: ->(text) { @locale.translate(text) },
+      on_language_change: ->(language) { @locale.language = language },
+      languages: LocaleCatalog::LANGUAGE_FILES.keys,
+      selected_language: @locale.language
+    )
+  end
+
+  def draw(params)
+    @width = params[:area_width]
+    @height = params[:area_height]
+    @hit_targets = []
+    @raster_positions = []
+    if @screen == :game
+      @rendered_overlay = @game_overlay
+      @draw_context = params[:context]
+      begin
+        draw_game_screen
+        if @game_overlay
+          @hit_targets.clear
+          @game_overlay == :inventory ? draw_inventory_overlay : draw_game_overlay
+        end
+        draw_text(format('FPS: %.0f', SurviveEngine.frame_rate), 10, 135, 90, size: 11, shade: :text)
+      ensure
+        @draw_context = nil
+      end
+      return
+    end
+    rectangle(0, 0, @width, @height) { fill rgb(:background) }
+    draw_background_accents
+    draw_top_bar
+
+    case @screen
+    when :main then draw_main_screen
+    when :worlds then draw_worlds_screen
+    when :create then draw_create_screen
+    when :settings then draw_settings_screen
+    end
+  end
+
+  def handle_click(x, y, button: 1)
+    return if @screen == :game && @rendered_overlay != @game_overlay
+    if @screen == :settings
+      @settings_window.handle_click(x, y)
+      @canvas&.queue_redraw_all
+      return
+    end
+
+    if button == 3 && @screen == :game && @game_overlay.nil?
+      if @game_session.state['in_boat'] && player_hit?(x, y)
+        if shore_available?(@game_session.state)
+          perform_game_action('leave_boat')
+        else
+          warn 'Boat action unavailable: no free shore'
+        end
+      elsif !hit_target(x, y) && !player_hit?(x, y)
+        interact_with_fire(x, y)
+      end
+      @canvas&.queue_redraw_all
+      return
+    end
+    return if button != 1 && (button != 3 || @game_overlay != :inventory)
+
+    @mouse_button = button
+    target = hit_target(x, y)
+    if target
+      target.fetch(:action).call
+    elsif @screen == :game && @game_overlay.nil? && button == 1
+      harvest_at(x, y)
+    end
+    @canvas&.queue_redraw_all
+  end
+
+  def handle_mouse_down(x, y, button)
+    @mouse_x, @mouse_y = x, y
+    if button == 3 && @screen == :game && @game_overlay == :inventory && @rendered_overlay == :inventory &&
+       @game_session.inventory_layout['cursor']
+      target = hit_target(x, y)
+      slot = target && target[:inventory_slot]
+      @right_drag = slot && slot.first != 'result' ? [slot] : []
+      return
+    end
+    if button == 3 && @screen == :game && @game_overlay.nil? && @rendered_overlay.nil? &&
+       !@game_session.state['in_boat'] &&
+       !hit_target(x, y) && player_hit?(x, y)
+      held = @game_session.held_food
+      if held &&
+         @game_session.state.fetch('health').positive? && @game_session.state.fetch('hunger') < 100
+        @eating = { started_at: Process.clock_gettime(Process::CLOCK_MONOTONIC),
+                    held: held }
+        @canvas&.queue_redraw_all
+      end
+      return
+    end
+    return unless @screen == :game && @game_overlay == :inventory && @rendered_overlay == :inventory && button == 1
+
+    target = hit_target(x, y)
+    return unless target && target[:inventory_slot]
+
+    cursor_empty = @game_session.inventory_layout['cursor'].nil?
+    @drag_origin = target[:inventory_slot]
+    handle_click(x, y, button: button)
+    @drag_can_drop = cursor_empty && !@game_session.inventory_layout['cursor'].nil?
+  end
+
+  def handle_mouse_up(x, y, button)
+    @mouse_x, @mouse_y = x, y
+    if button == 3 && @right_drag
+      targets = @right_drag
+      @right_drag = nil
+      if @screen == :game && @game_overlay == :inventory && @rendered_overlay == :inventory
+        target = hit_target(x, y)
+        slot = target && target[:inventory_slot]
+        targets << slot if slot && slot.first != 'result' && !targets.include?(slot)
+        inventory_operation { @game_session.inventory_distribute(targets) }
+        @canvas&.queue_redraw_all
+      end
+      return
+    end
+    if button == 3 && @eating
+      @eating = nil
+      @canvas&.queue_redraw_all
+      return
+    end
+    if @drag_origin
+      target = hit_target(x, y)
+      origin = @drag_origin
+      can_drop = @drag_can_drop
+      @drag_origin = nil
+      @drag_can_drop = nil
+      if button == 1 && can_drop && target && target[:inventory_slot] &&
+         target[:inventory_slot] != origin && target[:inventory_slot].first != 'result'
+        handle_click(x, y, button: button)
+      else
+        @canvas&.queue_redraw_all
+      end
+      return
+    end
+    handle_click(x, y, button: button)
+  end
+
+  def handle_mouse_move(x, y)
+    @mouse_x, @mouse_y = x, y
+    if @right_drag && @screen == :game && @game_overlay == :inventory && @rendered_overlay == :inventory
+      target = hit_target(x, y)
+      slot = target && target[:inventory_slot]
+      @right_drag << slot if slot && slot.first != 'result' && !@right_drag.include?(slot)
+    end
+    if @eating && !player_hit?(x, y)
+      @eating = nil
+      @canvas&.queue_redraw_all
+    end
+    @canvas&.queue_redraw_all if @screen == :game && @game_overlay == :inventory && @game_session.inventory_layout['cursor']
+  end
+
+  def handle_focus_lost
+    stop_movement
+    @right_drag = nil
+    @eating = nil
+    @drag_origin = nil
+    @drag_can_drop = nil
+    @inventory_key_held = nil
+    @canvas&.queue_redraw_all if @screen == :game
+  end
+
+  def handle_mouse_wheel(x, y, steps)
+    return unless @screen == :settings
+
+    @settings_window.handle_mouse_wheel(x, y, steps)
+    @canvas&.queue_redraw_all
+  end
+
+  def handle_key(event)
+    return false unless @screen == :game
+    return true if @game_overlay == :save_error
+
+    show_death_if_needed
+    return true if @game_overlay == :death
+
+    update_run_modifier(event)
+    key = event[:ext_key]&.to_s
+    key = event[:key].to_s.downcase if key.nil? || key.empty?
+    if @key_bindings.action_for(key) == 'inventory' && (@game_overlay.nil? || @game_overlay == :inventory)
+      return true if @inventory_key_held == key
+
+      @inventory_key_held = key
+    end
+    if key == 'escape' || key == "\e"
+      stop_movement
+      @right_drag = nil
+      @eating = nil
+      @drag_origin = nil
+      if @binding_action
+        @binding_action = nil
+      elsif @game_overlay == :inventory
+        @game_overlay = nil
+      elsif @game_overlay == :controls
+        @game_overlay = :pause
+      else
+        @game_overlay = @game_overlay ? nil : :pause
+      end
+      @canvas&.queue_redraw_all
+      return true
+    end
+    if @game_overlay
+      if @game_overlay == :inventory && @key_bindings.action_for(key) == 'inventory'
+        @right_drag = nil
+        @drag_origin = nil
+        @game_overlay = nil
+        @canvas&.queue_redraw_all
+        return true
+      end
+      if @binding_action && key.match?(/\A[a-z0-9]\z/)
+        begin
+          @key_bindings.assign(@binding_action, key)
+          @binding_action = nil
+        rescue SystemCallError, IOError => error
+          msg_box(@locale.translate('Ошибка сохранения управления'), error.message)
+        end
+        @canvas&.queue_redraw_all
+      end
+      return true
+    end
+    action = @key_bindings.action_for(key)
+    if action == 'inventory'
+      stop_movement
+      @eating = nil
+      @game_overlay = :inventory
+      @canvas&.queue_redraw_all
+      return true
+    end
+    if !action && key.match?(/\A[1-9]\z/)
+      inventory_operation { @game_session.select_hotbar(key.to_i - 1) }
+      @canvas&.queue_redraw_all
+      return true
+    end
+    return false unless action
+
+    if MOVEMENT_ACTIONS.include?(action)
+      movement_key_down(key, action)
+    elsif action == 'gather'
+      state = @game_session.state
+      resource = state.fetch('entities').find do |entity|
+        %w[bush stone].include?(entity['kind']) &&
+          (entity.fetch('x') - state.fetch('x')).abs + (entity.fetch('y') - state.fetch('y')).abs <= 1
+      end
+      resource ? perform_resource_action(resource) : perform_game_action('gather')
+    else
+      perform_game_action(action)
+    end
+    @canvas&.queue_redraw_all
+    true
+  end
+
+  private
+
+  def hit_target(x, y)
+    @hit_targets.reverse.find { |item| x.between?(item[:x], item[:x] + item[:width]) && y.between?(item[:y], item[:y] + item[:height]) }
+  end
+
+  public
+
+  def update_game(now = Process.clock_gettime(Process::CLOCK_MONOTONIC))
+    return if check_background_save_failed(now)
+
+    show_death_if_needed if @screen == :game
+    update_animation(now)
+    update_world_time(now)
+    show_death_if_needed if @screen == :game
+    update_mob_animation(now)
+    update_ambient_animation(now)
+    return unless @eating
+
+    unless @screen == :game && @game_overlay.nil? && @game_session.held_food == @eating[:held] &&
+           @game_session.state.fetch('health').positive? &&
+           @game_session.state.fetch('hunger') < 100
+      @eating = nil
+      @canvas&.queue_redraw_all
+      return
+    end
+    @canvas&.queue_redraw_all
+    return if now - @eating.fetch(:started_at) < EAT_HOLD_DURATION
+
+    begin
+      @game_session.use_held_food
+      @eating[:started_at] = now
+      @canvas&.queue_redraw_all
+    rescue StandardError => error
+      @eating = nil
+      msg_box(@locale.translate('Ошибка сохранения игры'), error.message)
+    end
+  end
+
+  def save_before_close
+    @game_session.save if @screen == :game && @game_session
+    true
+  rescue StandardError => error
+    msg_box(@locale.translate('Ошибка сохранения игры'), error.message)
+    false
+  end
+
+  private
+
+  def check_background_save_failed(now)
+    return false unless @screen == :game && @game_session&.respond_to?(:check_save)
+    return true if @game_overlay == :save_error
+
+    @game_session.check_save
+    false
+  rescue StandardError => error
+    stop_movement
+    @eating = nil
+    @right_drag = nil
+    @drag_origin = nil
+    @overlay_before_save_error = @game_overlay
+    @game_overlay = :save_error
+    @save_error_message = error.message
+    @world_tick_at = nil
+    pause_mob_animation(now)
+    @canvas&.queue_redraw_all
+    true
+  end
+
+  def retry_background_save
+    @game_session.retry_save
+    @save_error_message = nil
+    @simulation_failed = false
+    @game_overlay = @overlay_before_save_error
+    @overlay_before_save_error = nil
+    @world_tick_at = nil
+    @canvas&.queue_redraw_all
+  rescue StandardError => error
+    @save_error_message = error.message
+    @canvas&.queue_redraw_all
+  end
+
+  def update_ambient_animation(now)
+    return unless @screen == :game && @game_session
+
+    active = @game_overlay.nil? || @game_overlay == :inventory
+    state = @game_session.state
+    time = clock_data(state)
+    climate = time && Climate.at(time, state.fetch('seed'))
+    weather_active = active && climate &&
+                     (climate[:weather] != :clear || climate[:falling_leaves].positive?)
+    grazing = active && state.fetch('entities', []).any? { |entity| entity['kind'] == 'animal' && entity['grazing'] }
+    signature = [
+      grazing ? (now / 0.3).floor : nil,
+      @player_hurt_until && now < @player_hurt_until,
+      @player_action_at && now - @player_action_at < 0.24
+    ]
+    changed = @ambient_signature && @ambient_signature != signature
+    @ambient_signature = signature
+    if changed || (weather_active && (!@ambient_redraw_at || now - @ambient_redraw_at >= 1.0 / 15))
+      @ambient_redraw_at = now
+      @canvas&.queue_redraw_all
+    end
+  end
+
+  def show_death_if_needed
+    return unless @game_session && @game_session.state.fetch('health').zero?
+    return if @game_overlay == :death
+
+    stop_movement
+    @eating = nil
+    @drag_origin = nil
+    @right_drag = nil
+    @world_tick_at = nil
+    @game_overlay = :death
+    @canvas&.queue_redraw_all
+  end
+
+  def update_world_time(now)
+    unless @screen == :game && (@game_overlay.nil? || @game_overlay == :inventory) && !@simulation_failed
+      @world_tick_at = nil
+      pause_mob_animation(now) if @screen == :game
+      return
+    end
+
+    resume_mob_animation(now)
+    @world_tick_at ||= now
+    return if now - @world_tick_at < 1.0
+
+    @world_tick_at += 1.0
+    before = @game_session.state
+    bounds = if @game_viewport
+               tile, map_x, map_y = @game_viewport
+               { 'min_x' => ((-map_x) / tile + 0.1).ceil,
+                 'min_y' => ((-map_y) / tile + 0.05).ceil,
+                 'max_x' => ((@width - map_x) / tile - 1.1).floor,
+                 'max_y' => ((@height - map_y) / tile - 1.0).floor }
+             end
+    @game_session.perform('tick', spawn_bounds: bounds)
+    record_player_damage(before, @game_session.state, now)
+    record_mob_movements(before, @game_session.state, now)
+    record_hostile_attacks(before, @game_session.state, now)
+    show_death_if_needed
+    @canvas&.queue_redraw_all
+  rescue StandardError => error
+    @simulation_failed = true
+    msg_box(@locale.translate('Ошибка сохранения игры'), error.message)
+  end
+
+  def interact_with_fire(x, y)
+    return unless @game_viewport
+
+    tile, map_x, map_y = @game_viewport
+    world_x = ((x - map_x) / tile).floor
+    world_y = ((y - map_y) / tile).floor
+    state = @game_session.state
+    return unless (world_x - state.fetch('x')).abs + (world_y - state.fetch('y')).abs == 1
+    return if state.fetch('health').zero?
+
+    fire = state.fetch('fires', []).find { |entry| entry['x'] == world_x && entry['y'] == world_y }
+    boat = state.fetch('boats', []).find { |entry| entry['x'] == world_x && entry['y'] == world_y }
+    layout = @game_session.inventory_layout
+    selected = layout.fetch('slots')[layout.fetch('selected_hotbar')]
+    item = selected && selected.fetch('item')
+    if boat && !state['in_boat']
+      perform_game_action("board_boat:#{world_x}:#{world_y}")
+    elsif !boat && !fire && item == 'boat' && state.fetch('water', []).any? { |wx, wy, _| wx == world_x && wy == world_y } &&
+          !state.fetch('entities').any? { |entity| entity['x'] == world_x && entity['y'] == world_y } && !state['in_boat']
+      perform_selected_action("place_boat:#{world_x}:#{world_y}", item)
+    elsif fire && fire['cooking'] == 0
+      perform_game_action("take_fire:#{world_x}:#{world_y}")
+    elsif !fire && item == 'campfire'
+      if boat || state.fetch('water', []).any? { |wx, wy, _| wx == world_x && wy == world_y } ||
+         state.fetch('entities').any? { |entity| entity['x'] == world_x && entity['y'] == world_y }
+        warn 'Campfire action unavailable: position occupied'
+      else
+        perform_selected_action("place_fire:#{world_x}:#{world_y}", item)
+      end
+
+    elsif fire && item == 'lighter'
+      if fire['lit']
+        warn 'Campfire action unavailable: already lit'
+      else
+        perform_game_action("light_fire:#{world_x}:#{world_y}")
+      end
+    elsif fire && item == 'raw_meat'
+      if !fire['lit'] || !fire['cooking'].nil?
+        warn 'Campfire action unavailable: not ready to cook'
+      else
+        perform_selected_action("cook_fire:#{world_x}:#{world_y}", item)
+      end
+    elsif fire && item.nil?
+      warn 'Campfire action unavailable: no cooked meat'
+    end
+  end
+
+  def shore_available?(state)
+    water = state.fetch('water', []).map { |wx, wy, _| [wx, wy] }
+    occupied = state.fetch('entities').map { |entity| entity.values_at('x', 'y') } +
+               state.fetch('hostiles', []).map { |entity| entity.values_at('x', 'y') } +
+               state.fetch('fires', []).map { |fire| fire.values_at('x', 'y') } +
+               state.fetch('boats', []).map { |boat| boat.values_at('x', 'y') }
+    [[0, -1], [-1, 0], [1, 0], [0, 1]].any? do |dx, dy|
+      x = state.fetch('x') + dx
+      y = state.fetch('y') + dy
+      x.abs <= 1_000_000_000 && y.abs <= 1_000_000_000 &&
+        !water.include?([x, y]) && !occupied.include?([x, y])
+    end
+  end
+
+  def perform_selected_action(action, item)
+    @game_session.use_selected_for(action, item)
+  rescue StandardError => error
+    msg_box(@locale.translate('Ошибка сохранения игры'), error.message)
+  end
+
+  def player_hit?(x, y)
+    return false unless @game_viewport
+
+    tile = @game_viewport.first
+    x.between?(@width / 2.0 - tile * 0.55, @width / 2.0 + tile * 0.55) &&
+      y.between?(@height / 2.0 - tile * 0.86, @height / 2.0 + tile * 0.49)
+  end
+
+  def harvest_at(x, y)
+    return unless @game_viewport
+
+    tile, map_x, map_y = @game_viewport
+    world_x = ((x - map_x) / tile).floor
+    world_y = ((y - map_y) / tile).floor
+    state = @game_session.state
+    drop_index = state.fetch('drops', []).index { |drop| drop['x'] == world_x && drop['y'] == world_y }
+    if drop_index && (world_x - state.fetch('x')).abs + (world_y - state.fetch('y')).abs <= 1
+      begin
+        @game_session.collect_drop(drop_index)
+      rescue InventoryLayout::FullError => error
+        msg_box(@locale.translate('Не удалось подобрать предметы'), @locale.translate('Недостаточно места в инвентаре или предмет уже имеется.') + "\n#{error.message}")
+      rescue StandardError => error
+        msg_box(@locale.translate('Ошибка сохранения игры'), error.message)
+      end
+      return
+    end
+    resources = (state.fetch('entities') + state.fetch('hostiles', [])).select do |entity|
+      %w[tree bush stone iron_ore animal zombie skeleton spider vampire].include?(entity['kind']) &&
+        (entity.fetch('x') - state.fetch('x')).abs + (entity.fetch('y') - state.fetch('y')).abs <= 1
+    end
+    @resource_hit_images ||= {}
+    now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    resource = resources.sort_by { |entity| moving_mob?(entity) ? mob_visual_position(entity, now)[1] : entity.fetch('y') }.reverse.find do |entity|
+      kind = entity.fetch('kind')
+      sprite = moving_mob?(entity) ? mob_sprite(entity, now) : kind
+      image = (@resource_hit_images[sprite] ||= ChunkyPNG::Image.from_file(SPRITE_PATHS.fetch(sprite)))
+      offset_x, offset_y, width, height =
+        if kind == 'tree'
+          [-0.2, -0.65, 1.4, 1.7]
+        else
+          [-0.1, -0.05, 1.2, 1.05]
+        end
+      visual_x, visual_y = moving_mob?(entity) ? mob_visual_position(entity, now) : entity.values_at('x', 'y')
+      left = map_x + (visual_x + offset_x) * tile
+      top = map_y + (visual_y + offset_y) * tile
+      image_x = ((x - left) * image.width / (tile * width)).floor
+      image_y = ((y - top) * image.height / (tile * height)).floor
+      image_x.between?(0, image.width - 1) && image_y.between?(0, image.height - 1) &&
+        ChunkyPNG::Color.a(image[image_x, image_y]) > 20
+    end
+    resource ||= resources.find { |entity| entity['x'] == world_x && entity['y'] == world_y }
+    return unless resource
+
+    perform_resource_action(resource)
+  end
+
+  def perform_resource_action(resource)
+    world_x, world_y = resource.values_at('x', 'y')
+    selected = @game_session.inventory_layout
+    held = selected.fetch('slots')[selected.fetch('selected_hotbar')]
+    item = held && held['item']
+    action = if %w[animal zombie skeleton spider vampire].include?(resource['kind'])
+               %w[axe pickaxe iron_axe iron_pickaxe].include?(item) ? "attack_#{item}" : 'attack'
+             elsif resource['kind'] == 'bush'
+               'harvest'
+             elsif %w[stone iron_ore].include?(resource['kind']) && %w[pickaxe iron_pickaxe].include?(item)
+               "mine_#{item}"
+             else
+               'mine'
+             end
+
+    @player_action_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    dx = world_x - @game_session.state.fetch('x')
+    dy = world_y - @game_session.state.fetch('y')
+    @player_facing = dx.negative? ? 'left' : dx.positive? ? 'right' : dy.negative? ? 'up' : 'down'
+    perform_game_action("#{action}:#{world_x}:#{world_y}")
+    if moving_mob?(resource)
+      field = resource['kind'] == 'animal' ? 'entities' : 'hostiles'
+      current = @game_session.state.fetch(field, []).find { |entity| entity['id'] == resource['id'] }
+      record_mob_hit(resource, current, @player_action_at)
+    end
+  end
+
+  def record_player_damage(before, after, now)
+    @player_hurt_until = now + 0.3 if after.fetch('health') < before.fetch('health')
+  end
+
+  def draw_background_accents
+    rectangle(0, 0, @width, 8) { fill rgb(:accent) }
+    draw_disk(@width - 100, 145, 150, :background_light, 0.18)
+    draw_disk(54, @height - 72, 125, :background_deep, 0.45)
+    rectangle(0, @height - 6, @width, 6) { fill rgb(:background_deep) }
+  end
+
+  def draw_top_bar
+    rectangle(0, 8, @width, 78) { fill rgb(:background_deep, 0.72) }
+    draw_text('SURVIVE', 42, 27, 260, size: 25, weight: :bold, shade: :text)
+    draw_text('МИР, КОТОРЫЙ ТЫ СОЗДАЁШЬ', 45, 64, 330, size: 10, shade: :muted)
+    draw_text(screen_title, @width - 360, 38, 315, size: 15, weight: :bold, shade: :muted, align: :right)
+  end
+
+  def draw_main_screen
+    center_x = @width / 2.0
+    panel_x = center_x - 265
+    panel_y = @height * 0.20
+    panel_w = 530
+    panel_h = [@height * 0.66, 590].min
+    panel(panel_x, panel_y, panel_w, panel_h)
+    if @logo_path
+      logo_x = center_x - 110
+      logo_y = panel_y + 60
+      @raster_positions << { kind: :logo, path: @logo_path, x: logo_x, y: logo_y }
+      image(@logo_path, x: logo_x, y: logo_y, width: 220, height: 78) unless native_icon_overlay
+    else
+      draw_text('SURVIVE', panel_x, panel_y + 82, panel_w, size: 35, weight: :bold, shade: :text, align: :center)
+    end
+    draw_text('Построй свой мир. Переживи любой сезон.', panel_x + 25, panel_y + 164, panel_w - 50, size: 15, shade: :muted, align: :center)
+
+    button('Играть', center_x - 145, panel_y + 294, 290, 62, primary: true, icon: :play) { @screen = :worlds }
+    button('Настройки', center_x - 145, panel_y + 372, 290, 54, icon: :settings) { @screen = :settings }
+    draw_text('НОВАЯ ИСТОРИЯ НАЧИНАЕТСЯ С ОДНОГО РЕШЕНИЯ', panel_x + 25, panel_y + panel_h - 48, panel_w - 50, size: 10, shade: :muted, align: :center)
+  end
+
+  def draw_worlds_screen
+    margin = responsive_margin
+    content_y = 112
+    content_h = @height - content_y - 105
+    panel(margin, content_y, @width - margin * 2, content_h)
+    draw_text('ТВОИ МИРЫ', margin + 34, content_y + 27, 400, size: 25, weight: :bold, shade: :text)
+    draw_text('Выбери сохранение или начни новое приключение', margin + 36, content_y + 61, 600, size: 13, shade: :muted)
+
+    center_x = @width / 2.0
+    center_y = content_y + content_h * 0.52
+    worlds = @world_manager.worlds
+    if worlds.empty?
+      draw_disk(center_x, center_y - 66, 56, :background_light)
+      draw_disk(center_x, center_y - 66, 43, :panel)
+      draw_text('◇', center_x - 25, center_y - 94, 50, size: 48, shade: :selected, align: :center)
+      draw_text('Здесь пока тихо', center_x - 240, center_y + 15, 480, size: 24, weight: :bold, shade: :text, align: :center)
+      draw_text('Создай первый мир — и он появится в этом списке.', center_x - 340, center_y + 54, 680, size: 14, shade: :muted, align: :center)
+    else
+      draw_world_cards(worlds, margin + 34, content_y + 96, @width - margin * 2 - 68, content_h - 120)
+    end
+
+    footer_y = @height - 82
+    button('Главное меню', margin, footer_y, 165, 48, icon: :back) { @screen = :main }
+    delete_disabled = @selected_world_id.nil?
+    button('Удалить мир', margin + 175, footer_y, 150, 48, disabled: delete_disabled, icon: :delete) { delete_selected_world }
+    button('Редактировать', margin + 335, footer_y, 150, 48, disabled: delete_disabled) { edit_selected_world }
+    button('Играть', margin + 495, footer_y, 130, 48, primary: true,
+           disabled: delete_disabled, icon: :play) { open_selected_world }
+    button('Создать мир', @width - margin - 230, footer_y, 230, 48, primary: true, icon: :world) { @screen = :create }
+  end
+
+  def draw_world_cards(worlds, x, y, width, height)
+    gap = 12
+    card_width = [(width - gap * 2) / 3.0, 360].min
+    @world_page = [@world_page, (worlds.length - 1) / 3].min
+    worlds.slice(@world_page * 3, 3).each_with_index do |world, index|
+      card_x = x + index * (card_width + gap)
+      selected = world.fetch('id') == @selected_world_id
+      panel(card_x, y, card_width, [height, 250].min)
+      if File.file?(world.fetch('map_path'))
+        map_height = 112
+        @raster_positions << {
+          kind: :world_map,
+          path: world.fetch('map_path'),
+          x: card_x + 18,
+          y: y + 18,
+          width: card_width - 36,
+          height: map_height
+        }
+        image(world.fetch('map_path'), x: card_x + 18, y: y + 18,
+              width: card_width - 36, height: map_height) unless native_icon_overlay
+      end
+      name_y = y + 148
+      draw_text(world.fetch('name'), card_x + 18, name_y, card_width - 36,
+                size: 17, weight: :bold, shade: selected ? :accent : :text)
+      draw_text(world.fetch('seed'), card_x + 18, name_y + 28, card_width - 36,
+                size: 9, shade: :muted)
+      button('Выбрать', card_x + 18, y + [height, 250].min - 58, card_width - 36, 38,
+             compact: true, primary: selected, icon: :world) do
+        @selected_world_id = world.fetch('id')
+      end
+    end
+    if worlds.length > 3
+      button('←', x, y + 262, 48, 34, compact: true, disabled: @world_page.zero?) { @world_page -= 1 }
+      button('→', x + 58, y + 262, 48, 34, compact: true,
+             disabled: (@world_page + 1) * 3 >= worlds.length) { @world_page += 1 }
+      draw_text("#{@world_page + 1} / #{(worlds.length + 2) / 3}", x + 116, y + 270,
+                100, size: 12, shade: :text)
+    end
+  end
+
+  def draw_game_screen
+    state = @game_session.state
+    now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    tile = [@width / 18.0, @height / 11.0, 35].max
+    player_x, player_y = visual_position(state, now)
+    map_x = @width / 2.0 - (player_x + 0.5) * tile
+    map_y = @height / 2.0 - (player_y + 0.5) * tile
+    @game_viewport = [tile, map_x, map_y]
+    min_row = ((-map_y) / tile).floor
+    max_row = ((@height - map_y) / tile).floor
+    min_column = ((-map_x) / tile).floor
+    max_column = ((@width - map_x) / tile).floor
+    if RUBY_PLATFORM.include?('linux') && @draw_context
+      @native_ground ||= GroundTexture.new(GROUND_TEXTURE_PATH)
+      @native_ground.draw(@draw_context, map_x, map_y, tile)
+    else
+      texture = ground_texture
+      patches = Hash.new { |hash, color| hash[color] = [] }
+      (min_row..max_row).each do |row|
+        (min_column..max_column).each do |column|
+          4.times do |sy|
+            4.times do |sx|
+              color = texture[((row % 8) * 4 + sy) * 32 + ((column % 8) * 4 + sx)]
+              patches[color] << [map_x + (column + sx / 4.0) * tile,
+                                 map_y + (row + sy / 4.0) * tile]
+            end
+          end
+        end
+      end
+      patches.each do |color, positions|
+        path do
+          positions.each { |x, y| rectangle(x, y, tile / 4 + 1, tile / 4 + 1) }
+          fill rgb(color)
+        end
+      end
+    end
+    time = clock_data(state)
+    if time
+      snow, autumn, drought, bloom = SeasonPalette.for(time)
+      rectangle(0, 0, @width, @height) { fill rgb([230, 239, 244], snow * 0.68) } if snow.positive?
+      rectangle(0, 0, @width, @height) { fill rgb([171, 126, 48], drought * 0.42 + autumn * 0.2) } if drought + autumn > 0
+      rectangle(0, 0, @width, @height) { fill rgb([115, 200, 104], bloom * 0.09) } if bloom.positive?
+      fallen = Climate.at(time, state.fetch('seed')).fetch(:ground_leaves)
+      draw_seasonal_ground(min_row..max_row, min_column..max_column, map_x, map_y, tile, time, fallen, snow)
+    end
+    ice = time ? Climate.at(time, state.fetch('seed')).fetch(:ice) : 0
+    shoreline = state.fetch('shoreline', [])
+    shore_cells = shoreline.to_h { |wx, wy, _, _| [[wx, wy], true] }
+    water_shapes = Hash.new { |hash, kind| hash[kind] = [] }
+    state.fetch('water', []).each do |wx, wy, kind|
+      next if wx < min_column || wx > max_column || wy < min_row || wy > max_row
+      next if shore_cells[[wx, wy]]
+
+      water_shapes[kind] << [map_x + wx * tile, map_y + wy * tile, tile + 1, tile + 1]
+    end
+    shoreline.each do |wx, wy, kind, mask|
+      next if kind.zero? || wx < min_column || wx > max_column || wy < min_row || wy > max_row
+
+      16.times do |index|
+        next if (mask & (1 << index)).zero?
+
+        water_shapes[kind] << [map_x + (wx + index % 4 / 4.0) * tile,
+                               map_y + (wy + index / 4 / 4.0) * tile,
+                               tile / 4.0 + 0.5, tile / 4.0 + 0.5]
+      end
+    end
+    water_colors = { 1 => [57, 141, 159], 2 => [36, 104, 151], 3 => [23, 71, 126] }
+    water_shapes.each do |kind, shapes|
+      path do
+        shapes.each { |shape| rectangle(*shape) }
+        fill rgb(water_colors.fetch(kind))
+      end
+    end
+    if ice.positive? && !water_shapes.empty?
+      path do
+        water_shapes.each_value { |shapes| shapes.each { |shape| rectangle(*shape) } }
+        fill rgb([190, 225, 238], ice * 0.85)
+      end
+    end
+    entities = state.fetch('entities').map do |entity|
+      y = entity['kind'] == 'animal' ? mob_visual_position(entity, now)[1] : entity.fetch('y')
+      [y, entity]
+    end
+    state.fetch('hostiles', []).each { |mob| entities << [mob_visual_position(mob, now)[1], mob] }
+    (@mob_deaths || []).each do |death|
+      entities << [death[:y], { 'kind' => 'hostile_death', 'x' => death[:x], 'y' => death[:y], 'sprite' => death[:sprite] }]
+    end
+    state.fetch('fires', []).each do |fire|
+      entities << [fire.fetch('y'), { 'kind' => fire.fetch('lit') ? 'campfire_lit' : 'campfire',
+                                       'x' => fire.fetch('x'), 'y' => fire.fetch('y'),
+                                       'cooking' => fire.fetch('cooking') }]
+    end
+    state.fetch('boats', []).each do |boat|
+      next if state['in_boat'] && boat['x'] == state['x'] && boat['y'] == state['y']
+
+      entities << [boat.fetch('y'), { 'kind' => 'boat', 'x' => boat.fetch('x'), 'y' => boat.fetch('y') }]
+    end
+    entities << [player_y, { 'kind' => 'player', 'x' => player_x, 'y' => player_y }]
+    entities.sort_by(&:first).each do |_, entity|
+      visual_x, visual_y = moving_mob?(entity) ? mob_visual_position(entity, now) : entity.values_at('x', 'y')
+      x = map_x + visual_x * tile
+      y = map_y + visual_y * tile
+      next if x + tile * 1.5 < 0 || y + tile * 1.5 < 0 || x > @width + tile || y > @height + tile
+
+      kind = entity.fetch('kind')
+      if kind == 'tree'
+        if time
+          draw_seasonal_tree(x, y, tile, time)
+        else
+          draw_game_sprite(kind, x - tile * 0.2, y - tile * 0.65, tile * 1.4, tile * 1.7)
+        end
+      elsif kind == 'player'
+        phase = @movement_animation && (now - @movement_animation.fetch(:started_at)) / @movement_animation.fetch(:duration)
+        bob = phase ? Math.sin(Math::PI * phase.clamp(0, 1)) * tile * 0.04 : 0
+        draw_game_sprite('boat', x - tile * 0.15, y + tile * 0.2, tile * 1.3, tile * 0.8) if state['in_boat']
+        sprite = player_sprite(now)
+        if sprite == 'player_dead'
+          draw_game_sprite(sprite, x - tile * 0.18, y + tile * 0.12, tile * 1.36, tile * 0.85)
+        else
+          draw_game_sprite(sprite, x - tile * 0.05, y - tile * 0.36 - bob, tile * 1.1, tile * 1.35)
+        end
+      elsif moving_mob?(entity)
+        draw_game_sprite(mob_sprite(entity, now), x - tile * 0.1, y - tile * 0.05, tile * 1.2, tile * 1.05)
+      elsif kind == 'hostile_death'
+        draw_game_sprite(entity.fetch('sprite'), x - tile * 0.1, y - tile * 0.05, tile * 1.2, tile * 1.05)
+      else
+        draw_game_sprite(kind, x - tile * 0.1, y - tile * 0.05, tile * 1.2, tile * 1.05)
+        if %w[campfire campfire_lit].include?(kind) && !entity['cooking'].nil?
+          meat = entity['cooking'].zero? ? 'cooked_meat' : 'raw_meat'
+          draw_game_sprite(meat, x + tile * 0.25, y - tile * 0.1, tile * 0.5, tile * 0.5)
+        end
+      end
+    end
+    state.fetch('drops', []).each do |drop|
+      x = map_x + drop.fetch('x') * tile
+      y = map_y + drop.fetch('y') * tile
+      next if x + tile < 0 || y + tile < 0 || x > @width || y > @height
+
+      item = InventoryLayout::ITEMS.find { |name| drop.fetch('items').fetch(name).positive? }
+      next unless item
+
+      draw_disk(x + tile * 0.5, y + tile * 0.7, tile * 0.24, :background_deep, 0.85)
+      draw_game_sprite(item, x + tile * 0.25, y + tile * 0.42, tile * 0.5, tile * 0.5)
+    end
+    draw_world_lighting(state)
+    draw_climate_vignette(state)
+    draw_game_hud(state)
+    draw_world_clocks(state)
+  end
+
+  def draw_seasonal_ground(rows, columns, map_x, map_y, tile, time, fallen, snow)
+    return unless fallen.positive? || snow > 0.4
+
+    rows.each do |row|
+      columns.each do |column|
+        if fallen.positive? && ((column * 73 + row * 127) & 7) < (fallen * 7).ceil
+          shade = time[:month] == 'Декабрь' ? [107, 73, 40] : [193, 111, 32]
+          draw_disk(map_x + (column + 0.3) * tile, map_y + (row + 0.7) * tile, tile * 0.04, shade, fallen)
+        end
+        if snow > 0.4 && ((column * 41 + row * 67) & 7).zero?
+          draw_disk(map_x + (column + 0.5) * tile, map_y + (row + 0.65) * tile,
+                    tile * 0.22, [245, 249, 253], (snow - 0.4) * 0.7)
+        end
+      end
+    end
+  end
+
+  def clock_data(state)
+    return unless state.key?('world_seconds') && @game_session.respond_to?(:clock)
+
+    @game_session.clock.at(state.fetch('world_seconds'))
+  end
+
+  def draw_world_lighting(state)
+    time = clock_data(state)
+    return unless time
+
+    climate = Climate.at(time, state.fetch('seed'))
+    levels = [0.42, 0.0, 0.32, 0.70, 0.42]
+    i = time.fetch(:part_index)
+    p = time.fetch(:part_fraction)
+    darkness = levels[i] * (1 - p) + levels[i + 1] * p
+    rectangle(0, 0, @width, @height) { fill rgb([7, 17, 47], darkness) } if darkness.positive?
+    phase = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    weather = climate.fetch(:weather)
+    if weather != :clear
+      (weather == :rain ? 60 : 35).times do |index|
+        x = (index * 97 + phase * (index % 3 + 2) * 5) % @width
+        y = (index * 67 + phase * (weather == :rain ? 200 : 32) * (index % 3 + 1)) % @height
+        if weather == :rain
+          rectangle(x, y, 1.5, 9) { fill rgb([173, 202, 229], 0.55) }
+        else
+          draw_disk(x, y, 1.8, [245, 249, 255], 0.85)
+        end
+      end
+    end
+    if climate[:falling_leaves].positive?
+      18.times do |index|
+        x = (index * 127 + phase * (index % 2 + 1) * 10) % @width
+        y = (index * 79 + phase * (index % 3 + 1) * 18) % @height
+        draw_disk(x, y, 2, [[223, 145, 52], [194, 48, 34], [229, 197, 50]][index % 3], climate[:falling_leaves])
+      end
+    end
+  end
+
+  def draw_seasonal_tree(x, y, tile, time)
+    climate = Climate.at(time)
+    draw_game_sprite('tree_bare', x - tile * 0.2, y - tile * 0.65, tile * 1.4, tile * 1.7)
+    [['tree', climate[:leaves]], ['tree_autumn', climate[:autumn] * climate[:leaves]],
+     ['tree_spring', climate[:buds] * climate[:leaves] * 0.45]].each do |sprite, strength|
+      next unless strength.positive?
+
+      if RUBY_PLATFORM.include?('linux') && @draw_context
+        @game_sprites ||= {}
+        @game_sprites[sprite] ||= GroundTexture.new(SPRITE_PATHS.fetch(sprite))
+        @game_sprites[sprite].draw_object(@draw_context, x - tile * 0.2, y - tile * 0.65,
+                                          tile * 1.4, tile * 1.7, opacity: strength)
+      elsif strength >= 0.5
+        draw_game_sprite(sprite, x - tile * 0.2, y - tile * 0.65, tile * 1.4, tile * 1.7)
+      end
+    end
+    if climate[:buds].positive?
+      [[0.35, -0.15], [0.55, -0.4], [0.72, -0.12]].each do |dx, dy|
+        draw_disk(x + tile * dx, y + tile * dy, tile * 0.035, [149, 193, 85], climate[:buds])
+      end
+    end
+  end
+
+  def draw_climate_vignette(state)
+    exposure = state.fetch('climate_exposure', 0)
+    return if exposure.zero? || state.dig('world_rules', 'game_mode') == 'Творческий'
+    time = clock_data(state)
+    return unless time
+
+    temperature = Climate.at(time, state.fetch('seed')).fetch(:temperature)
+    color = temperature < 0 ? [171, 222, 247] : [246, 93, 29]
+    alpha = [exposure / 60.0, 0.75].min
+    5.times do |index|
+      thickness = 6 + index * 6
+      opacity = alpha * (5 - index) / 10.0
+      rectangle(0, index * 6, @width, thickness) { fill rgb(color, opacity) }
+      rectangle(0, @height - thickness, @width, thickness) { fill rgb(color, opacity) }
+      rectangle(index * 6, 0, thickness, @height) { fill rgb(color, opacity) }
+      rectangle(@width - thickness, 0, thickness, @height) { fill rgb(color, opacity) }
+    end
+    step = 32
+    (0..(@width / step).ceil).each do |index|
+      x = index * step
+      height = (10 + (index * 19 % 28)) * alpha
+      path do
+        figure(x, @height) do
+          line(x + step / 2.0, @height - height)
+          line(x + step, @height)
+          closed true
+        end
+        fill rgb(color, alpha * 0.55)
+      end
+      next unless temperature < 0
+
+      path do
+        figure(x, 0) do
+          line(x + step / 2.0, height)
+          line(x + step, 0)
+          closed true
+        end
+        fill rgb(color, alpha * 0.55)
+      end
+    end
+  end
+
+  def draw_world_clocks(state)
+    time = clock_data(state)
+    return unless time
+
+    colors_day = [[20, 85, 49], [229, 169, 40], [130, 73, 33], [15, 32, 82]]
+    colors_year = [[50, 151, 66], [235, 201, 49], [185, 49, 40], [46, 99, 185]]
+    day_position = time.fetch(:day_fraction)
+    year_position = (%w[Весна Лето Осень Зима].index(time.fetch(:season)) + time.fetch(:season_fraction)) / 4.0
+    draw_clock_face(48, 47, colors_day, day_position, time.fetch(:part_weights))
+    draw_clock_face(160, 47, colors_year, year_position)
+    draw_text(time.fetch(:part), 0, 86, 96, size: 10, shade: :text, align: :center)
+    label = "#{@locale.translate(time.fetch(:season))}, #{@locale.translate(time.fetch(:month))} #{time.fetch(:day)}, #{time.fetch(:year)} #{@locale.translate('год')}"
+    draw_text(label, 98, 86, 180, size: 10, shade: :text, align: :center)
+  end
+
+  def draw_clock_face(cx, cy, colors, fraction, weights = [0.25, 0.25, 0.25, 0.25])
+    start = -Math::PI / 2
+    colors.each_with_index do |color, quadrant|
+      sweep = weights.fetch(quadrant) * 2 * Math::PI
+      steps = [(weights.fetch(quadrant) * 128).ceil, 1].max
+      path do
+        figure(cx, cy) do
+          (0..steps).each do |step|
+            angle = start + sweep * step / steps
+            line(cx + 35 * Math.cos(angle), cy + 35 * Math.sin(angle))
+          end
+          closed true
+        end
+        fill rgb(color)
+      end
+      start += sweep
+    end
+    angle = fraction * 2 * Math::PI
+    28.times do |distance|
+      draw_disk(cx + Math.sin(angle) * distance, cy - Math.cos(angle) * distance, 1.3, [245, 244, 224])
+    end
+  end
+
+  def draw_game_sprite(kind, x, y, width, height)
+    path = SPRITE_PATHS.fetch(kind)
+    if RUBY_PLATFORM.include?('linux') && @draw_context
+      @game_sprites ||= {}
+      @game_sprites[kind] ||= GroundTexture.new(path)
+      @game_sprites.fetch(kind).draw_object(@draw_context, x, y, width, height)
+    else
+      image(path, x: x.round, y: y.round, width: [width.round, 1].max, height: [height.round, 1].max)
+    end
+  end
+
+  def ground_texture
+    @ground_texture ||= begin
+      image = ChunkyPNG::Image.from_file(GROUND_TEXTURE_PATH)
+      Array.new(32 * 32) do |index|
+        pixel = image[(index % 32) * image.width / 32, (index / 32) * image.height / 32]
+        [ChunkyPNG::Color.r(pixel), ChunkyPNG::Color.g(pixel), ChunkyPNG::Color.b(pixel)].map { |v| (v / 32) * 32 + 16 }
+      end
+    end
+  end
+
+  def draw_game_overlay
+    rectangle(0, 0, @width, @height) { fill rgb([15, 15, 12], 0.75) }
+    width = [500, @width - 40].min
+    height = [@game_overlay == :controls ? 500 : 300, @height - 20].min
+    x = (@width - width) / 2.0
+    y = [(@height - height) / 2.0, 10].max
+    panel(x, y, width, height)
+    if @game_overlay == :save_error
+      draw_text('Ошибка сохранения игры', x + 20, y + 30, width - 40, size: 20, weight: :bold, shade: :text, align: :center)
+      draw_text(@save_error_message.to_s, x + 30, y + 75, width - 60, size: 11, shade: :muted)
+      button('Повторить сохранение', x + 40, y + 190, width - 80, 48, primary: true) { retry_background_save }
+    elsif @game_overlay == :death
+      draw_text('ВЫ ПОГИБЛИ', x + 20, y + 30, width - 40, size: 23, weight: :bold, shade: :text, align: :center)
+      button('Возродиться', x + 40, y + 110, width - 80, 48, primary: true) { respawn_player }
+      button('Сохранить и выйти', x + 40, y + 180, width - 80, 48) { exit_world }
+    elsif @game_overlay == :pause
+      draw_text('ПАУЗА', x + 20, y + 30, width - 40, size: 23, weight: :bold, shade: :text, align: :center)
+      button('Продолжить', x + 40, y + 90, width - 80, 48, primary: true) { @game_overlay = nil }
+      button('Настройки управления', x + 40, y + 150, width - 80, 48) { @game_overlay = :controls }
+      button('Сохранить и выйти', x + 40, y + 210, width - 80, 48) do
+        exit_world
+      end
+    else
+      draw_text('УПРАВЛЕНИЕ', x + 20, y + 20, width - 40, size: 21, weight: :bold, shade: :text, align: :center)
+      labels = { 'up' => 'Вверх', 'down' => 'Вниз', 'left' => 'Влево', 'right' => 'Вправо',
+                 'gather' => 'Собрать', 'eat' => 'Поесть', 'craft' => 'Создать топор',
+                 'inventory' => 'Инвентарь' }
+      row_height = (height - 155) / labels.length.to_f
+      labels.each_with_index do |(action, label), index|
+        row_y = y + 55 + index * row_height
+        draw_text(label, x + 35, row_y + 9, width * 0.53, size: 12, shade: :text)
+        key = @binding_action == action ? '...' : @key_bindings.bindings.fetch(action).upcase
+        button(key, x + width - 155, row_y, 120, row_height - 5, compact: true,
+               primary: @binding_action == action) { @binding_action = action }
+      end
+      draw_text('Нажмите букву или цифру; Esc отменяет выбор. Стрелки работают всегда.',
+                x + 25, y + height - 90, width - 50, size: 10, shade: :muted)
+      button('Назад', x + 35, y + height - 48, width - 70, 38) { @binding_action = nil; @game_overlay = :pause }
+    end
+  end
+
+  def draw_create_screen
+    margin = responsive_margin
+    top = 108
+    bottom = @height - 93
+    gap = 14
+    available = @width - margin * 2 - gap * 3
+    widths = [available * 0.23, available * 0.22, available * 0.30, available * 0.25]
+    x = margin
+    cards = widths.map do |width|
+      result = [x, width]
+      x += width + gap
+      result
+    end
+    card_y = top
+    card_h = bottom - top
+    draw_game_card(cards[0][0], card_y, cards[0][1], card_h)
+    draw_world_card(cards[1][0], card_y, cards[1][1], card_h)
+    draw_season_card(cards[2][0], card_y, cards[2][1], card_h)
+    draw_resources_card(cards[3][0], card_y, cards[3][1], card_h)
+
+    button('Назад', margin, @height - 72, 152, 46, icon: :back) { @screen = :worlds }
+    button('Сбросить баланс', margin + 166, @height - 72, 205, 46, icon: :balance) { reset_balance }
+    draw_text('Сохранение инвентаря действует для этого мира', @width / 2.0 - 165, @height - 57, 330, size: 11, shade: :muted, align: :center)
+    button('Создать мир', @width - margin - 188, @height - 72, 188, 46, primary: true, icon: :world) do
+      create_world
+    end
+  end
+
+  def draw_game_card(x, y, width, height)
+    card(x, y, width, height, 'ИГРОВОЙ ПРОЦЕСС', '01  ·  ПРАВИЛА ИГРЫ')
+    row_y = y + 100
+    row(x, row_y, width, 'Режим игры', @settings[:game_mode], :game_mode, GAME_MODES)
+    row_y += 78
+    row(x, row_y, width, 'Сложность', @settings[:difficulty], :difficulty, DIFFICULTIES)
+    row_y += 78
+    label_text(x + 17, row_y + 8, width - 34, 'Структуры — пока не работают', size: 11, shade: :muted)
+    row_y += 76
+    label_text(x + 17, row_y + 8, width - 34, 'Бонусный сундук — пока не работает', size: 11, shade: :muted)
+    row_y += 76
+    label_text(x + 17, row_y + 8, width - 76, 'Сохранять инвентарь', size: 11, shade: :text)
+    button(@settings[:keep_inventory] ? '✓' : '', x + width - 54, row_y, 32, 32,
+           primary: @settings[:keep_inventory]) { @settings[:keep_inventory] = !@settings[:keep_inventory] }
+    draw_note(x + 18, y + height - 108, width - 36, 'В приключении добыча ресурсов недоступна.')
+  end
+
+  def draw_world_card(x, y, width, height)
+    card(x, y, width, height, 'ГЕНЕРАЦИЯ', '02  ·  ТИП МИРА')
+    row_y = y + 100
+    row(x, row_y, width, 'Тип мира', @settings[:world_type], :world_type, WORLD_TYPES)
+    row_y += 82
+    label_text(x + 18, row_y, width - 36, 'Ключ генерации', size: 12, shade: :muted)
+    button(@settings[:seed], x + 18, row_y + 27, width - 36, 42, icon: :dice) { open_seed_editor }
+    row_y += 105
+    separator(x + 18, row_y, width - 36)
+    draw_text('БИОМЫ', x + 18, row_y + 22, width - 36, size: 10, weight: :bold, shade: :accent)
+    draw_text('Обычный мир открывает разнообразные места для исследования и выживания.', x + 18, row_y + 48, width - 36, size: 12, shade: :muted)
+    draw_note(x + 18, y + height - 108, width - 36, 'Тип мира и ключ влияют на генерацию.')
+  end
+
+  def draw_season_card(x, y, width, height)
+    card(x, y, width, height, 'КЛИМАТ И ВРЕМЯ', '03  ·  СТАРТОВЫЕ УСЛОВИЯ')
+    inner_x = x + 17
+    inner_w = width - 34
+    y_pos = y + 91
+    label_text(inner_x, y_pos, inner_w, 'Начальный сезон', size: 11, shade: :muted)
+    option_chips(SEASONS.keys, @season, inner_x, y_pos + 23, inner_w, :season, icons: SEASON_ICONS)
+    y_pos += 94
+    label_text(inner_x, y_pos, inner_w, 'Месяц начала', size: 11, shade: :muted)
+    option_chips(SEASONS.fetch(@season), @month, inner_x, y_pos + 23, inner_w, :month, icons: MONTH_ICONS)
+    y_pos += 91
+    label_text(inner_x, y_pos, inner_w, 'Начало суток', size: 11, shade: :muted)
+    option_chips(DAY_PARTS, @start_time, inner_x, y_pos + 23, inner_w, :start_time, icons: DAY_ICONS)
+    y_pos += 91
+    separator(inner_x, y_pos, inner_w)
+    draw_text('ДЛИТЕЛЬНОСТЬ СЕЗОНОВ (ДНЕЙ)', inner_x, y_pos + 15, inner_w, size: 10, weight: :bold, shade: :accent)
+    y_pos += 42
+    SEASONS.each_key do |season|
+      duration_row(inner_x, y_pos, inner_w, season, @season_durations[season], [:season_duration, season], icon: SEASON_ICONS.fetch(season))
+      y_pos += 31
+    end
+    separator(inner_x, y_pos + 1, inner_w)
+    draw_text('ПРОПОРЦИИ СУТОК (4 МИН)', inner_x, y_pos + 13, inner_w, size: 10, weight: :bold, shade: :accent)
+    y_pos += 39
+    DAY_PARTS.each do |part|
+      duration_row(inner_x, y_pos, inner_w, part, @day_durations[part], [:day_duration, part], icon: DAY_ICONS.fetch(part))
+      y_pos += 29
+    end
+  end
+
+  def draw_resources_card(x, y, width, height)
+    card(x, y, width, height, 'МИР И ЖИЗНЬ', '04  ·  РЕСУРСЫ И СУЩЕСТВА')
+    inner_x = x + 18
+    inner_w = width - 36
+    y_pos = y + 100
+    draw_text('РЕСУРСЫ', inner_x, y_pos, inner_w, size: 10, weight: :bold, shade: :accent)
+    y_pos += 28
+    [
+      ['Деревья', :tree_resources],
+      ['Пища и растения', :food_resources],
+      ['Камни и руда', :mineral_resources]
+    ].each do |caption, key|
+      row(x, y_pos, width, caption, @settings[key], key, RESOURCE_LEVELS)
+      y_pos += 72
+    end
+    separator(inner_x, y_pos + 1, inner_w)
+    draw_text('СУЩЕСТВА', inner_x, y_pos + 18, inner_w, size: 10, weight: :bold, shade: :accent)
+    y_pos += 48
+    row(x, y_pos, width, 'Мирные', @settings[:friendly_mobs], :friendly_mobs, RESOURCE_LEVELS)
+    y_pos += 72
+    row(x, y_pos, width, 'Враждебные', @settings[:hostile_mobs], :hostile_mobs, RESOURCE_LEVELS)
+    draw_note(inner_x, y + height - 108, inner_w, 'Частота ресурсов и существ задаёт насыщенность мира.')
+  end
+
+  def draw_settings_screen
+    @settings_window.draw(@width, @height, @raster_positions)
+  end
+
+  def panel(x, y, width, height)
+    rectangle(x + 3, y + 6, width, height) { fill rgb(:background_deep, 0.42) }
+    rectangle(x, y, width, height) { fill rgb(:panel) }
+    rectangle(x, y, width, 3) { fill rgb(:panel_edge) }
+  end
+
+  def card(x, y, width, height, title, subtitle)
+    panel(x, y, width, height)
+    draw_text(title, x + 17, y + 17, width - 34, size: 15, weight: :bold, shade: :text)
+    draw_text(subtitle, x + 18, y + 43, width - 36, size: 9, weight: :bold, shade: :accent)
+    separator(x + 17, y + 70, width - 34)
+  end
+
+  def row(x, y, width, caption, value, key, options)
+    label_width = width * 0.43
+    label_text(x + 17, y + 7, label_width, caption, size: 11, shade: :muted)
+    value_button = [width - label_width - 44, 90].max
+    button_x = x + width - value_button - 13
+    if key == :difficulty
+      button(value, button_x, y, value_button, 38, compact: true, indicator: DIFFICULTY_COLORS.fetch(value)) do
+        cycle_setting(key, options)
+      end
+    else
+      icon = SETTING_ICONS.fetch(key) { RESOURCE_LEVEL_ICONS.fetch(value, nil) }
+      icon = icon.fetch(value, nil) if icon.is_a?(Hash)
+      button(value, button_x, y, value_button, 38, compact: true, icon: icon) do
+        cycle_setting(key, options)
+      end
+    end
+  end
+
+  def toggle_row(x, y, width, caption, description, key)
+    label_text(x + 17, y + 2, width - 88, caption, size: 11, shade: :text)
+    label_text(x + 17, y + 22, width - 88, description, size: 9, shade: :muted)
+    active = @settings[key]
+    icon = key == :structures ? :structure : :chest
+    button(active ? 'ВКЛ' : 'ВЫКЛ', x + width - 76, y + 7, 60, 32, compact: true, primary: active, icon: icon) do
+      @settings[key] = !@settings[key]
+    end
+  end
+
+  def option_chips(options, selected, x, y, width, key, icons: {})
+    gap = 5
+    chip_w = (width - gap * (options.length - 1)) / options.length
+    options.each_with_index do |option, index|
+      button(option, x + index * (chip_w + gap), y, chip_w, 34, compact: true, primary: option == selected, icon: icons[option]) do
+        case key
+        when :season
+          @season = option
+          @month = SurviveEngine.default_month_for_season(option)
+        when :month then @month = option
+        when :start_time then @start_time = option
+        end
+      end
+    end
+  end
+
+  def duration_row(x, y, width, caption, value, key, icon:)
+    draw_small_icon(x + 8, y + 13.5, icon)
+    label_text(x + 20, y + 6, width * 0.50 - 20, caption, size: 10, shade: :text)
+    controls_x = x + width - 115
+    button('', controls_x, y, 29, 27, compact: true, icon: :minus) { change_duration(key, -1) }
+    draw_text(value.to_s, controls_x + 32, y + 6, 48, size: 11, weight: :bold, shade: :text, align: :center)
+    button('', controls_x + 82, y, 29, 27, compact: true, icon: :plus) { change_duration(key, 1) }
+  end
+
+  def button(label, x, y, width, height, primary: false, disabled: false, compact: false, indicator: nil, icon: nil, &action)
+    fill = if disabled
+             rgb(:disabled)
+           elsif primary
+             rgb(:selected)
+           else
+             rgb(:button)
+           end
+    foreground = primary ? rgb(:selected_text) : rgb(:text)
+    rectangle(x + 1, y + 3, width - 2, height - 2) { fill rgb(:background_deep, 0.55) }
+    rectangle(x, y, width, height) { fill fill }
+    rectangle(x, y, width, 2) { fill primary ? rgb(:text, 0.40) : rgb(:button_edge, 0.55) }
+    font_size = icon && compact ? 9 : (compact ? 10 : 13)
+    text_x = indicator ? x + 26 : (icon ? x + 21 : x + 5)
+    text_width = indicator ? width - 32 : (icon ? width - 23 : width - 10)
+    draw_disk(x + 14, y + height / 2.0, 4, indicator) if indicator
+    icon_center_x = label.empty? ? x + width / 2.0 : x + 11
+    draw_small_icon(icon_center_x, y + height / 2.0, icon) if icon
+    draw_text(label, text_x, y + (height - font_size) / 2 - 2, text_width, size: font_size, weight: primary ? :bold : :medium, shade: disabled ? :muted : foreground, align: icon || indicator ? :left : :center)
+    register_target(x, y, width, height, action) if action && !disabled
+  end
+
+  def draw_note(x, y, width, message)
+    rectangle(x, y, width, 74) { fill rgb(:background_deep, 0.40) }
+    rectangle(x, y, 3, 74) { fill rgb(:accent) }
+    draw_text('ПОДСКАЗКА', x + 13, y + 10, width - 24, size: 9, weight: :bold, shade: :accent)
+    draw_text(message, x + 13, y + 30, width - 25, size: 10, shade: :muted)
+  end
+
+  def separator(x, y, width)
+    rectangle(x, y, width, 1) { fill rgb(:panel_edge, 0.72) }
+  end
+
+  def label_text(x, y, width, content, size:, shade:, weight: :normal)
+    draw_text(content, x, y, width, size: size, shade: shade, weight: weight)
+  end
+
+  def draw_text(content, x, y, width, size:, shade:, weight: :normal, align: :left)
+    content = @locale.translate(content.to_s)
+    text(x.round, y.round, width.round) {
+      align align
+      string {
+        font family: 'Sans', size: size, weight: weight
+        color rgb(shade)
+        content.to_s
+      }
+    }
+  end
+
+  def draw_disk(center_x, center_y, radius, shade, alpha = 1.0)
+    path {
+      circle(center_x - radius, center_y - radius, radius * 2)
+      fill rgb(shade, alpha)
+    }
+  end
+
+  def draw_small_icon(center_x, center_y, icon)
+    return unless icon
+
+    x = center_x - ICON_SIZE / 2.0
+    y = center_y - ICON_SIZE / 2.0
+    @raster_positions << { kind: :icon, icon: icon, x: x, y: y }
+    image(ICON_PATHS.fetch(icon), x: x, y: y, width: ICON_SIZE, height: ICON_SIZE) unless native_icon_overlay
+  end
+
+  def rgb(name, alpha = 1.0)
+    return name.merge(a: alpha) if name.is_a?(Hash)
+
+    red, green, blue = name.is_a?(Array) ? name : COLORS.fetch(name)
+    { r: red, g: green, b: blue, a: alpha }
+  end
+
+  def register_target(x, y, width, height, action)
+    @hit_targets << { x: x, y: y, width: width, height: height, action: action }
+  end
+
+  def cycle_setting(key, options)
+    current = @settings.fetch(key)
+    @settings[key] = SurviveEngine.cycle_option(current, options)
+  end
+
+  def change_duration(key, delta)
+    values, name = key
+    duration_map = values == :season_duration ? @season_durations : @day_durations
+    period = values == :season_duration ? 'season' : 'day_part'
+    minimum = values == :season_duration ? 3 : 1
+    duration_map[name] = [SurviveEngine.adjust_duration(period, duration_map.fetch(name), delta), minimum].max
+  end
+
+  def create_world
+    world = @world_manager.create!(
+      settings: @settings,
+      season: @season,
+      month: @month,
+      start_time: @start_time,
+      season_durations: @season_durations,
+      day_durations: @day_durations
+    )
+    @selected_world_id = world.fetch('id')
+    @screen = :worlds
+  rescue StandardError => error
+    msg_box(
+      @locale.translate('Ошибка создания мира'),
+      error.message
+    )
+  end
+
+  def open_selected_world
+    world = @world_manager.worlds.find { |item| item.fetch('id') == @selected_world_id }
+    raise 'Selected world no longer exists' unless world
+
+    @game_session = GameSession.new(world)
+    stop_movement
+    @world_tick_at = nil
+    @simulation_failed = false
+    @save_error_message = nil
+    @overlay_before_save_error = nil
+    @ambient_signature = nil
+    @ambient_redraw_at = nil
+    @mob_movements = {}
+    @mob_directions = {}
+    @mob_hurt_until = {}
+    @mob_attack_until = {}
+    @mob_deaths = []
+    @mob_paused_at = nil
+    @player_facing = 'down'
+    @player_action_at = nil
+    @player_hurt_until = nil
+    @game_overlay = @game_session.state.fetch('health').zero? ? :death : nil
+    @binding_action = nil
+    @drag_origin = nil
+    @screen = :game
+  rescue StandardError => error
+    msg_box(@locale.translate('Ошибка открытия мира'), error.message)
+  end
+
+  def perform_game_action(action)
+    return if @game_overlay
+
+    target = action.split(':')
+    hostile_target = @game_session.state.fetch('hostiles', []).any? do |mob|
+      target.length == 3 && mob['x'].to_s == target[1] && mob['y'].to_s == target[2]
+    end
+    if @game_session.state.dig('world_rules', 'game_mode') == 'Приключение' &&
+       (action == 'gather' || action.start_with?('harvest:', 'mine') ||
+        (action.start_with?('attack:', 'attack_') && !hostile_target))
+      msg_box(@locale.translate('Режим приключения'),
+              @locale.translate('Добыча ресурсов недоступна в режиме приключения.'))
+      return
+    end
+
+    if action == 'eat'
+      layout = @game_session.inventory_layout
+      selected = layout.fetch('slots')[layout.fetch('selected_hotbar')]
+      return @game_session.use_selected_hotbar if selected && %w[apples berries].include?(selected.fetch('item'))
+    end
+    before = @game_session.state
+    @game_session.perform(action)
+    record_player_damage(before, @game_session.state, Process.clock_gettime(Process::CLOCK_MONOTONIC))
+    show_death_if_needed
+  rescue StandardError => error
+    stop_movement
+    msg_box(@locale.translate('Ошибка сохранения игры'), error.message)
+  end
+
+  def delete_selected_world
+    world = @world_manager.worlds.find { |item| item.fetch('id') == @selected_world_id }
+    return unless world
+
+    @world_manager.delete!(world)
+    @selected_world_id = nil
+  rescue StandardError => error
+    msg_box(@locale.translate('Ошибка удаления мира'), error.message)
+  end
+
+  def edit_selected_world
+    return if @world_editor_open
+
+    world = @world_manager.worlds.find { |item| item.fetch('id') == @selected_world_id }
+    raise 'Selected world no longer exists' unless world
+
+    @world_editor ||= WorldEditor.new(translate: ->(text) { @locale.translate(text) },
+      on_save: ->(id, name, keep) { @world_manager.update!(id, name: name, keep_inventory: keep); @canvas&.queue_redraw_all },
+      on_close: -> { @world_editor_open = false })
+    @world_editor_open = true
+    @world_editor.show(world)
+  rescue StandardError => error
+    @world_editor_open = false
+    msg_box(@locale.translate('Ошибка открытия мира'), error.message)
+  end
+
+  def open_seed_editor
+    return if @seed_editor_open
+
+    @seed_editor ||= SeedEditor.new(translate: ->(text) { @locale.translate(text) },
+      on_save: ->(seed) { @settings[:seed] = seed; @canvas&.queue_redraw_all },
+      on_close: -> { @seed_editor_open = false })
+    @seed_editor_open = true
+    @seed_editor.show(@settings[:seed])
+  rescue StandardError => error
+    @seed_editor_open = false
+    msg_box(@locale.translate('Ключ генерации'), error.message)
+  end
+
+  def respawn_player
+    @game_session.respawn
+    stop_movement
+    @world_tick_at = nil
+    @mob_movements = {}
+    @mob_directions = {}
+    @mob_hurt_until = {}
+    @mob_attack_until = {}
+    @mob_deaths = []
+    @mob_paused_at = nil
+    @player_hurt_until = nil
+    @game_overlay = nil
+  rescue StandardError => error
+    msg_box(@locale.translate('Ошибка возрождения'), error.message)
+  end
+
+  def exit_world
+    return unless save_before_close
+
+    @game_session.close
+    stop_movement
+    @game_session = nil
+    @game_overlay = nil
+    @screen = :worlds
+  rescue StandardError => error
+    msg_box(@locale.translate('Ошибка сохранения игры'), error.message)
+  end
+
+  def reset_balance
+    @season = 'Осень'
+    @month = 'Сентябрь'
+    @start_time = 'Утро'
+    @settings.merge!(
+      game_mode: 'Выживание',
+      difficulty: 'Нормальная',
+      world_type: 'Обычный',
+      structures: true,
+      bonus_chest: false,
+      keep_inventory: false,
+      seed: 'Случайный',
+      tree_resources: 'Обычно',
+      food_resources: 'Обычно',
+      mineral_resources: 'Обычно',
+      friendly_mobs: 'Обычно',
+      hostile_mobs: 'Обычно'
+    )
+    @season_durations.transform_values! { SEASON_DEFAULT }
+    @day_durations.transform_values! { DAY_PART_DEFAULT }
+    msg_box(
+      @locale.translate('Рекомендуемые настройки баланса'),
+      @locale.translate(
+        'Нормальная сложность поможет развивать персонажа при сопротивлении окружения. ' \
+        'Режим выживания подойдёт тем, кто хочет не только строить, но и исследовать мир. ' \
+        'Осень и сентябрь дают комфортный старт с разнообразием ресурсов, а утро оставляет ' \
+        'время освоиться, построить убежище и защититься от монстров.'
+      )
+    )
+  end
+
+  def difficulty_label
+    @settings[:difficulty]
+  end
+
+  def screen_title
+    {
+      main: 'ГЛАВНОЕ МЕНЮ',
+      worlds: 'ВЫБОР МИРА',
+      create: 'СОЗДАНИЕ МИРА',
+      settings: 'НАСТРОЙКИ',
+      game: 'МИР'
+    }.fetch(@screen)
+  end
+
+  def responsive_margin
+    [@width * 0.035, 28].max
+  end
+end

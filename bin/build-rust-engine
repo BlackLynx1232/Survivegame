@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+project_root="$(cd "$(dirname "$0")/.." && pwd)"
+export PATH="/usr/bin:/bin:$PATH"
+export RUBY="/usr/bin/ruby"
+
+if [[ -z "${LIBCLANG_PATH:-}" ]]; then
+  for candidate in "$HOME"/.local/share/swiftly/toolchains/*/usr/lib /usr/lib/llvm-*/lib; do
+    if [[ -f "$candidate/libclang.so" ]]; then
+      export LIBCLANG_PATH="$candidate"
+      break
+    fi
+  done
+fi
+
+cargo build --release --manifest-path "$project_root/rust_engine/Cargo.toml"
+temporary_library="$(mktemp "$project_root/rust_engine/target/release/.survive_engine.so.XXXXXX")"
+trap 'rm -f "$temporary_library"' EXIT
+install -m 755 "$project_root/rust_engine/target/release/libsurvive_engine.so" "$temporary_library"
+mv -f "$temporary_library" "$project_root/rust_engine/target/release/survive_engine.so"

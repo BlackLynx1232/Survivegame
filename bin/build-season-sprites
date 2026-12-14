@@ -1,0 +1,41 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require 'chunky_png'
+require 'rexml/document'
+require 'open3'
+
+directory = File.expand_path('../assets/sprites', __dir__)
+source = ChunkyPNG::Image.from_file(File.join(directory, 'tree.png'))
+targets = { 'autumn' => [214, 137, 40], 'winter' => [225, 237, 239], 'spring' => [231, 173, 191] }
+targets.each do |season, target|
+  image = ChunkyPNG::Image.new(source.width, source.height, ChunkyPNG::Color::TRANSPARENT)
+  source.height.times do |y|
+    source.width.times do |x|
+      pixel = source[x, y]
+      r = ChunkyPNG::Color.r(pixel)
+      g = ChunkyPNG::Color.g(pixel)
+      b = ChunkyPNG::Color.b(pixel)
+      next unless g > r * 1.12 && g > b * 1.05 && g > 40
+
+      brightness = (g / 150.0).clamp(0.35, 1.2)
+      target = [[218, 164, 40], [198, 89, 29], [171, 53, 38]][(x / 20 + y / 22) % 3] if season == 'autumn'
+      color = target.map { |component| (component * brightness).round.clamp(0, 255) }
+      image[x, y] = ChunkyPNG::Color.rgba(*color, ChunkyPNG::Color.a(pixel))
+    end
+
+  end
+  image.save(File.join(directory, "tree_#{season}.png"))
+end
+
+document = REXML::Document.new(File.read(File.join(directory, 'tree.svg')))
+group = document.root.elements['g']
+group.elements.to_a.drop(4).each { |element| group.delete_element(element) }
+group.add_element('path', 'd' => 'M80 146Q65 110 45 87M83 135Q75 90 61 63M96 137Q97 86 91 47M105 139Q116 92 129 61M109 147Q128 113 149 93',
+                         'fill' => 'none', 'stroke' => '#59412c', 'stroke-width' => '7')
+svg = +''
+document.write(svg)
+image, errors, status = Open3.capture3('convert', '-background', 'none', 'svg:-', 'png:-', stdin_data: svg)
+raise "Cannot render bare tree: #{errors}" unless status.success?
+
+File.binwrite(File.join(directory, 'tree_bare.png'), image)

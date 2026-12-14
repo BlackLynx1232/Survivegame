@@ -1,0 +1,175 @@
+# frozen_string_literal: true
+
+module GameInventoryView
+  ITEM_LABELS = {
+    'wood' => 'Древесина', 'stone' => 'Камень', 'apples' => 'Яблоки',
+    'berries' => 'Ягоды', 'axe' => 'Топор', 'pickaxe' => 'Кирка',
+    'planks' => 'Доски', 'campfire' => 'Костёр', 'lighter' => 'Зажигалка',
+    'raw_meat' => 'Сырое мясо', 'cooked_meat' => 'Жареное мясо',
+    'oar' => 'Весло', 'boat' => 'Лодка', 'iron' => 'Железо',
+    'iron_axe' => 'Железный топор', 'iron_pickaxe' => 'Железная кирка'
+  }.freeze
+
+  def draw_game_hud(state)
+    bar_width = [[@width * 0.19, 210].min, 120].max
+    status_x = @width - bar_width - 24
+    unless state.dig('world_rules', 'game_mode') == 'Творческий'
+      draw_status_bar('Здоровье', state.fetch('health'), status_x, 16, bar_width, [190, 65, 53])
+      draw_status_bar('Сытость', state.fetch('hunger'), status_x, 60, bar_width, [210, 156, 54])
+    end
+    if state.key?('world_seconds') && @game_session.respond_to?(:clock)
+      temperature = Climate.at(@game_session.clock.at(state.fetch('world_seconds')), state.fetch('seed')).fetch(:temperature)
+      value = "#{format('%+.1f', temperature)} °C"
+      draw_text("#{@locale.translate('Воздух')}: #{value}", status_x, 101, bar_width, size: 10, shade: :text)
+      draw_text("#{@locale.translate('Игрок')}: #{value}", status_x, 117, bar_width, size: 10, shade: :text)
+    end
+    if @eating
+      elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - @eating.fetch(:started_at)
+      progress = (elapsed / WorldsMenu::EAT_HOLD_DURATION).clamp(0.0, 1.0)
+      rectangle(@width / 2.0 - 43, @height / 2.0 + 34, 86, 8) { fill rgb([28, 29, 22], 0.9) }
+      rectangle(@width / 2.0 - 41, @height / 2.0 + 36, 82 * progress, 4) { fill rgb([210, 156, 54]) }
+    end
+
+    layout = @game_session.inventory_layout
+    size = [[(@width - 30) / 9.0, 56].min, 20].max
+    x = (@width - 9 * size) / 2.0
+    y = @height - size - 12
+    9.times do |index|
+      slot_x = x + index * size
+      draw_inventory_slot(slot_x, y, size, layout.fetch('slots')[index],
+                          selected: layout.fetch('selected_hotbar') == index)
+      register_target(slot_x, y, size, size, -> { inventory_operation { @game_session.select_hotbar(index) } })
+    end
+    selected = layout.fetch('slots')[layout.fetch('selected_hotbar')]
+    if selected
+      draw_text(ITEM_LABELS.fetch(selected.fetch('item')), x, y - 25, size * 9,
+                size: 12, shade: :text, align: :center)
+    end
+    message = state.fetch('message')
+    unless message == 'Подойдите к дереву, кусту или камню и нажмите «Собрать».'
+      draw_text(message, 16, @height - size - 48, @width - 32, size: 11, shade: :text, align: :center)
+    end
+  end
+
+  def draw_status_bar(label, value, x, y, width, color)
+    rectangle(x - 6, y - 5, width + 12, 38) { fill rgb([28, 29, 22], 0.88) }
+    draw_text(label, x, y - 1, width * 0.55, size: 10, shade: :text)
+    draw_text("#{value} / 100", x + width * 0.5, y - 1, width * 0.5, size: 10, shade: :text, align: :right)
+    rectangle(x, y + 17, width, 11) { fill rgb([15, 17, 15]) }
+    fill_width = (width - 4) * value.clamp(0, 100) / 100.0
+    rectangle(x + 2, y + 19, fill_width, 7) { fill rgb(color) } if fill_width.positive?
+  end
+
+  def draw_inventory_overlay
+    layout = @game_session.inventory_layout
+    rectangle(0, 0, @width, @height) { fill rgb([12, 15, 12], 0.72) }
+    size = [[(@width - 100) / 12.0, (@height - 105) / 7.6, 62].min, 15].max
+    book_width = 3 * size
+    width = size * 9 + 32
+    height = size * 7.6 + 66
+    x = (@width - width - book_width - 8) / 2.0 + book_width + 8
+    y = (@height - height) / 2.0
+    rectangle(x + 5, y + 6, width, height) { fill rgb([10, 10, 8], 0.65) }
+    rectangle(x, y, width, height) { fill rgb([187, 180, 161]) }
+    rectangle(x + 4, y + 4, width - 8, height - 8) { fill rgb([93, 92, 80]) }
+    book_x = x - book_width - 8
+    rectangle(book_x, y, book_width, height) { fill rgb([187, 180, 161]) }
+    rectangle(book_x + 4, y + 4, book_width - 8, height - 8) { fill rgb([67, 83, 64]) }
+    draw_text('РЕЦЕПТЫ', book_x + 8, y + 10, book_width - 16, size: 12, weight: :bold, shade: :text)
+    @recipe_page ||= 0
+    recipe_pages = (InventoryLayout::RECIPES.size + 2) / 3
+    InventoryLayout::RECIPES.to_a.slice(@recipe_page * 3, 3).each_with_index do |(item, recipe), index|
+      recipe_y = y + 40 + index * (size * 1.5 + 12)
+      draw_inventory_slot(book_x + 8, recipe_y, size,
+                          { 'item' => item, 'count' => InventoryLayout::RECIPE_OUTPUTS.fetch(item) })
+      mini = (book_width - size - 24) / 3.0
+      recipe.each do |cell, ingredient|
+        draw_game_sprite(ingredient, book_x + size + 14 + cell % 3 * mini,
+                         recipe_y + cell / 3 * mini, mini, mini)
+      end
+      draw_text(ITEM_LABELS.fetch(item), book_x + 8, recipe_y + size + 2,
+                book_width - 16, size: 11, shade: :text)
+      register_target(book_x + 8, recipe_y, book_width - 16, size * 1.4,
+                      -> { inventory_operation { @game_session.fill_recipe(item) } if @mouse_button == 1 })
+    end
+    if recipe_pages > 1
+      button('<', book_x + 8, y + height - 35, 32, 26, compact: true,
+             disabled: @recipe_page.zero?) { @recipe_page -= 1 }
+      button('>', book_x + book_width - 40, y + height - 35, 32, 26, compact: true,
+             disabled: @recipe_page >= recipe_pages - 1) { @recipe_page += 1 }
+      draw_text("#{@recipe_page + 1} / #{recipe_pages}", book_x + 40, y + height - 30,
+                book_width - 80, size: 10, shade: :text, align: :center)
+    end
+    draw_text('СОЗДАНИЕ', x + 16, y + 10, width - 32, size: 12, weight: :bold, shade: :text)
+    button('Закрыть', x + width - 100, y + 5, 90, 26, compact: true) do
+      if @mouse_button == 1
+        @drag_origin = nil
+        @right_drag = nil
+        @game_overlay = nil
+      end
+    end
+
+    grid_x = x + 16
+    grid_y = y + 34
+    9.times do |index|
+      slot_x = grid_x + (index % 3) * size
+      slot_y = grid_y + (index / 3) * size
+      inventory_grid_slot('craft', index, slot_x, slot_y, size, layout.fetch('craft')[index])
+    end
+    result_x = grid_x + 5 * size
+    draw_text('→', grid_x + 3.5 * size, grid_y + size, size, size: 22, shade: :text, align: :center)
+    result_item = @game_session.craft_result
+    result = result_item ? { 'item' => result_item, 'count' => InventoryLayout::RECIPE_OUTPUTS.fetch(result_item) } : nil
+    draw_inventory_slot(result_x, grid_y + size, size, result, selected: !result.nil?)
+    register_target(result_x, grid_y + size, size, size,
+                    -> { inventory_operation { @game_session.craft_from_grid } if @mouse_button == 1 })
+    @hit_targets.last[:inventory_slot] = ['result', 0]
+    offhand_x = grid_x + 7 * size
+    draw_text('ВТОРАЯ РУКА', offhand_x, grid_y + size * 0.4, size * 2, size: 10, shade: :text)
+    inventory_grid_slot('offhand', 0, offhand_x, grid_y + size, size, layout.fetch('offhand')[0])
+
+    items_y = grid_y + size * 3 + 22
+    draw_text('ИНВЕНТАРЬ', grid_x, items_y - 19, width - 32, size: 12, weight: :bold, shade: :text)
+    27.times do |offset|
+      index = offset + 9
+      inventory_grid_slot('slots', index, grid_x + (offset % 9) * size,
+                          items_y + (offset / 9) * size, size, layout.fetch('slots')[index])
+    end
+    hotbar_y = items_y + size * 3 + size * 0.18
+    9.times do |index|
+      inventory_grid_slot('slots', index, grid_x + index * size, hotbar_y, size, layout.fetch('slots')[index],
+                          selected: layout.fetch('selected_hotbar') == index)
+    end
+    cursor = layout.fetch('cursor')
+    draw_inventory_stack(@mouse_x - size * 0.35, @mouse_y - size * 0.35, size * 0.7, cursor) if cursor
+  end
+
+  def inventory_grid_slot(area, index, x, y, size, stack, selected: false)
+    draw_inventory_slot(x, y, size, stack, selected: selected)
+    register_target(x, y, size, size, lambda {
+      inventory_operation { @game_session.inventory_click(area, index, button: @mouse_button == 1 ? :left : :right) }
+    })
+    @hit_targets.last[:inventory_slot] = [area, index]
+  end
+
+  def draw_inventory_slot(x, y, size, stack, selected: false)
+    rectangle(x, y, size - 2, size - 2) { fill rgb(selected ? [231, 211, 146] : [45, 44, 37]) }
+    rectangle(x + 3, y + 3, size - 8, size - 8) { fill rgb([110, 109, 96]) }
+    rectangle(x + 5, y + 5, size - 12, size - 12) { fill rgb([78, 79, 69]) }
+    draw_inventory_stack(x + 5, y + 5, size - 12, stack) if stack
+  end
+
+  def draw_inventory_stack(x, y, size, stack)
+    draw_game_sprite(stack.fetch('item'), x, y, size, size)
+    if stack.fetch('count') > 1
+      draw_text(stack.fetch('count').to_s, x, y + size - 15, size, size: 11,
+                weight: :bold, shade: :text, align: :right)
+    end
+  end
+
+  def inventory_operation
+    yield
+  rescue StandardError => error
+    msg_box(@locale.translate('Ошибка инвентаря'), error.message)
+  end
+end

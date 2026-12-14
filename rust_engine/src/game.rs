@@ -1,0 +1,2559 @@
+use magnus::{Error, Ruby};
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::{Read, Write};
+use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
+
+const CHUNK: i32 = 8;
+const VIEW_RADIUS: i32 = 2;
+const COORDINATE_LIMIT: i32 = 1_000_000_000;
+const HUNGER_ACTION_INTERVAL: u64 = 40;
+const MAX_HOSTILES: usize = 8;
+const HOSTILE_SPAWN_INTERVAL: u64 = 5;
+
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+enum HostileKind { Zombie, Skeleton, Spider, Vampire }
+
+impl HostileKind {
+    fn health(self) -> u8 {
+        match self { Self::Zombie | Self::Skeleton => 3, Self::Spider => 5, Self::Vampire => 9 }
+    }
+    fn damage(self) -> u32 {
+        match self { Self::Zombie | Self::Skeleton => 3, Self::Spider => 5, Self::Vampire => 9 }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Hostile {
+    id: u64,
+    kind: HostileKind,
+    x: i32,
+    y: i32,
+    health: u8,
+}
+
+#[derive(Clone, Deserialize)]
+struct SpawnContext {
+    night: bool,
+    min_x: i32, min_y: i32, max_x: i32, max_y: i32,
+    difficulty: Difficulty,
+    density: HostileDensity,
+}
+
+#[derive(Clone, Deserialize)]
+struct ClimateContext {
+    temperature: i32,
+    frozen: bool,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+enum Difficulty {
+    #[serde(rename = "Мирная")] Peaceful,
+    #[serde(rename = "Лёгкая")] Easy,
+    #[serde(rename = "Нормальная")] Normal,
+    #[serde(rename = "Сложная")] Hard,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+enum HostileDensity {
+    #[serde(rename = "Мало")] Low,
+    #[serde(rename = "Обычно")] Normal,
+    #[serde(rename = "Много")] High,
+}
+
+extern "C" {
+    fn survive_mob_decide(dx_player: i32, dy_player: i32, scared: u32, random: u32) -> i32;
+    fn survive_mob_graze(scared: u32, random: u32) -> i32;
+    fn survive_hostile_decide(dx_player: i32, dy_player: i32, passable: u32, random: u32) -> i32;
+    fn survive_boat_can_move(dx: i32, dy: i32, has_oar: u32, water: u32, occupied: u32) -> i32;
+}
+
+// Validate the C movement policy result at the FFI boundary.
+// Validate both the displacement and the untrusted result at the FFI boundary.
+fn mob_direction(dx: i64, dy: i64, scared: u32, random: u32) -> Option<(i32, i32)> {
+    let dx = i32::try_from(dx).ok()?;
+    let dy = i32::try_from(dy).ok()?;
+    if scared > 5 { return None; }
+    let decision = unsafe { survive_mob_decide(dx, dy, scared, random) };
+    match decision {
+        0 => Some((0, 0)), 1 => Some((-1, 0)), 2 => Some((1, 0)),
+        3 => Some((0, -1)), 4 => Some((0, 1)),
+        5 => Some((-1, -1)), 6 => Some((1, -1)),
+        7 => Some((-1, 1)), 8 => Some((1, 1)), _ => None,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum EntityKind {
+    Tree,
+    Bush,
+    Stone,
+    Animal,
+    #[serde(rename = "iron_ore")]
+    IronOre,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Entity {
+    kind: EntityKind,
+    x: i32,
+    y: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<u64>,
+    #[serde(default = "full_animal_health", skip_serializing_if = "is_full_animal_health")]
+    health: u8,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    scared: u8,
+    #[serde(default, skip_serializing_if = "is_false")]
+    grazing: bool,
+}
+
+fn full_animal_health() -> u8 { 3 }
+fn is_full_animal_health(health: &u8) -> bool { *health == 3 }
+fn is_zero(value: &u8) -> bool { *value == 0 }
+fn is_false(value: &bool) -> bool { !value }
+
+impl Entity {
+    fn new(kind: EntityKind, x: i32, y: i32) -> Self {
+        Self { kind, x, y, id: None, health: 3, scared: 0, grazing: false }
+    }
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct Inventory {
+    wood: u32,
+    stone: u32,
+    apples: u32,
+    berries: u32,
+    axe: u32,
+    #[serde(default)]
+    pickaxe: u32,
+    #[serde(default)]
+    planks: u32,
+    #[serde(default)]
+    campfire: u32,
+    #[serde(default)]
+    lighter: u32,
+    #[serde(default)]
+    raw_meat: u32,
+    #[serde(default)]
+    cooked_meat: u32,
+    #[serde(default)]
+    oar: u32,
+    #[serde(default)]
+    boat: u32,
+    #[serde(default)]
+    iron: u32,
+    #[serde(default)]
+    iron_axe: u32,
+    #[serde(default)]
+    iron_pickaxe: u32,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Game {
+    version: u8,
+    seed: u64,
+    x: i32,
+    y: i32,
+    health: u32,
+    hunger: u32,
+    turn: u64,
+    inventory: Inventory,
+    entities: Vec<Entity>,
+    message: String,
+    #[serde(default)]
+    generated_chunks: Vec<(i32, i32)>,
+    #[serde(default)]
+    mining: Vec<MiningProgress>,
+    #[serde(default)]
+    cached_chunks: Vec<CachedChunk>,
+    #[serde(default, rename = "fires")]
+    campfires: Vec<Campfire>,
+    #[serde(default)]
+    ticks: u64,
+    #[serde(default = "first_animal_id")]
+    next_animal_id: u64,
+    #[serde(default)]
+    legacy_land: Option<Vec<(i32, i32)>>,
+    #[serde(default)]
+    water: Vec<(i32, i32, u8)>,
+    #[serde(default)]
+    shoreline: Vec<(i32, i32, u8, u16)>,
+    #[serde(default)]
+    legacy_water: Option<Vec<(i32, i32)>>,
+    #[serde(default)]
+    boats: Vec<Boat>,
+    #[serde(default)]
+    in_boat: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    world_rules: Option<WorldRules>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    hostiles: Vec<Hostile>,
+    #[serde(default = "first_animal_id", skip_serializing_if = "is_first_id")]
+    next_hostile_id: u64,
+    #[serde(default, skip_serializing)]
+    spawn_context: Option<SpawnContext>,
+    #[serde(default, skip_serializing)]
+    climate_context: Option<ClimateContext>,
+    #[serde(default, skip_serializing_if = "is_zero_u16")]
+    climate_exposure: u16,
+}
+
+fn is_first_id(id: &u64) -> bool { *id == 1 }
+fn is_zero_u16(value: &u16) -> bool { *value == 0 }
+
+#[derive(Clone, Serialize, Deserialize)]
+struct WorldRules {
+    game_mode: String,
+    world_type: String,
+    tree_resources: String,
+    food_resources: String,
+    mineral_resources: String,
+    friendly_mobs: String,
+}
+
+impl WorldRules {
+    fn validate(&self) -> Result<(), String> {
+        if !["Выживание", "Творческий", "Приключение"].contains(&self.game_mode.as_str()) ||
+            !["Обычный", "Плоский", "Большие биомы", "Усиленный"].contains(&self.world_type.as_str()) ||
+            [&self.tree_resources, &self.food_resources, &self.mineral_resources, &self.friendly_mobs]
+                .iter().any(|v| !["Мало", "Обычно", "Много"].contains(&v.as_str())) {
+            return Err("invalid world generation settings".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Boat {
+    x: i32,
+    y: i32,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct AnimalState {
+    id: u64,
+    health: u8,
+    scared: u8,
+    #[serde(default, skip_serializing_if = "is_false")]
+    grazing: bool,
+}
+
+fn first_animal_id() -> u64 { 1 }
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Campfire {
+    x: i32,
+    y: i32,
+    lit: bool,
+    // None=empty, Some(1..=5)=seconds remaining, Some(0)=ready.
+    cooking: Option<u8>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct MiningProgress {
+    x: i32,
+    y: i32,
+    hits: u8,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct CachedChunk {
+    x: i32,
+    y: i32,
+    data: String,
+    // Same order as animal records in data; absent in legacy saves.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    animals: Vec<AnimalState>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    iron_ore: Vec<u8>,
+}
+
+fn chunk_of(x: i32, y: i32) -> (i32, i32) {
+    (x.div_euclid(CHUNK), y.div_euclid(CHUNK))
+}
+
+fn encode_chunk(chunk: (i32, i32), entities: &[Entity], mining: &[MiningProgress]) -> Result<CachedChunk, String> {
+    let mut bytes = Vec::new();
+    let ordinary = entities.iter().filter(|entity| entity.kind != EntityKind::IronOre);
+    bytes.extend_from_slice(&(u32::try_from(ordinary.clone().count()).map_err(|_| "too many entities")?).to_le_bytes());
+    for entity in ordinary {
+        let kind = match entity.kind {
+            EntityKind::Tree => 0, EntityKind::Bush => 1, EntityKind::Stone => 2, EntityKind::Animal => 3,
+            EntityKind::IronOre => unreachable!(),
+        };
+        let local = (entity.y.rem_euclid(CHUNK) * CHUNK + entity.x.rem_euclid(CHUNK)) as u8;
+        bytes.push((kind << 6) | local);
+    }
+    bytes.extend_from_slice(&(u32::try_from(mining.len()).map_err(|_| "too many mining records")?).to_le_bytes());
+    for progress in mining {
+        bytes.push((progress.y.rem_euclid(CHUNK) * CHUNK + progress.x.rem_euclid(CHUNK)) as u8);
+        bytes.push(progress.hits);
+    }
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+    encoder.write_all(&bytes).map_err(|e| format!("chunk compression failed: {e}"))?;
+    let compressed = encoder.finish().map_err(|e| format!("chunk compression failed: {e}"))?;
+    let data = compressed.iter().map(|b| format!("{b:02x}")).collect();
+    let animals = entities.iter().filter(|e| e.kind == EntityKind::Animal).map(|e| {
+        Ok(AnimalState { id: e.id.ok_or("animal missing id")?, health: e.health, scared: e.scared, grazing: e.grazing })
+    }).collect::<Result<Vec<_>, &str>>().map_err(str::to_string)?;
+    let iron_ore = entities.iter().filter(|e| e.kind == EntityKind::IronOre)
+        .map(|e| (e.y.rem_euclid(CHUNK) * CHUNK + e.x.rem_euclid(CHUNK)) as u8).collect();
+    Ok(CachedChunk { x: chunk.0, y: chunk.1, data, animals, iron_ore })
+}
+
+fn decode_chunk(chunk: &CachedChunk) -> Result<(Vec<Entity>, Vec<MiningProgress>), String> {
+    if chunk.data.len() % 2 != 0 || chunk.data.len() > 2_000_000 {
+        return Err("invalid cached chunk encoding".into());
+    }
+    let compressed: Vec<u8> = chunk.data.as_bytes().chunks_exact(2).map(|pair| {
+        let digit = |b: u8| (b as char).to_digit(16).ok_or("invalid cached chunk encoding");
+        Ok((digit(pair[0])? * 16 + digit(pair[1])?) as u8)
+    }).collect::<Result<_, &str>>().map_err(str::to_string)?;
+    let mut bytes = Vec::new();
+    ZlibDecoder::new(compressed.as_slice()).take(1_000_001).read_to_end(&mut bytes)
+        .map_err(|e| format!("chunk decompression failed: {e}"))?;
+    if bytes.len() > 1_000_000 || bytes.len() < 8 {
+        return Err("invalid cached chunk size".into());
+    }
+    let count = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
+    let end = 4usize.checked_add(count).filter(|&n| n + 4 <= bytes.len()).ok_or("invalid cached entity count")?;
+    let mut entities = Vec::with_capacity(count);
+    for &record in &bytes[4..end] {
+        let kind = [EntityKind::Tree, EntityKind::Bush, EntityKind::Stone, EntityKind::Animal][(record >> 6) as usize];
+        let local = i32::from(record & 63);
+        entities.push(Entity::new(kind, chunk.x * CHUNK + local % CHUNK, chunk.y * CHUNK + local / CHUNK));
+    }
+    for &local in &chunk.iron_ore {
+        if local >= 64 { return Err("invalid cached iron ore position".into()); }
+        entities.push(Entity::new(EntityKind::IronOre, chunk.x * CHUNK + i32::from(local % 8),
+                                  chunk.y * CHUNK + i32::from(local / 8)));
+    }
+    let count_animals = entities.iter().filter(|e| e.kind == EntityKind::Animal).count();
+    if !chunk.animals.is_empty() && count_animals != chunk.animals.len() {
+        return Err("invalid cached animal count".into());
+    }
+    for (entity, state) in entities.iter_mut().filter(|e| e.kind == EntityKind::Animal).zip(&chunk.animals) {
+        if state.id == 0 || !(1..=3).contains(&state.health) || state.scared > 5 {
+            return Err("invalid cached animal state".into());
+        }
+        entity.id = Some(state.id);
+        entity.health = state.health;
+        entity.scared = state.scared;
+        entity.grazing = state.grazing;
+    }
+    let mining_count = u32::from_le_bytes(bytes[end..end + 4].try_into().unwrap()) as usize;
+    if end + 4 + mining_count * 2 != bytes.len() {
+        return Err("invalid cached mining count".into());
+    }
+    let mut mining = Vec::with_capacity(mining_count);
+    for pair in bytes[end + 4..].chunks_exact(2) {
+        if pair[0] >= 64 || !(1..=4).contains(&pair[1]) {
+            return Err("invalid cached mining record".into());
+        }
+        let local = i32::from(pair[0]);
+        let x = chunk.x * CHUNK + local % CHUNK;
+        let y = chunk.y * CHUNK + local / CHUNK;
+        if !entities.iter().any(|e| matches!(e.kind, EntityKind::Tree | EntityKind::Stone | EntityKind::IronOre) && e.x == x && e.y == y) {
+            return Err("cached mining record has no mineable entity".into());
+        }
+        mining.push(MiningProgress { x, y, hits: pair[1] });
+    }
+    Ok((entities, mining))
+}
+
+fn noise(seed: u64, x: i32, y: i32) -> u64 {
+    let mut n = seed ^ (x as u64).wrapping_mul(0x9e3779b97f4a7c15)
+        ^ (y as u64).wrapping_mul(0xbf58476d1ce4e5b9);
+    n ^= n >> 30;
+    n = n.wrapping_mul(0xbf58476d1ce4e5b9);
+    n ^= n >> 27;
+    n = n.wrapping_mul(0x94d049bb133111eb);
+    n ^ (n >> 31)
+}
+
+// Classification is coordinate based: independent chunk workers agree at borders.
+// 0=land, 1=shallow river, 2=lake, 3=ocean.
+fn legacy_terrain(seed: u64, x: i32, y: i32) -> u8 {
+    if (x - 16).abs() <= 20 && (y - 8).abs() <= 20 { return 0; }
+    let ocean_x = x.div_euclid(384);
+    let ocean_y = y.div_euclid(384);
+    for cy in ocean_y - 1..=ocean_y + 1 {
+        for cx in ocean_x - 1..=ocean_x + 1 {
+            let n = noise(seed ^ 0x7cea, cx, cy);
+            if n % 5 == 0 {
+                let center_x = i64::from(cx) * 384 + 192 + ((n >> 8) % 65) as i64 - 32;
+                let center_y = i64::from(cy) * 384 + 192 + ((n >> 16) % 65) as i64 - 32;
+                let dx = i64::from(x) - center_x;
+                let dy = i64::from(y) - center_y;
+                if dx * dx + dy * dy < 150 * 150 { return 3; }
+            }
+        }
+    }
+    let lx = x.div_euclid(128);
+    let ly = y.div_euclid(128);
+    for cy in ly - 1..=ly + 1 {
+        for cx in lx - 1..=lx + 1 {
+            let n = noise(seed ^ 0x1a4e, cx, cy);
+            if n % 3 == 0 {
+                let center_x = i64::from(cx) * 128 + 64 + ((n >> 8) % 41) as i64 - 20;
+                let center_y = i64::from(cy) * 128 + 64 + ((n >> 16) % 41) as i64 - 20;
+                let dx = i64::from(x) - center_x;
+                let dy = i64::from(y) - center_y;
+                if dx * dx * 4 + dy * dy * 9 < 48 * 48 { return 2; }
+            }
+        }
+    }
+    let bend = ((i64::from(x).div_euclid(96) % 4) - 2) * 3;
+    let river_line = i64::from(y) - i64::from(x).div_euclid(4) - bend;
+    if (river_line + (seed % 113) as i64).rem_euclid(160) < 6 { 1 } else { 0 }
+}
+
+fn terrain(seed: u64, x: i32, y: i32) -> u8 {
+    let old = legacy_terrain(seed, x, y);
+    if old >= 2 { return old; }
+    if (x - 16).abs() <= 20 && (y - 8).abs() <= 20 { return 0; }
+    let bend = (f64::from(x) / 90.0).sin() * 9.0 + (f64::from(x) / 37.0).sin() * 2.0;
+    let line = (f64::from(y) - f64::from(x) / 4.0 - bend + (seed % 113) as f64)
+        .rem_euclid(160.0);
+    if line < 6.0 { 1 } else { 0 }
+}
+
+fn water_at(game: &Game, x: i32, y: i32) -> u8 {
+    let chunk = chunk_of(x, y);
+    if game.legacy_land.as_ref().is_some_and(|land| land.contains(&chunk)) {
+        0
+    } else if game.legacy_water.as_ref().is_some_and(|water| water.contains(&chunk)) {
+        legacy_terrain(game.seed, x, y)
+    } else {
+        configured_terrain(game.seed, x, y, game.world_rules.as_ref())
+    }
+}
+
+fn configured_terrain(seed: u64, x: i32, y: i32, rules: Option<&WorldRules>) -> u8 {
+    match rules.map(|r| r.world_type.as_str()) {
+        Some("Плоский") => 0,
+        Some("Большие биомы") => terrain(seed, 16 + (x - 16).div_euclid(2), 8 + (y - 8).div_euclid(2)),
+        Some("Усиленный") if (x - 16).abs() > 20 || (y - 8).abs() > 20 =>
+            terrain(seed, 16 + (x - 16) * 2, 8 + (y - 8) * 2),
+        _ => terrain(seed, x, y),
+    }
+}
+
+fn generated_entity(seed: u64, x: i32, y: i32, rules: Option<&WorldRules>) -> Option<EntityKind> {
+    let kind = match noise(seed, x, y) % 100 {
+        0..=7 => EntityKind::Tree, 8..=12 => EntityKind::Bush, 13..=16 => EntityKind::Stone,
+        17..=18 => EntityKind::Animal, 19..=20 => EntityKind::IronOre,
+        _ => {
+            let rules = rules?;
+            let extra = noise(seed ^ 0x4ab7, x, y) % 100;
+            match extra {
+                0..=3 if rules.tree_resources == "Много" => EntityKind::Tree,
+                4..=6 if rules.food_resources == "Много" => EntityKind::Bush,
+                7..=8 if rules.mineral_resources == "Много" => EntityKind::Stone,
+                9 if rules.mineral_resources == "Много" => EntityKind::IronOre,
+                10 if rules.friendly_mobs == "Много" => EntityKind::Animal,
+                _ => return None,
+            }
+        }
+    };
+    if let Some(rules) = rules {
+        let level = match kind {
+            EntityKind::Tree => &rules.tree_resources, EntityKind::Bush => &rules.food_resources,
+            EntityKind::Stone | EntityKind::IronOre => &rules.mineral_resources,
+            EntityKind::Animal => &rules.friendly_mobs,
+        };
+        if level == "Мало" && noise(seed ^ 0x9182, x, y) % 2 == 0 { return None; }
+    }
+    Some(kind)
+}
+
+fn initial_game(seed: u64) -> Result<Game, String> {
+    initial_game_with_rules(seed, None)
+}
+
+fn initial_game_with_rules(seed: u64, rules: Option<WorldRules>) -> Result<Game, String> {
+    // Each chunk owns an exclusive 8x8 rectangle; workers never mutate shared tiles.
+    let chunks: Vec<Vec<Entity>> = (0..8)
+        .into_par_iter()
+        .map(|index| {
+            let origin_x = (index % 4) * CHUNK;
+            let origin_y = (index / 4) * CHUNK;
+            let mut entities = Vec::new();
+            for y in origin_y..origin_y + CHUNK {
+                for x in origin_x..origin_x + CHUNK {
+                    if (x - 16).abs() <= 1 && (y - 8).abs() <= 1 {
+                        continue;
+                    }
+                    let Some(kind) = generated_entity(seed, x, y, rules.as_ref()) else { continue };
+                    if kind == EntityKind::Animal { continue; }
+                    entities.push(Entity::new(kind, x, y));
+                }
+            }
+            entities
+        })
+        .collect();
+    let mut game = Game {
+        version: 1,
+        seed,
+        x: 16,
+        y: 8,
+        health: 100,
+        hunger: 100,
+        turn: 0,
+        inventory: Inventory::default(),
+        entities: chunks.into_iter().flatten().collect(),
+        message: String::new(),
+        generated_chunks: (0..8).map(|index| (index % 4, index / 4)).collect(),
+        mining: Vec::new(),
+        cached_chunks: Vec::new(),
+        campfires: Vec::new(),
+        ticks: 0,
+        next_animal_id: 1,
+        legacy_land: Some((0..8).map(|index| (index % 4, index / 4)).collect()),
+        water: Vec::new(),
+        shoreline: Vec::new(),
+        legacy_water: Some(Vec::new()),
+        boats: Vec::new(),
+        in_boat: false,
+        world_rules: rules,
+        hostiles: Vec::new(),
+        next_hostile_id: 1,
+        spawn_context: None,
+        climate_context: None,
+        climate_exposure: 0,
+    };
+    generate_nearby(&mut game)?;
+    Ok(game)
+}
+
+fn migrate_terrain(game: &mut Game) {
+    if game.version == 1 && game.generated_chunks.is_empty() {
+        game.generated_chunks = (0..8).map(|index| (index % 4, index / 4)).collect();
+    }
+    if game.legacy_land.is_none() {
+        game.legacy_land = Some(game.generated_chunks.iter().copied()
+            .chain(game.cached_chunks.iter().map(|chunk| (chunk.x, chunk.y))).collect());
+    }
+    if game.legacy_water.is_none() {
+        let land = game.legacy_land.as_ref().unwrap();
+        game.legacy_water = Some(game.generated_chunks.iter().copied()
+            .chain(game.cached_chunks.iter().map(|chunk| (chunk.x, chunk.y)))
+            .filter(|chunk| !land.contains(chunk)).collect());
+    }
+}
+
+fn generate_nearby(game: &mut Game) -> Result<(), String> {
+    #[cfg(test)]
+    GENERATE_NEARBY_CALLS.with(|calls| calls.set(calls.get() + 1));
+    assign_animal_ids(game)?;
+    migrate_terrain(game);
+    let cx = game.x.div_euclid(CHUNK);
+    let cy = game.y.div_euclid(CHUNK);
+    let desired: Vec<_> = (-VIEW_RADIUS..=VIEW_RADIUS)
+        .flat_map(|dy| (-VIEW_RADIUS..=VIEW_RADIUS).map(move |dx| (cx + dx, cy + dy)))
+        .collect();
+    let wanted: HashSet<_> = desired.iter().copied().collect();
+    let mut existing: HashSet<_> = game.generated_chunks.iter().copied().collect();
+    let mut retiring: BTreeMap<(i32, i32), (Vec<Entity>, Vec<MiningProgress>)> = BTreeMap::new();
+    for &chunk in &game.generated_chunks {
+        if !wanted.contains(&chunk) {
+            retiring.entry(chunk).or_default();
+        }
+    }
+    let mut active = Vec::new();
+    for entity in std::mem::take(&mut game.entities) {
+        let chunk = chunk_of(entity.x, entity.y);
+        if wanted.contains(&chunk) {
+            active.push(entity);
+        } else {
+            retiring.entry(chunk).or_default().0.push(entity);
+        }
+    }
+    game.entities = active;
+    let mut active_mining = Vec::new();
+    for record in std::mem::take(&mut game.mining) {
+        let chunk = chunk_of(record.x, record.y);
+        if wanted.contains(&chunk) {
+            active_mining.push(record);
+        } else {
+            retiring.entry(chunk).or_default().1.push(record);
+        }
+    }
+    game.mining = active_mining;
+    game.generated_chunks.retain(|chunk| wanted.contains(chunk));
+    for (chunk, (mut entities, mut mining)) in retiring {
+        if let Some(index) = game.cached_chunks.iter().position(|entry| (entry.x, entry.y) == chunk) {
+            let entry = game.cached_chunks.remove(index);
+            let (mut prior_entities, mut prior_mining) = decode_chunk(&entry)?;
+            for animal in prior_entities.iter_mut().filter(|e| e.kind == EntityKind::Animal && e.id.is_none()) {
+                let next = game.next_animal_id.checked_add(1).ok_or("animal id overflow")?;
+                animal.id = Some(game.next_animal_id);
+                game.next_animal_id = next;
+            }
+            prior_entities.append(&mut entities);
+            prior_mining.append(&mut mining);
+            entities = prior_entities;
+            mining = prior_mining;
+        }
+        game.cached_chunks.push(encode_chunk(chunk, &entities, &mining)?);
+        existing.remove(&chunk);
+    }
+    let mut cached = Vec::new();
+    for entry in std::mem::take(&mut game.cached_chunks) {
+        let chunk = (entry.x, entry.y);
+        if wanted.contains(&chunk) {
+            if existing.contains(&chunk) { return Err("duplicate active chunk".into()); }
+            let (entities, mining) = decode_chunk(&entry)?;
+            game.entities.extend(entities);
+            game.mining.extend(mining);
+            game.generated_chunks.push(chunk);
+            existing.insert(chunk);
+        } else {
+            cached.push(entry);
+        }
+    }
+    game.cached_chunks = cached;
+    let missing: Vec<_> = desired.into_iter().filter(|chunk| !existing.contains(chunk)).collect();
+    let chunks: Vec<_> = missing.par_iter().map(|&(cx, cy)| {
+        let mut entities = Vec::new();
+        for y in cy * CHUNK..cy * CHUNK + CHUNK {
+            for x in cx * CHUNK..cx * CHUNK + CHUNK {
+                if (x - 16).abs() <= 1 && (y - 8).abs() <= 1 {
+                    continue;
+                }
+                if water_at(game, x, y) != 0 { continue; }
+                let Some(kind) = generated_entity(game.seed, x, y, game.world_rules.as_ref()) else { continue };
+                if kind == EntityKind::Animal { continue; }
+                entities.push(Entity::new(kind, x, y));
+            }
+        }
+        entities
+    }).collect();
+    game.generated_chunks.extend(missing);
+    game.entities.extend(chunks.into_iter().flatten());
+    game.water = game.generated_chunks.iter().flat_map(|&(cx, cy)|
+        (cy * CHUNK..cy * CHUNK + CHUNK).flat_map(move |y|
+            (cx * CHUNK..cx * CHUNK + CHUNK).map(move |x| (x, y))))
+        .filter_map(|(x, y)| {
+            let kind = water_at(game, x, y);
+            (kind != 0).then_some((x, y, kind))
+        }).collect();
+    let mut tile_types = HashMap::new();
+    for &(cx, cy) in &game.generated_chunks {
+        for y in cy * CHUNK - 1..=cy * CHUNK + CHUNK {
+            for x in cx * CHUNK - 1..=cx * CHUNK + CHUNK {
+                tile_types.entry((x, y)).or_insert_with(|| water_at(game, x, y));
+            }
+        }
+    }
+    let mut shore = Vec::new();
+    for &(cx, cy) in &game.generated_chunks {
+        for y in cy * CHUNK..cy * CHUNK + CHUNK {
+            for x in cx * CHUNK..cx * CHUNK + CHUNK {
+                let center = tile_types[&(x, y)];
+                if (-1..=1).all(|dy| (-1..=1).all(|dx| tile_types[&(x + dx, y + dy)] == center)) {
+                    continue;
+                }
+                let mut masks = [0u16; 4];
+                for sy in 0..4 {
+                    for sx in 0..4 {
+                        let fx = (sx as f64 + 0.5) / 4.0 - 0.5;
+                        let fy = (sy as f64 + 0.5) / 4.0 - 0.5;
+                        let dx = if fx < 0.0 { -1 } else { 1 };
+                        let dy = if fy < 0.0 { -1 } else { 1 };
+                        let ax = fx.abs();
+                        let ay = fy.abs();
+                        let mut weights = [0.0f64; 4];
+                        for (tx, ty, weight) in [(0, 0, (1.0-ax)*(1.0-ay)), (dx, 0, ax*(1.0-ay)),
+                            (0, dy, (1.0-ax)*ay), (dx, dy, ax*ay)] {
+                            weights[tile_types[&(x + tx, y + ty)] as usize] += weight;
+                        }
+                        let kind = (0..4).max_by(|a, b| weights[*a].total_cmp(&weights[*b])).unwrap();
+                        if kind != 0 { masks[kind] |= 1 << (sy * 4 + sx); }
+                    }
+                }
+                for kind in 1..4 {
+                    if masks[kind] != 0 { shore.push((x, y, kind as u8, masks[kind])); }
+                }
+                if masks[1] == 0 && masks[2] == 0 && masks[3] == 0 {
+                    shore.push((x, y, 0, 0));
+                }
+            }
+        }
+    }
+    game.shoreline = shore;
+    assign_animal_ids(game)?;
+    game.version = 2;
+    Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    static GENERATE_NEARBY_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+// Failed actions, including failures while loading chunks, must leave the input unchanged.
+fn action(game: &mut Game, command: &str) -> Result<(), String> {
+    let mut next = game.clone();
+    if let Some(rules) = &next.world_rules { rules.validate()?; }
+    let creative = next.world_rules.as_ref().is_some_and(|r| r.game_mode == "Творческий");
+    if creative {
+        next.health = 100;
+        next.hunger = 100;
+    }
+    apply_action(&mut next, command)?;
+    if creative {
+        next.health = 100;
+        next.hunger = 100;
+    }
+    *game = next;
+    Ok(())
+}
+
+fn target_position(action: &str) -> Result<(i32, i32), String> {
+    let mut parts = action.split(':');
+    let _ = parts.next();
+    let x = parts.next().and_then(|v| v.parse::<i32>().ok()).ok_or("invalid target position")?;
+    let y = parts.next().and_then(|v| v.parse::<i32>().ok()).ok_or("invalid target position")?;
+    if parts.next().is_some() { return Err("invalid target position".into()); }
+    Ok((x, y))
+}
+
+fn within_reach(game: &Game, x: i32, y: i32) -> bool {
+    (i64::from(x) - i64::from(game.x)).abs() + (i64::from(y) - i64::from(game.y)).abs() <= 1
+}
+
+fn assign_animal_ids(game: &mut Game) -> Result<(), String> {
+    for animal in game.entities.iter_mut().filter(|e| e.kind == EntityKind::Animal && e.id.is_none()) {
+        let next = game.next_animal_id.checked_add(1).ok_or("animal id overflow")?;
+        animal.id = Some(game.next_animal_id);
+        game.next_animal_id = next;
+    }
+    Ok(())
+}
+
+fn adjacent(game: &Game, x: i32, y: i32) -> bool {
+    (i64::from(x) - i64::from(game.x)).abs() + (i64::from(y) - i64::from(game.y)).abs() == 1
+}
+
+fn validate_metadata(game: &Game) -> Result<(), String> {
+    if game.hostiles.len() > MAX_HOSTILES || game.next_hostile_id == 0 {
+        return Err("invalid hostile count".into());
+    }
+    let mut hostile_ids = HashSet::new();
+    let mut hostile_positions = HashSet::new();
+    for mob in &game.hostiles {
+        if mob.id == 0 || mob.id >= game.next_hostile_id || !hostile_ids.insert(mob.id) ||
+            mob.health == 0 || mob.health > mob.kind.health() ||
+            mob.x.abs_diff(0) > COORDINATE_LIMIT as u32 || mob.y.abs_diff(0) > COORDINATE_LIMIT as u32 ||
+            !hostile_positions.insert((mob.x, mob.y)) {
+            return Err("invalid hostile state".into());
+        }
+    }
+    let mut ids = HashSet::new();
+    if game.next_animal_id == 0 { return Err("invalid next animal id".into()); }
+    for entity in &game.entities {
+        if entity.kind == EntityKind::Animal {
+            if !(1..=3).contains(&entity.health) || entity.scared > 5 ||
+                entity.id.is_some_and(|id| id == 0 || id >= game.next_animal_id || !ids.insert(id)) {
+                return Err("invalid animal state".into());
+            }
+        } else if entity.id.is_some() || entity.health != 3 || entity.scared != 0 || entity.grazing {
+            return Err("invalid non-animal state".into());
+        }
+    }
+    for animal in game.cached_chunks.iter().flat_map(|chunk| &chunk.animals) {
+        if !(1..=3).contains(&animal.health) || animal.scared > 5 ||
+            animal.id == 0 || animal.id >= game.next_animal_id || !ids.insert(animal.id) {
+            return Err("invalid animal state".into());
+        }
+    }
+    let mut positions = HashSet::new();
+    for fire in &game.campfires {
+        if fire.x.abs_diff(0) > COORDINATE_LIMIT as u32 ||
+            fire.y.abs_diff(0) > COORDINATE_LIMIT as u32 ||
+            !positions.insert((fire.x, fire.y)) ||
+            fire.cooking.is_some_and(|remaining| remaining > 5 || !fire.lit) {
+            return Err("invalid campfire state".into());
+        }
+    }
+    for boat in &game.boats {
+        if boat.x.abs_diff(0) > COORDINATE_LIMIT as u32 ||
+            boat.y.abs_diff(0) > COORDINATE_LIMIT as u32 ||
+            !positions.insert((boat.x, boat.y)) || water_at(game, boat.x, boat.y) == 0 {
+            return Err("invalid boat state".into());
+        }
+    }
+    if game.in_boat && !game.boats.iter().any(|b| (b.x, b.y) == (game.x, game.y)) {
+        return Err("occupied boat not found".into());
+    }
+    Ok(())
+}
+
+fn animal_destination(game: &Game, active: &HashSet<(i32, i32)>, x: i32, y: i32,
+    dx: i32, dy: i32) -> Option<(i32, i32)> {
+    if dx == 0 && dy == 0 { return None; }
+    let (nx, ny) = (x.checked_add(dx)?, y.checked_add(dy)?);
+    if nx.abs_diff(0) > COORDINATE_LIMIT as u32 || ny.abs_diff(0) > COORDINATE_LIMIT as u32 ||
+        !active.contains(&chunk_of(nx, ny)) || (nx, ny) == (game.x, game.y) ||
+        game.entities.iter().any(|e| (e.x, e.y) == (nx, ny)) ||
+        game.hostiles.iter().any(|e| (e.x, e.y) == (nx, ny)) ||
+        game.campfires.iter().any(|f| (f.x, f.y) == (nx, ny)) ||
+        game.boats.iter().any(|b| (b.x, b.y) == (nx, ny)) ||
+        water_at(game, nx, ny) != 0 {
+        return None;
+    }
+    Some((nx, ny))
+}
+
+fn tick(game: &mut Game) -> Result<(), String> {
+    game.ticks = game.ticks.wrapping_add(1);
+    let creative = game.world_rules.as_ref().is_some_and(|r| r.game_mode == "Творческий");
+    let frozen = game.climate_context.as_ref().is_some_and(|c| c.frozen);
+    if let Some(climate) = &game.climate_context {
+        if !(-100..=100).contains(&climate.temperature) {
+            return Err("invalid climate temperature".into());
+        }
+        if !creative && (climate.temperature < 0 || climate.temperature > 35) {
+            game.climate_exposure = if game.climate_exposure >= 60_000 { 59_996 } else { game.climate_exposure + 1 };
+            if game.climate_exposure >= 15 && game.climate_exposure % 5 == 0 {
+                game.health = game.health.saturating_sub(2);
+                game.message = if climate.temperature < 0 { "Вы замерзаете!".into() } else { "Вы перегреваетесь!".into() };
+            }
+        } else {
+            game.climate_exposure = 0;
+        }
+    }
+    if !creative && !frozen && !game.in_boat && water_at(game, game.x, game.y) >= 2 {
+        game.health = game.health.saturating_sub(5);
+        game.message = if game.health == 0 { "Персонаж утонул.".into() } else { "Вы тонете!".into() };
+    } else if game.message == "Вы тонете!" {
+        game.message.clear();
+    }
+    let active: HashSet<_> = game.generated_chunks.iter().copied().collect();
+    for fire in &mut game.campfires {
+        if active.contains(&chunk_of(fire.x, fire.y)) {
+            if let Some(remaining) = &mut fire.cooking {
+                *remaining = remaining.saturating_sub(1);
+            }
+        }
+    }
+    for i in 0..game.entities.len() {
+        let animal = &game.entities[i];
+        if animal.kind != EntityKind::Animal || !active.contains(&chunk_of(animal.x, animal.y)) { continue; }
+        let (x, y) = (animal.x, animal.y);
+        let scared = animal.scared;
+        let grazing = unsafe { survive_mob_graze(u32::from(scared), noise(game.seed ^ game.ticks ^ 0x4a2d, x, y) as u32) } == 1;
+        game.entities[i].grazing = grazing;
+        if grazing { continue; }
+        let direction = mob_direction(i64::from(game.x) - i64::from(x),
+            i64::from(game.y) - i64::from(y), u32::from(scared),
+            noise(game.seed ^ game.ticks, x, y) as u32);
+        game.entities[i].scared = scared.saturating_sub(1);
+        if let Some((dx, dy)) = direction {
+            let mut destination = animal_destination(game, &active, x, y, dx, dy);
+            if destination.is_none() && scared > 0 && dx != 0 && dy != 0 {
+                destination = animal_destination(game, &active, x, y, dx, 0)
+                    .or_else(|| animal_destination(game, &active, x, y, 0, dy));
+            }
+            // If the policy's preferred flee axis is blocked, try the other
+            // axis only when it also increases distance from the player.
+            if destination.is_none() && scared > 0 && (dx != 0 || dy != 0) {
+                let alternate = if dx != 0 {
+                    (0, (i64::from(y) - i64::from(game.y)).signum() as i32)
+                } else {
+                    ((i64::from(x) - i64::from(game.x)).signum() as i32, 0)
+                };
+                destination = animal_destination(game, &active, x, y, alternate.0, alternate.1);
+            }
+            if let Some((nx, ny)) = destination {
+                game.entities[i].x = nx;
+                game.entities[i].y = ny;
+            }
+        }
+    }
+    spawn_friendly(game, &active);
+    tick_hostiles(game, &active)
+}
+
+fn spawnable_positions(game: &Game, active: &HashSet<(i32, i32)>, context: &SpawnContext) -> Vec<(i32, i32)> {
+    let min_x = context.min_x.max(game.x.saturating_sub(8)).max(-COORDINATE_LIMIT);
+    let max_x = context.max_x.min(game.x.saturating_add(8)).min(COORDINATE_LIMIT);
+    let min_y = context.min_y.max(game.y.saturating_sub(5)).max(-COORDINATE_LIMIT);
+    let max_y = context.max_y.min(game.y.saturating_add(5)).min(COORDINATE_LIMIT);
+    if min_x > max_x || min_y > max_y { return Vec::new(); }
+    let mut candidates = Vec::new();
+    for y in min_y..=max_y {
+        for x in min_x..=max_x {
+            let distance = (x - game.x).abs().max((y - game.y).abs());
+            if distance < 3 || !active.contains(&chunk_of(x, y)) || water_at(game, x, y) != 0 ||
+                game.entities.iter().any(|e| (e.x, e.y) == (x, y)) ||
+                game.hostiles.iter().any(|e| (e.x, e.y) == (x, y)) ||
+                game.campfires.iter().any(|e| (e.x, e.y) == (x, y)) ||
+                game.boats.iter().any(|e| (e.x, e.y) == (x, y)) { continue; }
+            candidates.push((x, y));
+        }
+    }
+    candidates
+}
+
+fn spawn_friendly(game: &mut Game, active: &HashSet<(i32, i32)>) {
+    let Some(context) = game.spawn_context.as_ref() else { return };
+    if game.health == 0 || game.ticks % 10 != 0 || game.next_animal_id == u64::MAX { return; }
+    let limit = match game.world_rules.as_ref().map(|rules| rules.friendly_mobs.as_str()) {
+        Some("Мало") => 8, Some("Много") => 16, _ => 12,
+    };
+    let count = game.entities.iter().filter(|e| e.kind == EntityKind::Animal).count() +
+        game.cached_chunks.iter().map(|chunk| chunk.animals.len()).sum::<usize>();
+    if count >= limit { return; }
+    let candidates = spawnable_positions(game, active, context);
+    if candidates.is_empty() { return; }
+    let random = noise(game.seed ^ game.ticks ^ 0x7f31, game.x, game.y);
+    let (x, y) = candidates[random as usize % candidates.len()];
+    let mut animal = Entity::new(EntityKind::Animal, x, y);
+    animal.id = Some(game.next_animal_id);
+    game.next_animal_id += 1;
+    game.entities.push(animal);
+}
+
+fn tick_hostiles(game: &mut Game, active: &HashSet<(i32, i32)>) -> Result<(), String> {
+    let Some(context) = game.spawn_context.clone() else { return Ok(()) };
+    if !context.night || matches!(context.difficulty, Difficulty::Peaceful) {
+        game.hostiles.clear();
+        return Ok(());
+    }
+    if game.health == 0 { return Ok(()); }
+    game.hostiles.retain(|mob| active.contains(&chunk_of(mob.x, mob.y)) &&
+        (i64::from(mob.x) - i64::from(game.x)).abs() <= 20 &&
+        (i64::from(mob.y) - i64::from(game.y)).abs() <= 20);
+    let creative = game.world_rules.as_ref().is_some_and(|r| r.game_mode == "Творческий");
+    for index in 0..game.hostiles.len() {
+        let mob = &game.hostiles[index];
+        let (x, y, id) = (mob.x, mob.y, mob.id);
+        let directions = [(0, 0), (-1, 0), (1, 0), (0, -1), (0, 1),
+                          (-1, -1), (1, -1), (-1, 1), (1, 1)];
+        let mut passable = 0u32;
+        for (direction, &(dx, dy)) in directions.iter().enumerate().skip(1) {
+            if animal_destination(game, active, x, y, dx, dy).is_some() {
+                passable |= 1 << direction;
+            }
+        }
+        let dx = game.x - x;
+        let dy = game.y - y;
+        let random = noise(game.seed ^ game.ticks ^ id, x, y) as u32;
+        let decision = unsafe { survive_hostile_decide(dx, dy, passable, random) };
+        if decision == 9 && dx.abs() + dy.abs() == 1 {
+            if !creative {
+                let damage = game.hostiles[index].kind.damage();
+                let damage = match context.difficulty {
+                    Difficulty::Easy => (damage + 1) / 2,
+                    Difficulty::Hard => damage * 3 / 2,
+                    Difficulty::Normal | Difficulty::Peaceful => damage,
+                };
+                game.health = game.health.saturating_sub(damage);
+                game.message = "Вас атакует ночной моб!".into();
+            }
+        } else if decision == 0 {
+            continue;
+        } else if (1..=8).contains(&decision) && passable & (1 << decision) != 0 {
+            let (mx, my) = directions[decision as usize];
+            let (nx, ny) = animal_destination(game, active, x, y, mx, my)
+                .ok_or("hostile AI selected blocked destination")?;
+            game.hostiles[index].x = nx;
+            game.hostiles[index].y = ny;
+        } else {
+            return Err("invalid hostile AI decision".into());
+        }
+    }
+    let (limit, interval) = match context.density {
+        HostileDensity::Low => (4, 8),
+        HostileDensity::Normal => (6, HOSTILE_SPAWN_INTERVAL),
+        HostileDensity::High => (MAX_HOSTILES, 3),
+    };
+    if game.health == 0 || game.hostiles.len() >= limit || game.ticks % interval != 0 ||
+        context.min_x > context.max_x || context.min_y > context.max_y {
+        return Ok(());
+    }
+    let candidates = spawnable_positions(game, active, &context);
+    if candidates.is_empty() || game.next_hostile_id == u64::MAX { return Ok(()); }
+    let random = noise(game.seed ^ game.ticks, game.x, game.y);
+    let (x, y) = candidates[random as usize % candidates.len()];
+    let kind = [HostileKind::Zombie, HostileKind::Skeleton, HostileKind::Spider, HostileKind::Vampire]
+        [((random >> 32) % 4) as usize];
+    game.hostiles.push(Hostile { id: game.next_hostile_id, kind, x, y, health: kind.health() });
+    game.next_hostile_id += 1;
+    Ok(())
+}
+
+fn apply_action(game: &mut Game, action: &str) -> Result<(), String> {
+    if ![1, 2].contains(&game.version) || (game.version == 2 && game.generated_chunks.is_empty()) ||
+        game.health > 100 || game.hunger > 100 ||
+        game.x.abs_diff(0) > COORDINATE_LIMIT as u32 || game.y.abs_diff(0) > COORDINATE_LIMIT as u32 ||
+        game.generated_chunks.iter().any(|&(x, y)| x.abs_diff(0) > COORDINATE_LIMIT as u32 / 8 + 4 || y.abs_diff(0) > COORDINATE_LIMIT as u32 / 8 + 4) ||
+        game.cached_chunks.iter().any(|c| c.x.abs_diff(0) > COORDINATE_LIMIT as u32 / 8 + 4 || c.y.abs_diff(0) > COORDINATE_LIMIT as u32 / 8 + 4) ||
+        game.entities.iter().any(|e| e.x.abs_diff(0) > COORDINATE_LIMIT as u32 + 32 || e.y.abs_diff(0) > COORDINATE_LIMIT as u32 + 32) ||
+        game.mining.iter().any(|m| m.hits == 0 || m.hits >= 5 ||
+            !game.entities.iter().any(|e| matches!(e.kind, EntityKind::Tree | EntityKind::Stone | EntityKind::IronOre) && e.x == m.x && e.y == m.y)) {
+        return Err("invalid or unsupported game save".into());
+    }
+    let mut unique = HashSet::new();
+    if game.generated_chunks.iter().any(|c| !unique.insert(*c)) ||
+        game.cached_chunks.iter().any(|c| !unique.insert((c.x, c.y))) {
+        return Err("duplicate chunk coordinates".into());
+    }
+    migrate_terrain(game);
+    validate_metadata(game)?;
+    if action == "inspect" {
+        // Validate unloaded records too; ordinary ticks need not decompress the world.
+        for chunk in &game.cached_chunks { decode_chunk(chunk)?; }
+    }
+    generate_nearby(game)?;
+    if action == "inspect" {
+        return Ok(());
+    }
+    if action == "respawn" {
+        if game.health != 0 { return Err("player is alive".into()); }
+        game.in_boat = false;
+        game.x = 16;
+        game.y = 8;
+        generate_nearby(game)?;
+        let spawn = (0i32..=15).flat_map(|r| (-r..=r).flat_map(move |dy|
+            (-r..=r).filter(move |dx| dx.abs().max(dy.abs()) == r).map(move |dx| (16 + dx, 8 + dy))))
+            .find(|&(x, y)| water_at(game, x, y) == 0 &&
+                !game.entities.iter().any(|e| (e.x, e.y) == (x, y)) &&
+                !game.hostiles.iter().any(|e| (e.x, e.y) == (x, y)) &&
+                !game.campfires.iter().any(|f| (f.x, f.y) == (x, y)) &&
+                !game.boats.iter().any(|b| (b.x, b.y) == (x, y)))
+            .ok_or("no safe spawn position")?;
+        (game.x, game.y) = spawn;
+        game.health = 100;
+        game.hunger = 100;
+        game.climate_exposure = 0;
+        game.message = "Вы возродились.".into();
+        generate_nearby(game)?;
+        return Ok(());
+    }
+    if game.health == 0 {
+        game.message = "Персонаж погиб. Вернитесь к списку миров.".into();
+        return Ok(());
+    }
+    if action == "tick" {
+        tick(game)?;
+        return Ok(());
+    }
+    let hostile_target = (action.starts_with("attack:") || action.starts_with("attack_")) &&
+        target_position(action).ok().is_some_and(|pos| game.hostiles.iter().any(|mob| (mob.x, mob.y) == pos));
+    if game.world_rules.as_ref().is_some_and(|r| r.game_mode == "Приключение") &&
+        (action == "gather" || action.starts_with("harvest:") || action.starts_with("mine") ||
+         ((action.starts_with("attack:") || action.starts_with("attack_")) && !hostile_target)) {
+        return Err("Добыча ресурсов недоступна в режиме приключения.".into());
+    }
+
+    let mut advance = true;
+    let mut moved = false;
+    match action {
+        "up" | "down" | "left" | "right" | "up_left" | "up_right" | "down_left" | "down_right" => {
+            let (dx, dy) = match action {
+                "up" => (0, -1), "down" => (0, 1),
+                "left" => (-1, 0), "right" => (1, 0),
+                "up_left" => (-1, -1), "up_right" => (1, -1),
+                "down_left" => (-1, 1), _ => (1, 1),
+            };
+            let nx = game.x.checked_add(dx).ok_or("world coordinate overflow")?;
+            let ny = game.y.checked_add(dy).ok_or("world coordinate overflow")?;
+            if nx.abs_diff(0) > COORDINATE_LIMIT as u32 || ny.abs_diff(0) > COORDINATE_LIMIT as u32 {
+                return Err("world coordinate limit reached".into());
+            }
+            let occupied = game.entities.iter().any(|e| (e.x, e.y) == (nx, ny)) ||
+                game.hostiles.iter().any(|e| (e.x, e.y) == (nx, ny)) ||
+                game.campfires.iter().any(|f| (f.x, f.y) == (nx, ny)) ||
+                game.boats.iter().any(|b| (b.x, b.y) == (nx, ny));
+            let allowed = if game.in_boat {
+                (unsafe { survive_boat_can_move(dx, dy, u32::from(game.inventory.oar > 0),
+                    u32::from(water_at(game, nx, ny) != 0), u32::from(occupied)) }) == 1
+            } else { !occupied };
+            if allowed {
+                let old_chunk = chunk_of(game.x, game.y);
+                if game.in_boat {
+                    let boat = game.boats.iter_mut().find(|b| (b.x, b.y) == (game.x, game.y))
+                        .ok_or("occupied boat not found")?;
+                    boat.x = nx;
+                    boat.y = ny;
+                }
+                game.x = nx;
+                game.y = ny;
+                moved = true;
+                if chunk_of(nx, ny) != old_chunk {
+                    generate_nearby(game)?;
+                }
+            } else {
+                advance = false;
+            }
+        }
+        "gather" => {
+            let index = game.entities.iter().position(|e| {
+                (e.kind == EntityKind::Bush || e.kind == EntityKind::Stone) &&
+                    (i64::from(e.x) - i64::from(game.x)).abs() + (i64::from(e.y) - i64::from(game.y)).abs() <= 1
+            });
+            if let Some(index) = index {
+                let entity = game.entities.remove(index);
+                match entity.kind {
+                    EntityKind::Bush => {
+                        game.inventory.berries = game.inventory.berries.checked_add(3).ok_or("berries overflow")?;
+                        game.message = "Собраны ягоды.".into();
+                    }
+                    EntityKind::Stone => {
+                        game.inventory.stone = game.inventory.stone.checked_add(2).ok_or("stone overflow")?;
+                        game.mining.retain(|m| m.x != entity.x || m.y != entity.y);
+                        game.message = "Собран камень.".into();
+                    }
+                    _ => return Err("invalid gather target".into()),
+                }
+            } else {
+                game.message = "Рядом нет ресурсов.".into();
+                advance = false;
+            }
+        }
+        "eat" | "eat_berries" | "eat_apples" => {
+            if action != "eat_apples" && game.inventory.berries > 0 {
+                game.inventory.berries -= 1;
+                game.hunger = (game.hunger + 12).min(100);
+                game.message = "Съедены ягоды.".into();
+            } else if action != "eat_berries" && game.inventory.apples > 0 {
+                game.inventory.apples -= 1;
+                game.hunger = (game.hunger + 20).min(100);
+                game.message = "Съедено яблоко.".into();
+            } else {
+                game.message = "Нет еды в инвентаре.".into();
+                advance = false;
+            }
+        }
+        "eat_raw_meat" | "eat_cooked_meat" => {
+            let (food, amount) = if action == "eat_raw_meat" {
+                (&mut game.inventory.raw_meat, 8)
+            } else {
+                (&mut game.inventory.cooked_meat, 25)
+            };
+            if *food == 0 { return Err("food not owned".into()); }
+            *food -= 1;
+            game.hunger = (game.hunger + amount).min(100);
+            game.message = "Еда съедена.".into();
+        }
+        "craft_planks" => {
+            if game.inventory.wood < 1 { return Err("not enough wood".into()); }
+            game.inventory.planks = game.inventory.planks.checked_add(4).ok_or("planks overflow")?;
+            game.inventory.wood -= 1;
+        }
+        "craft_campfire" => {
+            if game.inventory.planks < 3 || game.inventory.stone < 2 { return Err("not enough resources".into()); }
+            game.inventory.campfire = game.inventory.campfire.checked_add(1).ok_or("campfire overflow")?;
+            game.inventory.planks -= 3;
+            game.inventory.stone -= 2;
+        }
+        "craft_lighter" => {
+            if game.inventory.lighter > 0 { return Err("lighter already owned".into()); }
+            if game.inventory.planks < 1 || game.inventory.stone < 1 { return Err("not enough resources".into()); }
+            game.inventory.lighter = game.inventory.lighter.checked_add(1).ok_or("lighter overflow")?;
+            game.inventory.planks -= 1;
+            game.inventory.stone -= 1;
+        }
+        "craft_iron_axe" | "craft_iron_pickaxe" => {
+            let (iron, wood, owned) = if action == "craft_iron_axe" {
+                (2, 3, game.inventory.iron_axe)
+            } else {
+                (3, 2, game.inventory.iron_pickaxe)
+            };
+            if owned > 0 { return Err("iron tool already owned".into()); }
+            if game.inventory.iron < iron || game.inventory.wood < wood {
+                return Err("not enough resources".into());
+            }
+            game.inventory.iron -= iron;
+            game.inventory.wood -= wood;
+            if action == "craft_iron_axe" { game.inventory.iron_axe = 1; }
+            else { game.inventory.iron_pickaxe = 1; }
+        }
+        "craft_oar" => {
+            if game.inventory.planks < 2 { return Err("not enough planks".into()); }
+            game.inventory.oar = game.inventory.oar.checked_add(1).ok_or("oar overflow")?;
+            game.inventory.planks -= 2;
+        }
+        "craft_boat" => {
+            if game.inventory.planks < 5 || game.inventory.oar < 1 { return Err("not enough resources".into()); }
+            game.inventory.boat = game.inventory.boat.checked_add(1).ok_or("boat overflow")?;
+            game.inventory.planks -= 5;
+            game.inventory.oar -= 1;
+        }
+        _ if action.starts_with("place_boat:") => {
+            let (x, y) = target_position(action)?;
+            if !adjacent(game, x, y) || water_at(game, x, y) == 0 || game.in_boat ||
+                game.entities.iter().any(|e| (e.x, e.y) == (x, y)) ||
+                game.hostiles.iter().any(|e| (e.x, e.y) == (x, y)) ||
+                game.campfires.iter().any(|f| (f.x, f.y) == (x, y)) ||
+                game.boats.iter().any(|b| (b.x, b.y) == (x, y)) {
+                return Err("boat placement unavailable".into());
+            }
+            if game.inventory.boat == 0 { return Err("boat not owned".into()); }
+            game.inventory.boat -= 1;
+            game.boats.push(Boat { x, y });
+        }
+        _ if action.starts_with("board_boat:") => {
+            let (x, y) = target_position(action)?;
+            if game.in_boat || !adjacent(game, x, y) ||
+                !game.boats.iter().any(|b| (b.x, b.y) == (x, y)) {
+                return Err("boat boarding unavailable".into());
+            }
+            game.x = x;
+            game.y = y;
+            game.in_boat = true;
+        }
+        "leave_boat" => {
+            if !game.in_boat { return Err("not in boat".into()); }
+            let target = [(0, -1), (-1, 0), (1, 0), (0, 1)].into_iter().filter_map(|(dx, dy)|
+                Some((game.x.checked_add(dx)?, game.y.checked_add(dy)?))).find(|&(x, y)|
+                x.abs_diff(0) <= COORDINATE_LIMIT as u32 && y.abs_diff(0) <= COORDINATE_LIMIT as u32 &&
+                water_at(game, x, y) == 0 && !game.entities.iter().any(|e| (e.x, e.y) == (x, y)) &&
+                !game.hostiles.iter().any(|e| (e.x, e.y) == (x, y)) &&
+                !game.campfires.iter().any(|f| (f.x, f.y) == (x, y)) &&
+                !game.boats.iter().any(|b| (b.x, b.y) == (x, y)))
+                .ok_or("no free shore next to boat")?;
+            game.x = target.0;
+            game.y = target.1;
+            game.in_boat = false;
+        }
+        _ if action.starts_with("attack:") || action.starts_with("attack_axe:") ||
+             action.starts_with("attack_pickaxe:") || action.starts_with("attack_iron_axe:") ||
+             action.starts_with("attack_iron_pickaxe:") => {
+            let (x, y) = target_position(action)?;
+            let damage = if action.starts_with("attack_iron_axe:") {
+                if game.inventory.iron_axe == 0 { return Err("iron axe not owned".into()); }
+                3
+            } else if action.starts_with("attack_iron_pickaxe:") {
+                if game.inventory.iron_pickaxe == 0 { return Err("iron pickaxe not owned".into()); }
+                2
+            } else if action.starts_with("attack_axe:") {
+                if game.inventory.axe == 0 { return Err("axe not owned".into()); }
+                2
+            } else if action.starts_with("attack_pickaxe:") {
+                if game.inventory.pickaxe == 0 { return Err("pickaxe not owned".into()); }
+                2
+            } else { 1 };
+            if !adjacent(game, x, y) { return Err("animal is out of reach".into()); }
+            if let Some(index) = game.hostiles.iter().position(|mob| (mob.x, mob.y) == (x, y)) {
+                if game.hostiles[index].health <= damage { game.hostiles.remove(index); }
+                else { game.hostiles[index].health -= damage; }
+            } else {
+                let index = game.entities.iter().position(|e| e.kind == EntityKind::Animal && (e.x, e.y) == (x, y))
+                    .ok_or("animal not found")?;
+                let health = game.entities[index].health;
+                if health <= damage {
+                    game.inventory.raw_meat = game.inventory.raw_meat.checked_add(1).ok_or("raw meat overflow")?;
+                    game.entities.remove(index);
+                } else {
+                    game.entities[index].health -= damage;
+                    game.entities[index].scared = 5;
+                    game.entities[index].grazing = false;
+                }
+            }
+        }
+        _ if action.starts_with("place_fire:") => {
+            let (x, y) = target_position(action)?;
+            if !adjacent(game, x, y) { return Err("fire position is out of reach".into()); }
+            if x.abs_diff(0) > COORDINATE_LIMIT as u32 || y.abs_diff(0) > COORDINATE_LIMIT as u32 {
+                return Err("world coordinate limit reached".into());
+            }
+            if game.inventory.campfire == 0 { return Err("campfire not owned".into()); }
+            if water_at(game, x, y) != 0 || game.entities.iter().any(|e| (e.x, e.y) == (x, y)) ||
+                game.hostiles.iter().any(|e| (e.x, e.y) == (x, y)) ||
+                game.campfires.iter().any(|f| (f.x, f.y) == (x, y)) ||
+                game.boats.iter().any(|b| (b.x, b.y) == (x, y)) {
+                return Err("fire position is occupied".into());
+            }
+            game.inventory.campfire -= 1;
+            game.campfires.push(Campfire { x, y, lit: false, cooking: None });
+        }
+        _ if action.starts_with("light_fire:") || action.starts_with("cook_fire:") || action.starts_with("take_fire:") => {
+            let (x, y) = target_position(action)?;
+            if !adjacent(game, x, y) { return Err("fire is out of reach".into()); }
+            let i = game.campfires.iter().position(|f| (f.x, f.y) == (x, y)).ok_or("fire not found")?;
+            if action.starts_with("light_fire:") {
+                if game.inventory.lighter == 0 { return Err("lighter not owned".into()); }
+                if game.campfires[i].lit { return Err("fire already lit".into()); }
+                game.campfires[i].lit = true;
+            } else if action.starts_with("cook_fire:") {
+                if !game.campfires[i].lit || game.campfires[i].cooking.is_some() {
+                    return Err("fire is not ready to cook".into());
+                }
+                if game.inventory.raw_meat == 0 { return Err("raw meat not owned".into()); }
+                game.inventory.raw_meat -= 1;
+                game.campfires[i].cooking = Some(5);
+            } else {
+                if game.campfires[i].cooking != Some(0) { return Err("food is not ready".into()); }
+                game.inventory.cooked_meat = game.inventory.cooked_meat.checked_add(1).ok_or("cooked meat overflow")?;
+                game.campfires[i].cooking = None;
+            }
+        }
+        "craft" => {
+            if game.inventory.axe > 0 {
+                game.message = "Топор уже создан.".into();
+                advance = false;
+            } else if game.inventory.wood >= 3 && game.inventory.stone >= 2 {
+                game.inventory.wood -= 3;
+                game.inventory.stone -= 2;
+                game.inventory.axe = 1;
+                game.message = "Создан каменный топор: теперь дерево даёт больше древесины.".into();
+            } else {
+                game.message = "Для топора нужны 3 древесины и 2 камня.".into();
+                advance = false;
+            }
+        }
+        "craft_pickaxe" => {
+            if game.inventory.pickaxe > 0 {
+                game.message = "Кирка уже создана.".into();
+                advance = false;
+            } else if game.inventory.stone >= 3 && game.inventory.wood >= 2 {
+                game.inventory.stone -= 3;
+                game.inventory.wood -= 2;
+                game.inventory.pickaxe = 1;
+                game.message = "Создана каменная кирка.".into();
+            } else {
+                game.message = "Для кирки нужны 3 камня и 2 древесины.".into();
+                advance = false;
+            }
+        }
+        // Harvest yields three berries, matching the existing gather action.
+        _ if action.starts_with("harvest:") => {
+            let (x, y) = target_position(action)?;
+            if !within_reach(game, x, y) { return Err("bush is out of reach".into()); }
+            let index = game.entities.iter().position(|e| e.kind == EntityKind::Bush && e.x == x && e.y == y)
+                .ok_or("bush not found")?;
+            let berries = game.inventory.berries.checked_add(3).ok_or("berries overflow")?;
+            game.inventory.berries = berries;
+            game.entities.remove(index);
+            game.message = "Собраны ягоды.".into();
+        }
+        // The caller selects mine_pickaxe only for a selected hotbar pickaxe;
+        // the engine verifies ownership but does not store hotbar selection.
+        _ if action.starts_with("mine:") || action.starts_with("mine_pickaxe:") || action.starts_with("mine_iron_pickaxe:") => {
+            let iron_pickaxe = action.starts_with("mine_iron_pickaxe:");
+            let use_pickaxe = action.starts_with("mine_pickaxe:") || iron_pickaxe;
+            if iron_pickaxe && game.inventory.iron_pickaxe == 0 {
+                return Err("iron pickaxe not owned".into());
+            }
+            if !iron_pickaxe && use_pickaxe && game.inventory.pickaxe == 0 {
+                return Err("pickaxe not owned".into());
+            }
+            let (x, y) = target_position(action)?;
+            if !within_reach(game, x, y) { return Err("target is out of reach".into()); }
+            let index = game.entities.iter().position(|e| matches!(e.kind, EntityKind::Tree | EntityKind::Stone | EntityKind::IronOre) && e.x == x && e.y == y)
+                .ok_or("mineable entity not found")?;
+            let kind = game.entities[index].kind;
+            let progress = game.mining.iter().position(|m| m.x == x && m.y == y);
+            let hits = progress.map_or(1, |i| game.mining[i].hits + 1);
+            let required = if matches!(kind, EntityKind::Stone | EntityKind::IronOre) && iron_pickaxe { 1 }
+                else if matches!(kind, EntityKind::Stone | EntityKind::IronOre) && use_pickaxe { 2 } else { 5 };
+            if hits >= required {
+                if kind == EntityKind::Tree {
+                    game.inventory.wood = game.inventory.wood.checked_add(if game.inventory.axe > 0 || game.inventory.iron_axe > 0 { 4 } else { 2 }).ok_or("wood overflow")?;
+                    game.inventory.apples = game.inventory.apples.checked_add(1).ok_or("apple overflow")?;
+                    game.message = "Получены древесина и яблоко.".into();
+                } else {
+                    // A completed stone always yields two stone, as in gather.
+                    game.inventory.stone = game.inventory.stone.checked_add(2).ok_or("stone overflow")?;
+                    if kind == EntityKind::IronOre {
+                        game.inventory.iron = game.inventory.iron.checked_add(1).ok_or("iron overflow")?;
+                    }
+                    game.message = "Собран камень.".into();
+                }
+                game.entities.remove(index);
+                if let Some(i) = progress { game.mining.remove(i); }
+            } else if let Some(i) = progress {
+                game.mining[i].hits = hits;
+            } else {
+                game.mining.push(MiningProgress { x, y, hits });
+            }
+        }
+        _ => return Err(format!("unknown action: {action}")),
+    }
+    if advance {
+        game.turn = game.turn.saturating_add(1);
+        if game.turn % HUNGER_ACTION_INTERVAL == 0 {
+            game.hunger = game.hunger.saturating_sub(1);
+        }
+        if game.hunger == 0 {
+            game.health = game.health.saturating_sub(2);
+        }
+        // Movement has already updated the active window if its center changed.
+        // Other actions may change position (e.g. boarding or leaving a boat).
+        if !moved { generate_nearby(game)?; }
+    }
+    Ok(())
+}
+
+pub fn new_game(ruby: &Ruby, seed: u64) -> Result<String, Error> {
+    let game = initial_game(seed).map_err(|e| Error::new(ruby.exception_runtime_error(), e))?;
+    serde_json::to_string(&game)
+        .map_err(|e| Error::new(ruby.exception_runtime_error(), e.to_string()))
+}
+
+pub fn new_configured_game(ruby: &Ruby, seed: u64, settings: String) -> Result<String, Error> {
+    let rules: WorldRules = serde_json::from_str(&settings)
+        .map_err(|e| Error::new(ruby.exception_arg_error(), e.to_string()))?;
+    rules.validate().map_err(|e| Error::new(ruby.exception_arg_error(), e))?;
+    let game = initial_game_with_rules(seed, Some(rules))
+        .map_err(|e| Error::new(ruby.exception_runtime_error(), e))?;
+    serde_json::to_string(&game).map_err(|e| Error::new(ruby.exception_runtime_error(), e.to_string()))
+}
+
+pub fn compress_chunk_data(ruby: &Ruby, data: String) -> Result<String, Error> {
+    if data.len() % 2 != 0 || data.len() > 2_000_000 {
+        return Err(Error::new(ruby.exception_arg_error(), "invalid chunk data"));
+    }
+    let bytes = data.as_bytes().chunks_exact(2).map(|pair| {
+        let digit = |b: u8| (b as char).to_digit(16).ok_or("invalid chunk data");
+        Ok((digit(pair[0])? * 16 + digit(pair[1])?) as u8)
+    }).collect::<Result<Vec<_>, &str>>()
+        .map_err(|error| Error::new(ruby.exception_arg_error(), error))?;
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+    encoder.write_all(&bytes).map_err(|e| Error::new(ruby.exception_runtime_error(), e.to_string()))?;
+    let compressed = encoder.finish().map_err(|e| Error::new(ruby.exception_runtime_error(), e.to_string()))?;
+    Ok(compressed.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+pub fn game_action(ruby: &Ruby, state: String, command: String) -> Result<String, Error> {
+    let value: serde_json::Value = serde_json::from_str(&state)
+        .map_err(|e| Error::new(ruby.exception_arg_error(), format!("invalid game save: {e}")))?;
+    if value.get("version").and_then(|v| v.as_u64()) == Some(2) &&
+        (value.get("cached_chunks").is_none() || value.get("mining").is_none()) {
+        return Err(Error::new(ruby.exception_arg_error(), "invalid game save: missing chunk data"));
+    }
+    let mut game: Game = serde_json::from_value(value)
+        .map_err(|e| Error::new(ruby.exception_arg_error(), format!("invalid game save: {e}")))?;
+    action(&mut game, &command).map_err(|e| Error::new(ruby.exception_arg_error(), e))?;
+    serde_json::to_string(&game)
+        .map_err(|e| Error::new(ruby.exception_runtime_error(), e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Reproduce the original three generation passes for a successful move.
+    fn reference_move(game: &mut Game, dx: i32, dy: i32) {
+        generate_nearby(game).unwrap();
+        if game.in_boat {
+            let boat = game.boats.iter_mut().find(|b| (b.x, b.y) == (game.x, game.y)).unwrap();
+            boat.x += dx;
+            boat.y += dy;
+        }
+        game.x += dx;
+        game.y += dy;
+        generate_nearby(game).unwrap();
+        game.turn = game.turn.saturating_add(1);
+        if game.turn % HUNGER_ACTION_INTERVAL == 0 {
+            game.hunger = game.hunger.saturating_sub(1);
+        }
+        if game.hunger == 0 {
+            game.health = game.health.saturating_sub(2);
+        }
+        generate_nearby(game).unwrap();
+    }
+
+    fn assert_move_matches_reference(game: &Game, command: &str, dx: i32, dy: i32, calls: usize) -> Game {
+        let mut expected = game.clone();
+        reference_move(&mut expected, dx, dy);
+        let mut actual = game.clone();
+        GENERATE_NEARBY_CALLS.with(|count| count.set(0));
+        action(&mut actual, command).unwrap();
+        GENERATE_NEARBY_CALLS.with(|count| assert_eq!(count.get(), calls, "{command}"));
+        assert_eq!(serde_json::to_value(&actual).unwrap(), serde_json::to_value(&expected).unwrap());
+        actual
+    }
+
+    #[test]
+    fn movement_generation_matches_original_across_chunks_and_loaded_states() {
+        let shoreline = (-300i32..-100).flat_map(|y| (-300i32..-100).map(move |x| (x, y)))
+            .find(|&(x, y)| x.rem_euclid(CHUNK) != CHUNK - 1 &&
+                terrain(42, x, y) != terrain(42, x + 1, y)).unwrap();
+        for (x, y, command, dx, dy, legacy, calls) in [
+            (17, 9, "right", 1i32, 0, true, 1),
+            (-1, -1, "right", 1, 0, false, 2),
+            (-8, -8, "left", -1, 0, false, 2),
+            (7, 7, "down_right", 1, 1, false, 2),
+            (shoreline.0, shoreline.1, "right", 1, 0, false, 1),
+        ] {
+            let mut game = initial_game(42).unwrap();
+            (game.x, game.y) = (x, y);
+            generate_nearby(&mut game).unwrap();
+            game.entities.clear();
+            game.mining.clear();
+            game.cached_chunks.clear();
+            // Exercise initial normalization of an id-less animal and an
+            // out-of-window entity with mining progress.
+            game.entities.push(Entity::new(EntityKind::Animal, x, y + 2));
+            let outside = (x.div_euclid(CHUNK) + 3 * dx.signum()) * CHUNK + 3;
+            game.entities.push(Entity::new(EntityKind::Stone, outside, y));
+            game.mining.push(MiningProgress { x: outside, y, hits: 2 });
+            game.water.clear();
+            game.shoreline.clear();
+            game.turn = HUNGER_ACTION_INTERVAL - 1;
+            game.hunger = 1;
+            if legacy {
+                game.legacy_land = None;
+                game.legacy_water = None;
+            }
+            // The public API deserializes each action; do not rely on transient state.
+            let loaded: Game = serde_json::from_str(&serde_json::to_string(&game).unwrap()).unwrap();
+            let actual = assert_move_matches_reference(&loaded, command, dx, dy, calls);
+            assert_eq!(actual.entities.iter().find(|e| e.kind == EntityKind::Animal).unwrap().id, Some(1));
+            assert_eq!((actual.hunger, actual.health), (0, 98));
+            if (x, y) == shoreline {
+                assert!(!actual.water.is_empty());
+                assert!(!actual.shoreline.is_empty());
+            }
+            if calls == 2 {
+                assert!(actual.mining.iter().any(|m| (m.x, m.y, m.hits) == (outside, y, 2)));
+                assert!(actual.entities.iter().any(|e| e.kind == EntityKind::Stone && (e.x, e.y) == (outside, y)));
+            }
+        }
+    }
+
+    #[test]
+    fn boat_movement_and_cache_failures_keep_existing_semantics() {
+        let (x, y) = (-300i32..-100).flat_map(|y| (-300i32..-100).map(move |x| (x, y)))
+            .find(|&(x, y)| x.rem_euclid(CHUNK) == CHUNK - 1 &&
+                terrain(42, x, y) != 0 && terrain(42, x + 1, y) != 0).unwrap();
+        let mut game = initial_game(42).unwrap();
+        (game.x, game.y) = (x, y);
+        generate_nearby(&mut game).unwrap();
+        game.entities.clear();
+        game.mining.clear();
+        game.boats.push(Boat { x, y });
+        game.in_boat = true;
+        game.inventory.oar = 1;
+        let moved = assert_move_matches_reference(&game, "right", 1, 0, 2);
+        assert_eq!((moved.boats[0].x, moved.boats[0].y), (x + 1, y));
+
+        let mut game = initial_game(42).unwrap();
+        (game.x, game.y) = (7, 8);
+        generate_nearby(&mut game).unwrap();
+        game.entities.clear();
+        game.mining.clear();
+        game.cached_chunks.retain(|c| (c.x, c.y) != (3, 1));
+        game.cached_chunks.push(CachedChunk {
+            x: 3, y: 1, data: "bad".into(), animals: Vec::new(), iron_ore: Vec::new(),
+        });
+        game.entities.push(Entity::new(EntityKind::Stone, 8, 8));
+        GENERATE_NEARBY_CALLS.with(|count| count.set(0));
+        action(&mut game, "right").unwrap();
+        GENERATE_NEARBY_CALLS.with(|count| assert_eq!(count.get(), 1));
+        assert_eq!((game.x, game.y, game.turn), (7, 8, 0));
+        game.entities.clear();
+        GENERATE_NEARBY_CALLS.with(|count| count.set(0));
+        assert_rejected_unchanged(&mut game, "right");
+        GENERATE_NEARBY_CALLS.with(|count| assert_eq!(count.get(), 2));
+        // Inspect still validates corrupt chunks outside the active window.
+        assert_rejected_unchanged(&mut game, "inspect");
+    }
+
+    fn configured_rules() -> WorldRules {
+        WorldRules {
+            game_mode: "Выживание".into(), world_type: "Обычный".into(),
+            tree_resources: "Обычно".into(), food_resources: "Обычно".into(),
+            mineral_resources: "Обычно".into(), friendly_mobs: "Обычно".into(),
+        }
+    }
+
+    #[test]
+    fn climate_exposure_damage_and_creative_immunity() {
+            let mut game = initial_game(42).unwrap();
+            game.climate_context = Some(ClimateContext { temperature: -30, frozen: true });
+            for _ in 0..14 { action(&mut game, "tick").unwrap(); }
+            assert_eq!(game.health, 100);
+            action(&mut game, "tick").unwrap();
+            assert_eq!(game.health, 98);
+            for _ in 0..45 { action(&mut game, "tick").unwrap(); }
+            assert_eq!(game.health, 80);
+            action(&mut game, "tick").unwrap();
+            assert_eq!(game.health, 80);
+            game.climate_context = Some(ClimateContext { temperature: 20, frozen: false });
+            action(&mut game, "tick").unwrap();
+            assert_eq!(game.climate_exposure, 0);
+            game.climate_context = Some(ClimateContext { temperature: 45, frozen: false });
+            for _ in 0..15 { action(&mut game, "tick").unwrap(); }
+            assert_eq!(game.health, 78);
+            let mut rules = configured_rules();
+            rules.game_mode = "Творческий".into();
+            game.world_rules = Some(rules);
+            action(&mut game, "tick").unwrap();
+            assert_eq!(game.health, 100);
+            assert_eq!(game.climate_exposure, 0);
+    }
+
+    #[test]
+    fn frozen_lakes_do_not_drown_players() {
+            let mut game = initial_game(42).unwrap();
+            let (x, y) = (-400..400).flat_map(|y| (-400..400).map(move |x| (x, y)))
+                .find(|&(x, y)| terrain(42, x, y) >= 2).unwrap();
+            game.x = x;
+            game.y = y;
+            generate_nearby(&mut game).unwrap();
+            game.climate_context = Some(ClimateContext { temperature: -20, frozen: true });
+            action(&mut game, "tick").unwrap();
+            assert_eq!(game.health, 100);
+            game.climate_context.as_mut().unwrap().frozen = false;
+            action(&mut game, "tick").unwrap();
+            assert_eq!(game.health, 95);
+    }
+
+    fn hostile_context(night: bool) -> SpawnContext {
+        SpawnContext { night, min_x: 19, max_x: 19, min_y: 8, max_y: 8,
+            difficulty: Difficulty::Normal, density: HostileDensity::Normal }
+    }
+
+    #[test]
+    fn c_hostile_policy_attacks_selects_open_routes_and_handles_extreme_offsets() {
+        assert_eq!(unsafe { survive_hostile_decide(1, 0, 0, 0) }, 9);
+        assert_eq!(unsafe { survive_hostile_decide(0, -1, 0, 0) }, 9);
+        assert_eq!(unsafe { survive_hostile_decide(0, 0, 0, 0) }, 0);
+        assert_eq!(unsafe { survive_hostile_decide(5, 0, 0, 0) }, 0);
+        assert_eq!(unsafe { survive_hostile_decide(5, 0, 1 << 2, 0) }, 2);
+        assert_eq!(unsafe { survive_hostile_decide(5, 0, 1 << 3, 0) }, 3);
+        assert_eq!(unsafe { survive_hostile_decide(i32::MIN, i32::MAX, 1 << 5, 0) }, 5);
+    }
+
+    #[test]
+    fn all_hostile_kinds_pursue_and_avoid_obstacles() {
+        let mut rules = configured_rules();
+        rules.world_type = "Плоский".into();
+        let base = initial_game_with_rules(42, Some(rules)).unwrap();
+        for kind in [HostileKind::Zombie, HostileKind::Skeleton, HostileKind::Spider, HostileKind::Vampire] {
+            let mut game = base.clone();
+            game.entities.retain(|e| !((17..=20).contains(&e.x) && (6..=10).contains(&e.y)));
+            game.entities.push(Entity::new(EntityKind::Stone, 18, 8));
+            game.hostiles.push(Hostile { id: 1, kind, x: 19, y: 8, health: kind.health() });
+            game.next_hostile_id = 2;
+            game.spawn_context = Some(hostile_context(true));
+            action(&mut game, "tick").unwrap();
+            let mob = &game.hostiles[0];
+            assert_ne!((mob.x, mob.y), (19, 8), "{kind:?} did not move");
+            assert_ne!((mob.x, mob.y), (18, 8), "{kind:?} crossed the stone");
+            assert_ne!((mob.x, mob.y), (game.x, game.y));
+        }
+    }
+
+    #[test]
+    fn hostile_spawn_is_bounded_visible_and_independent_of_animals() {
+        let mut rules = configured_rules();
+        rules.world_type = "Плоский".into();
+        let mut game = initial_game_with_rules(42, Some(rules)).unwrap();
+        game.entities.clear();
+        game.ticks = 4;
+        game.spawn_context = Some(hostile_context(true));
+        action(&mut game, "tick").unwrap();
+        assert_eq!(game.hostiles.len(), 1);
+        assert_eq!((game.hostiles[0].x, game.hostiles[0].y), (19, 8));
+        assert!(!serde_json::to_string(&game).unwrap().contains("spawn_context"));
+        let restored: Game = serde_json::from_str(&serde_json::to_string(&game).unwrap()).unwrap();
+        assert_eq!(restored.hostiles[0].id, game.hostiles[0].id);
+
+        game.spawn_context = Some(hostile_context(false));
+        action(&mut game, "tick").unwrap();
+        assert!(game.hostiles.is_empty());
+        game.ticks = 4;
+        game.spawn_context = None;
+        action(&mut game, "tick").unwrap();
+        assert!(game.hostiles.is_empty());
+    }
+
+    #[test]
+    fn hostile_attack_damage_difficulty_creative_and_adventure() {
+        let mut rules = configured_rules();
+        rules.world_type = "Плоский".into();
+        rules.game_mode = "Приключение".into();
+        let mut game = initial_game_with_rules(42, Some(rules)).unwrap();
+        game.entities.retain(|e| (e.x, e.y) != (17, 8));
+        game.hostiles.push(Hostile { id: 1, kind: HostileKind::Vampire, x: 17, y: 8, health: 9 });
+        game.next_hostile_id = 2;
+        game.spawn_context = Some(hostile_context(true));
+        action(&mut game, "tick").unwrap();
+        assert_eq!(game.health, 91);
+        action(&mut game, "attack:17:8").unwrap();
+        assert_eq!(game.hostiles[0].health, 8);
+        game.spawn_context.as_mut().unwrap().difficulty = Difficulty::Peaceful;
+        action(&mut game, "tick").unwrap();
+        assert!(game.hostiles.is_empty());
+    }
+
+    #[test]
+    fn hostile_damage_respects_difficulty_and_creative_mode() {
+        let mut rules = configured_rules();
+        rules.world_type = "Плоский".into();
+        let mut base = initial_game_with_rules(42, Some(rules)).unwrap();
+        base.entities.retain(|e| (e.x, e.y) != (17, 8));
+        base.hostiles.push(Hostile { id: 1, kind: HostileKind::Zombie, x: 17, y: 8, health: 3 });
+        base.next_hostile_id = 2;
+        for (difficulty, expected) in [(Difficulty::Easy, 98), (Difficulty::Normal, 97), (Difficulty::Hard, 96)] {
+            let mut game = base.clone();
+            game.spawn_context = Some(SpawnContext { difficulty, ..hostile_context(true) });
+            action(&mut game, "tick").unwrap();
+            assert_eq!(game.health, expected);
+        }
+        base.world_rules.as_mut().unwrap().game_mode = "Творческий".into();
+        base.spawn_context = Some(hostile_context(true));
+        action(&mut base, "tick").unwrap();
+        assert_eq!(base.health, 100);
+    }
+
+    #[test]
+    fn hostile_population_has_hard_limit() {
+        let mut game = initial_game(42).unwrap();
+        game.entities.clear();
+        game.hostiles = (0..MAX_HOSTILES).map(|i| Hostile {
+            id: i as u64 + 1, kind: HostileKind::Zombie,
+            x: game.x + 3 + i as i32, y: game.y + 3, health: 3
+        }).collect();
+        game.next_hostile_id = MAX_HOSTILES as u64 + 1;
+        game.spawn_context = Some(SpawnContext { density: HostileDensity::High, ..hostile_context(true) });
+        game.ticks = 2;
+        action(&mut game, "tick").unwrap();
+        assert!(game.hostiles.len() <= MAX_HOSTILES);
+    }
+
+    #[test]
+    fn peaceful_animals_spawn_only_in_view_with_a_population_limit() {
+        let mut rules = configured_rules();
+        rules.world_type = "Плоский".into();
+        rules.friendly_mobs = "Мало".into();
+        let mut game = initial_game_with_rules(42, Some(rules)).unwrap();
+        assert!(!game.entities.iter().any(|e| e.kind == EntityKind::Animal));
+        game.entities.clear();
+        game.ticks = 9;
+        game.spawn_context = Some(hostile_context(false));
+        action(&mut game, "tick").unwrap();
+        let animals: Vec<_> = game.entities.iter().filter(|e| e.kind == EntityKind::Animal).collect();
+        assert_eq!(animals.len(), 1);
+        assert_eq!((animals[0].x, animals[0].y), (19, 8));
+        assert!(animals[0].id.is_some());
+        game.spawn_context.as_mut().unwrap().min_x = 20;
+        game.ticks = 19;
+        action(&mut game, "tick").unwrap();
+        assert_eq!(game.entities.iter().filter(|e| e.kind == EntityKind::Animal).count(), 1);
+    }
+
+    #[test]
+    fn adventure_mode_disallows_resource_gathering_without_changing_save() {
+        let mut rules = configured_rules();
+        rules.game_mode = "Приключение".into();
+        let mut game = initial_game_with_rules(42, Some(rules)).unwrap();
+        game.entities.retain(|e| (e.x, e.y) != (17, 8));
+        game.entities.push(Entity::new(EntityKind::Tree, 17, 8));
+        for cmd in ["gather", "mine:17:8", "mine_pickaxe:17:8", "harvest:17:8", "attack:17:8"] {
+            let before = serde_json::to_string(&game).unwrap();
+            assert!(action(&mut game, cmd).is_err());
+            assert_eq!(before, serde_json::to_string(&game).unwrap());
+        }
+        action(&mut game, "tick").unwrap();
+    }
+
+    #[test]
+    fn generation_settings_change_density_and_terrain_deterministically() {
+        let mut low = configured_rules();
+        let mut high = configured_rules();
+        low.tree_resources = "Мало".into();
+        high.tree_resources = "Много".into();
+        let count = |rules: &WorldRules| (-80..80).flat_map(|y| (-80..80).map(move |x| (x, y)))
+            .filter(|&(x, y)| generated_entity(42, x, y, Some(rules)) == Some(EntityKind::Tree)).count();
+        assert!(count(&low) < count(&configured_rules()));
+        assert!(count(&configured_rules()) < count(&high));
+        high.world_type = "Плоский".into();
+        assert!((-100..100).all(|x| configured_terrain(42, x, 80, Some(&high)) == 0));
+        high.world_type = "Большие биомы".into();
+        assert!((-100..100).any(|x| configured_terrain(42, x, 80, Some(&high)) != terrain(42, x, 80)));
+        high.world_type = "Усиленный".into();
+        assert!((-100..100).any(|x| configured_terrain(42, x, 80, Some(&high)) != terrain(42, x, 80)));
+    }
+
+    #[test]
+    fn creative_survives_drowning_and_starvation() {
+        let mut rules = configured_rules();
+        rules.game_mode = "Творческий".into();
+        let mut game = initial_game_with_rules(42, Some(rules)).unwrap();
+        let (x, y) = (-400..400).flat_map(|y| (-400..400).map(move |x| (x, y)))
+            .find(|&(x, y)| terrain(42, x, y) >= 2).unwrap();
+        game.x = x;
+        game.y = y;
+        action(&mut game, "inspect").unwrap();
+        game.health = 1;
+        game.hunger = 0;
+        action(&mut game, "tick").unwrap();
+        assert_eq!((game.health, game.hunger), (100, 100));
+        let mut restored: Game = serde_json::from_str(&serde_json::to_string(&game).unwrap()).unwrap();
+        action(&mut restored, "tick").unwrap();
+        assert_eq!((restored.health, restored.hunger), (100, 100));
+    }
+
+    #[test]
+    fn hunger_decreases_every_forty_successful_actions_on_land_and_in_water() {
+        let mut game = initial_game(42).unwrap();
+        let water = (-200..200).flat_map(|y| (-200..200).map(move |x| (x, y)))
+            .find(|&(x, y)| terrain(42, x, y) == 1 && terrain(42, x + 1, y) == 1 &&
+                !game.legacy_land.as_ref().unwrap().contains(&chunk_of(x, y)) &&
+                !game.legacy_land.as_ref().unwrap().contains(&chunk_of(x + 1, y)))
+            .unwrap();
+        for (x, y) in [(16, 8), water] {
+            game.x = x;
+            game.y = y;
+            action(&mut game, "inspect").unwrap();
+            game.entities.retain(|e| ![(x, y), (x + 1, y)].contains(&(e.x, e.y)));
+            game.hunger = 100;
+            game.turn = 0;
+            for step in 0..HUNGER_ACTION_INTERVAL - 1 {
+                action(&mut game, if step % 2 == 0 { "right" } else { "left" }).unwrap();
+            }
+            assert_eq!(game.turn, 39);
+            assert_eq!(game.hunger, 100);
+            game = serde_json::from_str(&serde_json::to_string(&game).unwrap()).unwrap();
+            action(&mut game, "left").unwrap();
+            assert_eq!((game.turn, game.hunger), (40, 99));
+        }
+    }
+
+    #[test]
+    fn idle_ticks_and_blocked_movement_do_not_consume_hunger() {
+        let mut game = game_with_target(EntityKind::Tree);
+        for _ in 0..HUNGER_ACTION_INTERVAL * 2 {
+            action(&mut game, "tick").unwrap();
+            action(&mut game, "right").unwrap();
+        }
+        assert_eq!((game.turn, game.hunger, game.health), (0, 100, 100));
+    }
+
+    #[test]
+    fn iron_ore_mining_and_cache_round_trip() {
+        let mut game = initial_game(42).unwrap();
+        game.entities.retain(|e| (e.x, e.y) != (17, 8));
+        game.entities.push(Entity::new(EntityKind::IronOre, 17, 8));
+        action(&mut game, "mine:17:8").unwrap();
+        game.x = -100;
+        game.y = -100;
+        action(&mut game, "inspect").unwrap();
+        game = serde_json::from_str(&serde_json::to_string(&game).unwrap()).unwrap();
+        game.x = 16;
+        game.y = 8;
+        action(&mut game, "inspect").unwrap();
+        assert!(game.entities.iter().any(|e| e.kind == EntityKind::IronOre && (e.x, e.y) == (17, 8)));
+        assert_eq!(game.mining.iter().find(|m| (m.x, m.y) == (17, 8)).unwrap().hits, 1);
+        for _ in 0..4 { action(&mut game, "mine:17:8").unwrap(); }
+        assert_eq!((game.inventory.iron, game.inventory.stone), (1, 2));
+    }
+
+    #[test]
+    fn respawn_avoids_occupied_spawn_and_is_atomic_when_no_space_exists() {
+        let mut game = initial_game(42).unwrap();
+        game.health = 0;
+        game.hunger = 0;
+        game.entities.retain(|e| (e.x, e.y) != (16, 8));
+        game.entities.push(Entity::new(EntityKind::Tree, 16, 8));
+        action(&mut game, "respawn").unwrap();
+        assert_ne!((game.x, game.y), (16, 8));
+        assert_eq!((game.health, game.hunger), (100, 100));
+        assert_eq!(water_at(&game, game.x, game.y), 0);
+        assert!(!game.entities.iter().any(|e| (e.x, e.y) == (game.x, game.y)));
+        assert!(action(&mut game, "respawn").is_err());
+
+        game.health = 0;
+        for y in -7..=23 {
+            for x in 1..=31 {
+                game.entities.push(Entity::new(EntityKind::Tree, x, y));
+            }
+        }
+        let before = serde_json::to_string(&game).unwrap();
+        assert!(action(&mut game, "respawn").is_err());
+        assert_eq!(serde_json::to_string(&game).unwrap(), before);
+    }
+
+    fn game_with_target(kind: EntityKind) -> Game {
+        let mut game = initial_game(42).unwrap();
+        game.entities.retain(|e| (e.x, e.y) != (17, 8));
+        game.entities.push(Entity::new(kind, 17, 8));
+        game
+    }
+
+    #[test]
+    fn harvest_targets_bush_once_and_yields_three_berries() {
+        let mut game = game_with_target(EntityKind::Bush);
+        action(&mut game, "harvest:17:8").unwrap();
+        assert_eq!(game.inventory.berries, 3);
+        assert_eq!(game.turn, 1);
+        assert!(!game.entities.iter().any(|e| (e.x, e.y) == (17, 8)));
+        let saved = serde_json::to_string(&game).unwrap();
+        assert!(action(&mut game, "harvest:17:8").is_err());
+        assert_eq!(serde_json::to_string(&game).unwrap(), saved);
+    }
+
+    #[test]
+    fn stone_mining_requires_five_hits_by_hand_or_two_with_pickaxe() {
+        for (pickaxe, command, required) in [(0, "mine:17:8", 5), (1, "mine:17:8", 5), (1, "mine_pickaxe:17:8", 2)] {
+            let mut game = game_with_target(EntityKind::Stone);
+            game.inventory.pickaxe = pickaxe;
+            for hit in 1..required {
+                action(&mut game, command).unwrap();
+                assert_eq!(game.mining[0].hits, hit);
+                assert_eq!(game.inventory.stone, 0);
+                assert!(game.entities.iter().any(|e| e.kind == EntityKind::Stone && (e.x, e.y) == (17, 8)));
+            }
+            action(&mut game, command).unwrap();
+            assert_eq!(game.inventory.stone, 2);
+            assert!(game.mining.is_empty());
+            assert!(!game.entities.iter().any(|e| (e.x, e.y) == (17, 8)));
+            assert_eq!(game.turn, u64::from(required));
+        }
+    }
+
+    #[test]
+    fn pickaxe_applies_to_existing_stone_progress_without_affecting_trees() {
+        let mut game = game_with_target(EntityKind::Stone);
+        for _ in 0..3 { action(&mut game, "mine:17:8").unwrap(); }
+        game.inventory.pickaxe = 1;
+        action(&mut game, "mine_pickaxe:17:8").unwrap();
+        assert_eq!(game.inventory.stone, 2);
+        assert!(game.mining.is_empty());
+
+        let mut game = game_with_target(EntityKind::Stone);
+        game.inventory.pickaxe = 1;
+        action(&mut game, "mine_pickaxe:17:8").unwrap();
+        action(&mut game, "mine:17:8").unwrap();
+        assert_eq!(game.mining[0].hits, 2);
+        assert_eq!(game.inventory.stone, 0);
+        action(&mut game, "mine_pickaxe:17:8").unwrap();
+        assert_eq!(game.inventory.stone, 2);
+
+        for axe in [0, 1] {
+            let mut game = game_with_target(EntityKind::Tree);
+            game.inventory.axe = axe;
+            game.inventory.pickaxe = 1;
+            for _ in 0..4 { action(&mut game, "mine_pickaxe:17:8").unwrap(); }
+            assert_eq!(game.inventory.wood, 0);
+            action(&mut game, "mine_pickaxe:17:8").unwrap();
+            assert_eq!(game.inventory.wood, if axe == 1 { 4 } else { 2 });
+            assert_eq!(game.inventory.apples, 1);
+        }
+    }
+
+    #[test]
+    fn craft_pickaxe_requires_resources_and_is_limited_to_one() {
+        let mut game = game_with_target(EntityKind::Stone);
+        game.inventory.stone = 3;
+        game.inventory.wood = 1;
+        action(&mut game, "craft_pickaxe").unwrap();
+        assert_eq!((game.inventory.stone, game.inventory.wood, game.inventory.pickaxe, game.turn), (3, 1, 0, 0));
+        game.inventory.wood = 2;
+        action(&mut game, "craft_pickaxe").unwrap();
+        assert_eq!((game.inventory.stone, game.inventory.wood, game.inventory.pickaxe, game.turn), (0, 0, 1, 1));
+        game.inventory.stone = 3;
+        game.inventory.wood = 2;
+        action(&mut game, "craft_pickaxe").unwrap();
+        assert_eq!((game.inventory.stone, game.inventory.wood, game.inventory.pickaxe, game.turn), (3, 2, 1, 1));
+
+        game.inventory.wood = 3;
+        action(&mut game, "craft").unwrap();
+        assert_eq!((game.inventory.stone, game.inventory.wood, game.inventory.axe), (1, 0, 1));
+    }
+
+    #[test]
+    fn legacy_inventory_and_tree_progress_survive_active_and_cached_saves() {
+        let mut game = game_with_target(EntityKind::Tree);
+        for _ in 0..4 { action(&mut game, "mine:17:8").unwrap(); }
+        for cached in [false, true] {
+            let mut saved_game = game.clone();
+            if cached {
+                saved_game.x = -100;
+                saved_game.y = -100;
+                action(&mut saved_game, "inspect").unwrap();
+            }
+            let mut json = serde_json::to_value(&saved_game).unwrap();
+            json["inventory"].as_object_mut().unwrap().remove("pickaxe");
+            let mut restored: Game = serde_json::from_value(json).unwrap();
+            assert_eq!(restored.inventory.pickaxe, 0);
+            restored.x = 16;
+            restored.y = 8;
+            action(&mut restored, "mine:17:8").unwrap();
+            assert_eq!((restored.inventory.wood, restored.inventory.apples), (2, 1));
+            assert!(restored.mining.is_empty());
+        }
+    }
+
+    #[test]
+    fn stone_progress_survives_cache_and_legacy_gather_removes_it() {
+        let mut game = game_with_target(EntityKind::Stone);
+        action(&mut game, "mine:17:8").unwrap();
+        game.x = -100;
+        game.y = -100;
+        action(&mut game, "inspect").unwrap();
+        let mut game: Game = serde_json::from_str(&serde_json::to_string(&game).unwrap()).unwrap();
+        game.x = 16;
+        game.y = 8;
+        action(&mut game, "inspect").unwrap();
+        assert_eq!(game.mining[0].hits, 1);
+        for _ in 0..4 { action(&mut game, "mine:17:8").unwrap(); }
+        assert_eq!(game.inventory.stone, 2);
+
+        let mut game = game_with_target(EntityKind::Stone);
+        action(&mut game, "mine:17:8").unwrap();
+        game.entities.retain(|e| (e.x, e.y) == (17, 8) || !within_distance_one(e.x, e.y, 16, 8));
+        action(&mut game, "gather").unwrap();
+        assert_eq!(game.inventory.stone, 2);
+        assert!(game.mining.is_empty());
+        action(&mut game, "inspect").unwrap();
+    }
+
+    fn within_distance_one(x: i32, y: i32, px: i32, py: i32) -> bool {
+        (i64::from(x) - i64::from(px)).abs() + (i64::from(y) - i64::from(py)).abs() <= 1
+    }
+
+    #[test]
+    fn invalid_actions_and_overflows_are_atomic() {
+        let mut game = game_with_target(EntityKind::Bush);
+        for command in ["harvest:17", "harvest:17:8:0", "harvest:18:8", "mine:17:8", "mine:bad:8", "mine:18:8", "mine_pickaxe:17:8", "unknown"] {
+            let before = serde_json::to_string(&game).unwrap();
+            assert!(action(&mut game, command).is_err(), "{command}");
+            assert_eq!(serde_json::to_string(&game).unwrap(), before, "{command}");
+        }
+        game.inventory.berries = u32::MAX;
+        let before = serde_json::to_string(&game).unwrap();
+        assert!(action(&mut game, "harvest:17:8").is_err());
+        assert_eq!(serde_json::to_string(&game).unwrap(), before);
+
+        let mut game = game_with_target(EntityKind::Tree);
+        game.mining.push(MiningProgress { x: 17, y: 8, hits: 4 });
+        game.inventory.apples = u32::MAX;
+        let before = serde_json::to_string(&game).unwrap();
+        assert!(action(&mut game, "mine:17:8").is_err());
+        assert_eq!(serde_json::to_string(&game).unwrap(), before);
+
+        let mut game = game_with_target(EntityKind::Stone);
+        let before = serde_json::to_string(&game).unwrap();
+        assert!(action(&mut game, "mine_pickaxe:17:8").is_err());
+        assert_eq!(serde_json::to_string(&game).unwrap(), before);
+        game.mining.push(MiningProgress { x: 17, y: 8, hits: 4 });
+        game.inventory.stone = u32::MAX;
+        let before = serde_json::to_string(&game).unwrap();
+        assert!(action(&mut game, "mine:17:8").is_err());
+        assert_eq!(serde_json::to_string(&game).unwrap(), before);
+    }
+
+    #[test]
+    fn compressed_chunk_round_trip_preserves_entities_and_progress() {
+        let chunk = (-4, 3);
+        let entities: Vec<_> = (0..64).map(|pos| {
+            let mut entity = Entity::new(
+                [EntityKind::Tree, EntityKind::Bush, EntityKind::Stone, EntityKind::Animal][pos % 4],
+                chunk.0 * CHUNK + (pos % 8) as i32, chunk.1 * CHUNK + (pos / 8) as i32);
+            if entity.kind == EntityKind::Animal { entity.id = Some(pos as u64 + 1); }
+            entity
+        }).collect();
+        let mining = vec![MiningProgress { x: -32, y: 24, hits: 3 }];
+        let encoded = encode_chunk(chunk, &entities, &mining).unwrap();
+        assert!(encoded.data.len() < serde_json::to_string(&entities).unwrap().len());
+        let (restored, restored_mining) = decode_chunk(&encoded).unwrap();
+        assert_eq!(serde_json::to_string(&entities).unwrap(), serde_json::to_string(&restored).unwrap());
+        assert_eq!(serde_json::to_string(&mining).unwrap(), serde_json::to_string(&restored_mining).unwrap());
+    }
+
+    #[test]
+    fn leaving_and_reentering_restores_changed_and_empty_chunks() {
+        let mut game = initial_game(123).unwrap();
+        game.entities.retain(|e| chunk_of(e.x, e.y) != (2, 1));
+        game.entities.push(Entity::new(EntityKind::Tree, 17, 8));
+        game.mining.push(MiningProgress { x: 17, y: 8, hits: 4 });
+        game.entities.retain(|e| chunk_of(e.x, e.y) != (0, 0));
+        game.x = -100;
+        game.y = -100;
+        action(&mut game, "inspect").unwrap();
+        assert_eq!(game.generated_chunks.len(), 25);
+        assert!(game.cached_chunks.iter().any(|c| (c.x, c.y) == (2, 1)));
+        assert!(game.entities.iter().all(|e| (e.x.div_euclid(CHUNK) + 13).abs() <= VIEW_RADIUS &&
+            (e.y.div_euclid(CHUNK) + 13).abs() <= VIEW_RADIUS));
+        let saved = serde_json::to_string(&game).unwrap();
+        let mut game: Game = serde_json::from_str(&saved).unwrap();
+        game.x = 16;
+        game.y = 8;
+        action(&mut game, "inspect").unwrap();
+        assert_eq!(game.generated_chunks.len(), 25);
+        assert!(!game.entities.iter().any(|e| chunk_of(e.x, e.y) == (0, 0)));
+        assert_eq!(game.entities.iter().filter(|e| chunk_of(e.x, e.y) == (2, 1)).count(), 1);
+        assert_eq!(game.mining[0].hits, 4);
+        action(&mut game, "mine:17:8").unwrap();
+        assert_eq!(game.inventory.wood, 2);
+        assert_eq!(game.inventory.apples, 1);
+    }
+
+    #[test]
+    fn legacy_state_is_migrated_without_regenerating_old_chunks() {
+        let mut game = initial_game(8).unwrap();
+        game.version = 1;
+        game.cached_chunks.clear();
+        game.entities.retain(|e| chunk_of(e.x, e.y) != (0, 0));
+        game.x = 80;
+        game.y = 80;
+        action(&mut game, "inspect").unwrap();
+        assert_eq!(game.version, 2);
+        game.x = 16;
+        game.y = 8;
+        action(&mut game, "inspect").unwrap();
+        assert!(!game.entities.iter().any(|e| chunk_of(e.x, e.y) == (0, 0)));
+    }
+
+    #[test]
+    fn corrupted_or_duplicate_cache_is_rejected() {
+        let mut game = initial_game(3).unwrap();
+        game.x = -100;
+        game.y = -100;
+        action(&mut game, "inspect").unwrap();
+        let entry = game.cached_chunks.iter_mut().find(|c| (c.x, c.y) == (2, 1)).unwrap();
+        entry.data = "bad".into();
+        game.x = 16;
+        game.y = 8;
+        assert!(action(&mut game, "inspect").is_err());
+
+        let mut game = initial_game(3).unwrap();
+        game.generated_chunks.push(game.generated_chunks[0]);
+        assert!(action(&mut game, "inspect").is_err());
+    }
+
+    fn assert_rejected_unchanged(game: &mut Game, command: &str) {
+        let before = serde_json::to_string(game).unwrap();
+        assert!(action(game, command).is_err(), "{command}");
+        assert_eq!(serde_json::to_string(game).unwrap(), before, "{command}");
+    }
+
+    #[test]
+    fn recipes_eating_and_failures_are_atomic() {
+        let mut game = initial_game(42).unwrap();
+        for cmd in ["craft_planks", "craft_campfire", "craft_lighter", "eat_raw_meat", "eat_cooked_meat"] {
+            assert_rejected_unchanged(&mut game, cmd);
+        }
+        game.inventory.wood = 1;
+        game.inventory.stone = 3;
+        action(&mut game, "craft_planks").unwrap();
+        assert_eq!((game.inventory.wood, game.inventory.planks), (0, 4));
+        action(&mut game, "craft_campfire").unwrap();
+        action(&mut game, "craft_lighter").unwrap();
+        assert_eq!((game.inventory.planks, game.inventory.stone, game.inventory.campfire, game.inventory.lighter), (0, 0, 1, 1));
+        game.inventory.planks = 1;
+        game.inventory.stone = 1;
+        assert_rejected_unchanged(&mut game, "craft_lighter");
+        game.inventory.raw_meat = 1;
+        game.inventory.cooked_meat = 1;
+        game.hunger = 30;
+        // Keep this test away from the hunger decrement boundary.
+        game.turn = 0;
+        action(&mut game, "eat_raw_meat").unwrap();
+        assert_eq!(game.hunger, 38);
+        action(&mut game, "eat_cooked_meat").unwrap();
+        assert_eq!(game.hunger, 63);
+        game.inventory.planks = u32::MAX;
+        game.inventory.wood = 1;
+        assert_rejected_unchanged(&mut game, "craft_planks");
+    }
+
+    #[test]
+    fn fire_workflow_ticks_json_and_atomic_failures() {
+        let mut game = initial_game(42).unwrap();
+        game.entities.retain(|e| (e.x, e.y) != (17, 8));
+        game.inventory.campfire = 1;
+        assert_rejected_unchanged(&mut game, "place_fire:16:8");
+        assert_rejected_unchanged(&mut game, "place_fire:18:8");
+        action(&mut game, "place_fire:17:8").unwrap();
+        assert_rejected_unchanged(&mut game, "place_fire:17:8");
+        assert_rejected_unchanged(&mut game, "light_fire:17:8");
+        assert_rejected_unchanged(&mut game, "cook_fire:17:8");
+        game.inventory.lighter = 1;
+        action(&mut game, "light_fire:17:8").unwrap();
+        assert_rejected_unchanged(&mut game, "light_fire:17:8");
+        assert_rejected_unchanged(&mut game, "cook_fire:17:8");
+        game.inventory.raw_meat = 1;
+        action(&mut game, "cook_fire:17:8").unwrap();
+        assert_rejected_unchanged(&mut game, "cook_fire:17:8");
+        assert_rejected_unchanged(&mut game, "take_fire:17:8");
+        let turn = game.turn;
+        let hunger = game.hunger;
+        for remaining in (0..5).rev() {
+            action(&mut game, "tick").unwrap();
+            assert_eq!(game.campfires[0].cooking, Some(remaining));
+            assert_eq!(game.turn, turn);
+            assert_eq!(game.hunger, hunger);
+        }
+        assert_eq!(game.ticks, 5);
+        let json = serde_json::to_value(&game).unwrap();
+        assert_eq!(json["fires"][0], serde_json::json!({"x":17,"y":8,"lit":true,"cooking":0}));
+        game.inventory.cooked_meat = u32::MAX;
+        assert_rejected_unchanged(&mut game, "take_fire:17:8");
+        game.inventory.cooked_meat = 0;
+        action(&mut game, "take_fire:17:8").unwrap();
+        assert_eq!(game.inventory.cooked_meat, 1);
+        assert_eq!(game.campfires[0].cooking, None);
+        assert_rejected_unchanged(&mut game, "take_fire:17:8");
+    }
+
+    #[test]
+    fn grazing_stops_animal_and_is_interrupted_by_attack() {
+        let mut game = game_with_target(EntityKind::Animal);
+        game.entities.retain(|e| e.kind != EntityKind::Animal || (e.x, e.y) == (17, 8));
+        let tick = (1..=1000).find(|&n|
+            unsafe { survive_mob_graze(0, noise(game.seed ^ n ^ 0x4a2d, 17, 8) as u32) } == 1
+        ).unwrap();
+        game.ticks = tick - 1;
+        action(&mut game, "tick").unwrap();
+        let animal = game.entities.iter().find(|e| e.kind == EntityKind::Animal).unwrap();
+        assert!(animal.grazing);
+        assert_eq!((animal.x, animal.y), (17, 8));
+        let encoded = encode_chunk((2, 1), &[animal.clone()], &[]).unwrap();
+        let decoded = decode_chunk(&encoded).unwrap();
+        assert!(decoded.0[0].grazing);
+        action(&mut game, "attack:17:8").unwrap();
+        let animal = game.entities.iter().find(|e| e.kind == EntityKind::Animal).unwrap();
+        assert!(!animal.grazing);
+        assert_eq!(animal.scared, 5);
+    }
+
+    #[test]
+    fn animal_attack_flee_stable_id_and_chunk_cache() {
+        let mut game = game_with_target(EntityKind::Animal);
+        game.entities.retain(|e| e.kind != EntityKind::Animal || (e.x, e.y) == (17, 8));
+        game.entities.retain(|e| (e.x, e.y) != (18, 8));
+        assert_rejected_unchanged(&mut game, "attack:16:8");
+        assert_rejected_unchanged(&mut game, "attack:18:8");
+        action(&mut game, "attack:17:8").unwrap();
+        let animal = game.entities.iter().find(|e| e.kind == EntityKind::Animal).unwrap();
+        let id = animal.id.unwrap();
+        assert_eq!((animal.health, animal.scared), (2, 5));
+        let player_health = game.health;
+        action(&mut game, "tick").unwrap();
+        let animal = game.entities.iter().find(|e| e.id == Some(id)).unwrap();
+        assert_eq!((animal.x, animal.y, animal.health, animal.scared), (18, 8, 2, 4));
+        game.x = -100;
+        game.y = -100;
+        action(&mut game, "inspect").unwrap();
+        for _ in 0..6 { action(&mut game, "tick").unwrap(); }
+        let saved = serde_json::to_string(&game).unwrap();
+        let mut game: Game = serde_json::from_str(&saved).unwrap();
+        game.x = 17;
+        game.y = 8;
+        action(&mut game, "inspect").unwrap();
+        let animal = game.entities.iter().find(|e| e.id == Some(id)).unwrap();
+        assert_eq!((animal.x, animal.y, animal.health, animal.scared), (18, 8, 2, 4));
+        action(&mut game, "attack:18:8").unwrap();
+        action(&mut game, "attack:18:8").unwrap();
+        assert_eq!(game.inventory.raw_meat, 1);
+        assert_eq!(game.health, player_health);
+        assert!(!game.entities.iter().any(|e| e.id == Some(id)));
+        assert_rejected_unchanged(&mut game, "attack:18:8");
+    }
+
+    #[test]
+    fn inactive_fire_is_saved_but_not_simulated() {
+        let mut game = initial_game(7).unwrap();
+        game.campfires.push(Campfire { x: 17, y: 8, lit: true, cooking: Some(5) });
+        game.x = -100;
+        game.y = -100;
+        action(&mut game, "inspect").unwrap();
+        for _ in 0..6 { action(&mut game, "tick").unwrap(); }
+        assert_eq!(game.campfires[0].cooking, Some(5));
+        let mut game: Game = serde_json::from_str(&serde_json::to_string(&game).unwrap()).unwrap();
+        game.x = 16;
+        game.y = 8;
+        action(&mut game, "tick").unwrap();
+        assert_eq!(game.campfires[0].cooking, Some(4));
+    }
+
+    #[test]
+    fn legacy_cached_animals_get_ids_without_changing_chunk_bytes() {
+        let mut animal = Entity::new(EntityKind::Animal, 17, 8);
+        animal.id = Some(1);
+        let encoded = encode_chunk((2, 1), &[animal.clone()], &[]).unwrap();
+        animal.health = 1;
+        animal.scared = 5;
+        let damaged = encode_chunk((2, 1), &[animal], &[]).unwrap();
+        assert_eq!(encoded.data, damaged.data);
+        let mut legacy = damaged.clone();
+        legacy.animals.clear();
+        let (old_entities, _) = decode_chunk(&legacy).unwrap();
+        assert_eq!((old_entities[0].id, old_entities[0].health, old_entities[0].scared), (None, 3, 0));
+        let (entities, _) = decode_chunk(&damaged).unwrap();
+        assert_eq!((entities[0].id, entities[0].health, entities[0].scared), (Some(1), 1, 5));
+    }
+
+    #[test]
+    fn blocked_flee_and_invalid_metadata_are_safe() {
+        let mut game = game_with_target(EntityKind::Animal);
+        game.entities.retain(|e| (e.x, e.y) != (18, 8));
+        game.entities.push(Entity::new(EntityKind::Stone, 18, 8));
+        action(&mut game, "attack:17:8").unwrap();
+        let id = game.entities.iter().find(|e| (e.x, e.y) == (17, 8)).unwrap().id;
+        action(&mut game, "tick").unwrap();
+        let animal = game.entities.iter().find(|e| e.id == id).unwrap();
+        assert_eq!((animal.x, animal.y, animal.scared), (17, 8, 4));
+        game.campfires.push(Campfire { x: 17, y: 9, lit: false, cooking: Some(2) });
+        assert_rejected_unchanged(&mut game, "inspect");
+    }
+
+    #[test]
+    fn scared_animal_uses_other_flee_axis_when_preferred_axis_is_blocked() {
+        let mut game = initial_game(42).unwrap();
+        game.entities.retain(|e| e.kind != EntityKind::Animal &&
+            ![(17, 9), (18, 9), (17, 10), (18, 10)].contains(&(e.x, e.y)));
+        let mut animal = Entity::new(EntityKind::Animal, 17, 9);
+        animal.scared = 5;
+        game.entities.push(animal);
+        game.entities.push(Entity::new(EntityKind::Stone, 18, 9));
+        game.entities.push(Entity::new(EntityKind::Stone, 18, 10));
+        action(&mut game, "inspect").unwrap();
+        let id = game.entities.iter().find(|e| e.kind == EntityKind::Animal).unwrap().id;
+        action(&mut game, "craft_planks").unwrap_err();
+        assert_eq!((game.entities.iter().find(|e| e.id == id).unwrap().x,
+                    game.entities.iter().find(|e| e.id == id).unwrap().y), (17, 9));
+        game.inventory.wood = 1;
+        action(&mut game, "craft_planks").unwrap();
+        assert_eq!((game.entities.iter().find(|e| e.id == id).unwrap().x,
+                    game.entities.iter().find(|e| e.id == id).unwrap().y), (17, 9));
+        action(&mut game, "tick").unwrap();
+        let animal = game.entities.iter().find(|e| e.id == id).unwrap();
+        assert_eq!((animal.x, animal.y, animal.scared), (17, 10, 4));
+    }
+
+    #[test]
+    fn legacy_defaults_and_unloaded_cache_validation() {
+        let mut game = initial_game(44).unwrap();
+        game.x = -100;
+        game.y = -100;
+        action(&mut game, "inspect").unwrap();
+        let mut json = serde_json::to_value(&game).unwrap();
+        for field in ["fires", "ticks", "next_animal_id"] { json.as_object_mut().unwrap().remove(field); }
+        for field in ["planks", "campfire", "lighter", "raw_meat", "cooked_meat"] {
+            json["inventory"].as_object_mut().unwrap().remove(field);
+        }
+        for entity in json["entities"].as_array_mut().unwrap() {
+            entity.as_object_mut().unwrap().remove("id");
+        }
+        for chunk in json["cached_chunks"].as_array_mut().unwrap() {
+            chunk.as_object_mut().unwrap().remove("animals");
+        }
+        let mut restored: Game = serde_json::from_value(json).unwrap();
+        action(&mut restored, "inspect").unwrap();
+        assert!(restored.campfires.is_empty());
+        assert!(restored.entities.iter().filter(|e| e.kind == EntityKind::Animal).all(|e| e.id.is_some()));
+        restored.cached_chunks[0].data = "bad".into();
+        assert_rejected_unchanged(&mut restored, "inspect");
+    }
+
+    #[test]
+    fn occupied_fire_placement_and_meat_overflow_do_not_lose_items() {
+        for kind in [EntityKind::Tree, EntityKind::Stone, EntityKind::Bush, EntityKind::Animal] {
+            let mut game = game_with_target(kind);
+            game.inventory.campfire = 1;
+            assert_rejected_unchanged(&mut game, "place_fire:17:8");
+        }
+        let mut game = game_with_target(EntityKind::Animal);
+        action(&mut game, "attack:17:8").unwrap();
+        action(&mut game, "attack:17:8").unwrap();
+        game.inventory.raw_meat = u32::MAX;
+        assert_rejected_unchanged(&mut game, "attack:17:8");
+    }
+
+    #[test]
+    fn player_cannot_walk_into_entities_or_campfires() {
+        for kind in [EntityKind::Tree, EntityKind::Stone, EntityKind::Bush, EntityKind::Animal] {
+            let mut game = game_with_target(kind);
+            let before = (game.x, game.y, game.turn, game.hunger);
+            action(&mut game, "right").unwrap();
+            assert_eq!((game.x, game.y, game.turn, game.hunger), before);
+        }
+        let mut game = initial_game(42).unwrap();
+        game.entities.clear();
+        game.campfires.push(Campfire { x: 17, y: 8, lit: true, cooking: None });
+        let before = (game.x, game.y, game.turn, game.hunger);
+        action(&mut game, "right").unwrap();
+        assert_eq!((game.x, game.y, game.turn, game.hunger), before);
+        game.campfires.clear();
+        action(&mut game, "right").unwrap();
+        assert_eq!((game.x, game.y), (17, 8));
+    }
+
+    #[test]
+    fn terrain_has_rivers_lakes_and_oceans_and_legacy_chunks_remain_land() {
+        let seed = 42;
+        let mut counts = [0usize; 4];
+        for y in -450..450 {
+            for x in -450..450 {
+                counts[terrain(seed, x, y) as usize] += 1;
+            }
+        }
+        assert!(counts.iter().all(|count| *count > 100), "{counts:?}");
+        let mut game = initial_game(seed).unwrap();
+        let original: Vec<_> = game.generated_chunks.iter().copied()
+            .chain(game.cached_chunks.iter().map(|c| (c.x, c.y))).collect();
+        game.legacy_land = None;
+        action(&mut game, "inspect").unwrap();
+        assert!(original.iter().all(|chunk| game.legacy_land.as_ref().unwrap().contains(chunk)));
+        game.x = 400;
+        game.y = 400;
+        action(&mut game, "inspect").unwrap();
+        assert!(original.iter().all(|chunk| water_at(&game, chunk.0 * CHUNK, chunk.1 * CHUNK) == 0));
+        let saved = serde_json::to_string(&game).unwrap();
+        let mut loaded: Game = serde_json::from_str(&saved).unwrap();
+        action(&mut loaded, "inspect").unwrap();
+        assert_eq!(game.water, loaded.water);
+        let water_tile = (-400..400).flat_map(|y| (-400..400).map(move |x| (x, y)))
+            .find(|&(x, y)| terrain(seed, x, y) >= 2).unwrap();
+        loaded.x = water_tile.0;
+        loaded.y = water_tile.1;
+        action(&mut loaded, "inspect").unwrap();
+        assert!(water_at(&loaded, water_tile.0, water_tile.1) >= 2);
+        loaded.legacy_land = None;
+        action(&mut loaded, "inspect").unwrap();
+        assert_eq!(water_at(&loaded, water_tile.0, water_tile.1), 0);
+        loaded.x = -400;
+        loaded.y = -400;
+        action(&mut loaded, "inspect").unwrap();
+        loaded.x = water_tile.0;
+        loaded.y = water_tile.1;
+        action(&mut loaded, "inspect").unwrap();
+        assert_eq!(water_at(&loaded, water_tile.0, water_tile.1), 0);
+    }
+
+    #[test]
+    fn drowning_river_boat_and_oar_work_across_saves() {
+        let mut game = initial_game(42).unwrap();
+        let mut shore = None;
+        'outer: for y in -400..400 {
+            for x in -400..400 {
+                if terrain(game.seed, x, y) == 0 && terrain(game.seed, x + 1, y) >= 2 &&
+                    terrain(game.seed, x + 2, y) >= 2 {
+                    shore = Some((x, y));
+                    break 'outer;
+                }
+            }
+        }
+        let (x, y) = shore.unwrap();
+        game.x = x;
+        game.y = y;
+        action(&mut game, "inspect").unwrap();
+        game.entities.clear();
+        game.inventory.planks = 9;
+        action(&mut game, "craft_oar").unwrap();
+        action(&mut game, "craft_boat").unwrap();
+        action(&mut game, "craft_oar").unwrap();
+        assert_eq!((game.inventory.planks, game.inventory.boat, game.inventory.oar), (0, 1, 1));
+        action(&mut game, &format!("place_boat:{}:{y}", x + 1)).unwrap();
+        assert_eq!(game.inventory.boat, 0);
+        action(&mut game, &format!("board_boat:{}:{y}", x + 1)).unwrap();
+        assert!(game.in_boat);
+        let health = game.health;
+        action(&mut game, "tick").unwrap();
+        assert_eq!(game.health, health);
+        game.inventory.oar = 0;
+        action(&mut game, "right").unwrap();
+        assert_eq!(game.x, x + 1);
+        game.inventory.oar = 1;
+        action(&mut game, "right").unwrap();
+        assert_eq!((game.x, game.boats[0].x), (x + 2, x + 2));
+        action(&mut game, "left").unwrap();
+        let mut game: Game = serde_json::from_str(&serde_json::to_string(&game).unwrap()).unwrap();
+        action(&mut game, "inspect").unwrap();
+        assert!(game.in_boat);
+        action(&mut game, "leave_boat").unwrap();
+        assert!(!game.in_boat);
+        assert_eq!(water_at(&game, game.x, game.y), 0);
+        assert_eq!((game.x - (x + 1)).abs() + (game.y - y).abs(), 1);
+        game.x = x + 2;
+        game.y = y;
+        action(&mut game, "tick").unwrap();
+        assert_eq!(game.health, health - 5);
+        let (rx, ry) = (-400..400).flat_map(|y| (-400..400).map(move |x| (x, y)))
+            .find(|&(x, y)| terrain(42, x, y) == 1).unwrap();
+        game.x = rx;
+        game.y = ry;
+        let health = game.health;
+        action(&mut game, "tick").unwrap();
+        assert_eq!(game.health, health);
+    }
+
+    #[test]
+    fn diagonal_player_movement_uses_destination_collision_only() {
+        let mut game = initial_game(42).unwrap();
+        game.entities.clear();
+        game.entities.push(Entity::new(EntityKind::Stone, 17, 8));
+        game.entities.push(Entity::new(EntityKind::Tree, 16, 7));
+        action(&mut game, "up_right").unwrap();
+        assert_eq!((game.x, game.y), (17, 7));
+        game.entities.push(Entity::new(EntityKind::Bush, 18, 6));
+        let turn = game.turn;
+        action(&mut game, "up_right").unwrap();
+        assert_eq!((game.x, game.y, game.turn), (17, 7, turn));
+    }
+
+    #[test]
+    fn old_water_chunks_remain_unchanged_when_terrain_algorithm_changes() {
+        let mut game = initial_game(42).unwrap();
+        let point = (-500..500).flat_map(|y| (-500..500).map(move |x| (x, y)))
+            .find(|&(x, y)| legacy_terrain(42, x, y) != terrain(42, x, y)).unwrap();
+        game.x = point.0;
+        game.y = point.1;
+        action(&mut game, "inspect").unwrap();
+        game.legacy_water = None;
+        action(&mut game, "inspect").unwrap();
+        assert_eq!(water_at(&game, point.0, point.1), legacy_terrain(42, point.0, point.1));
+        game.x = 700;
+        game.y = 700;
+        action(&mut game, "inspect").unwrap();
+        let mut game: Game = serde_json::from_str(&serde_json::to_string(&game).unwrap()).unwrap();
+        game.x = point.0;
+        game.y = point.1;
+        action(&mut game, "inspect").unwrap();
+        assert_eq!(water_at(&game, point.0, point.1), legacy_terrain(42, point.0, point.1));
+    }
+
+    #[test]
+    fn legacy_boat_is_validated_against_original_water() {
+        let mut game = initial_game(42).unwrap();
+        let (x, y) = (-500..500).flat_map(|y| (-500..500).map(move |x| (x, y)))
+            .find(|&(x, y)| legacy_terrain(42, x, y) == 1 && terrain(42, x, y) == 0).unwrap();
+        game.x = x;
+        game.y = y;
+        action(&mut game, "inspect").unwrap();
+        game.legacy_water = None;
+        game.boats.push(Boat { x, y });
+        game.in_boat = true;
+        action(&mut game, "inspect").unwrap();
+        assert!(game.in_boat);
+        assert_eq!(water_at(&game, x, y), 1);
+    }
+
+    #[test]
+    fn shoreline_masks_round_water_boundaries() {
+        let mut game = initial_game(42).unwrap();
+        let point = (-500..500).flat_map(|y| (-500..500).map(move |x| (x, y)))
+            .find(|&(x, y)| terrain(42, x, y) >= 2).unwrap();
+        game.x = point.0;
+        game.y = point.1;
+        action(&mut game, "inspect").unwrap();
+        assert!(game.shoreline.iter().any(|&(_, _, kind, mask)| kind > 0 && mask != u16::MAX));
+    }
+
+    #[test]
+    fn movement_rejects_unloaded_chunk_and_fire_collision() {
+        let mut game = initial_game(42).unwrap();
+        game.entities.clear();
+        game.campfires.push(Campfire { x: 17, y: 8, lit: false, cooking: None });
+        let active: HashSet<_> = game.generated_chunks.iter().copied().collect();
+        assert!(animal_destination(&game, &active, 18, 8, -1, 0).is_none());
+        let outside_x = (game.x.div_euclid(CHUNK) + VIEW_RADIUS + 1) * CHUNK;
+        assert!(animal_destination(&game, &active, outside_x - 1, 8, 1, 0).is_none());
+    }
+}

@@ -1,0 +1,233 @@
+# frozen_string_literal: true
+
+require 'minitest/autorun'
+require 'tmpdir'
+require_relative '../lib/game_session'
+
+class SubchunkSaveTest < Minitest::Test
+  def with_world
+    Dir.mktmpdir do |dir|
+      world = { 'id' => '000000000000007b', 'directory' => dir }
+      session = GameSession.new(world)
+      path = File.join(dir, 'save.sqlite3')
+      yield world, session, SaveDatabase.new(path), path
+    end
+  end
+
+  def connection(path)
+    db = SQLite3::Database.new(path)
+    yield db
+  ensure
+    db&.close
+  end
+
+  def copy(state)
+    JSON.parse(JSON.generate(state))
+  end
+
+  def test_only_changed_quadrant_is_updated_and_negative_coordinates_work
+    with_world do |world, session, store, path|
+      state = copy(session.state)
+      state['entities'] = [
+        { 'kind' => 'tree', 'x' => -8, 'y' => -8 },
+        { 'kind' => 'stone', 'x' => -4, 'y' => -8 },
+        { 'kind' => 'tree', 'x' => -8, 'y' => -4 },
+        { 'kind' => 'stone', 'x' => -4, 'y' => -4 }
+      ]
+      store.save_state(world['id'], state)
+      connection(path) do |db|
+        db.execute_batch(<<~SQL)
+          CREATE TABLE changes (operation TEXT, x INTEGER, y INTEGER, quadrant INTEGER);
+          CREATE TRIGGER sub_update AFTER UPDATE ON subchunks BEGIN
+            INSERT INTO changes VALUES ('update', NEW.chunk_x, NEW.chunk_y, NEW.quadrant);
+          END;
+          CREATE TRIGGER sub_insert AFTER INSERT ON subchunks BEGIN
+            INSERT INTO changes VALUES ('insert', NEW.chunk_x, NEW.chunk_y, NEW.quadrant);
+          END;
+          CREATE TRIGGER sub_delete AFTER DELETE ON subchunks BEGIN
+            INSERT INTO changes VALUES ('delete', OLD.chunk_x, OLD.chunk_y, OLD.quadrant);
+          END;
+        SQL
+        assert_equal 4, db.get_first_value('SELECT count(*) FROM subchunks WHERE chunk_x = -1 AND chunk_y = -1')
+      end
+      state['entities'].delete_at(0)
+      state['mining'] = [{ 'x' => -4, 'y' => -8, 'hits' => 1 }]
+      store.save_state(world['id'], state)
+      connection(path) do |db|
+        assert_equal [['update', -1, -1, 0], ['update', -1, -1, 1]],
+                     db.execute('SELECT * FROM changes ORDER BY quadrant')
+        db.execute('DELETE FROM changes')
+      end
+      assert_equal state, JSON.parse(store.load_state(world['id']))
+      store.save_state(world['id'], state)
+      connection(path) { |db| assert_empty db.execute('SELECT * FROM changes') }
+    end
+  end
+
+  def test_hostiles_round_trip_and_update_only_their_subchunk
+    with_world do |world, session, store, path|
+      state = copy(session.state)
+      state['hostiles'] = [{ 'id' => 1, 'kind' => 'vampire', 'x' => 17, 'y' => 8, 'health' => 9 }]
+      state['next_hostile_id'] = 2
+      store.save_state(world['id'], state)
+      connection(path) do |db|
+        db.execute_batch(<<~SQL)
+          CREATE TABLE changes (x INTEGER, y INTEGER, quadrant INTEGER);
+          CREATE TRIGGER hostile_update AFTER UPDATE ON subchunks BEGIN
+            INSERT INTO changes VALUES (NEW.chunk_x, NEW.chunk_y, NEW.quadrant);
+          END;
+        SQL
+      end
+      state['hostiles'][0]['health'] = 8
+      store.save_state(world['id'], state)
+      assert_equal state, JSON.parse(store.load_state(world['id']))
+      connection(path) { |db| assert_equal [[2, 1, 0]], db.execute('SELECT * FROM changes') }
+    end
+  end
+
+  def test_cached_chunk_round_trip_and_empty_subchunks
+    with_world do |world, session, store, path|
+      state = copy(session.state)
+      state['x'] = -100
+      state['y'] = 100
+      state = JSON.parse(SurviveEngine.game_action(JSON.generate(state), 'inspect'))
+      state['inventory_layout'] = session.inventory_layout
+      state['world_seconds'] = session.state.fetch('world_seconds')
+      refute_empty state.fetch('cached_chunks')
+      store.save_state(world['id'], state)
+      assert_equal state, JSON.parse(store.load_state(world['id']))
+      connection(path) do |db|
+        global = JSON.parse(db.get_first_value('SELECT state FROM game_states WHERE world_id = ?', world['id']))
+        refute global.key?('cached_chunks')
+        refute global.key?('entities')
+        state.fetch('cached_chunks').each do |chunk|
+          assert_equal 4, db.get_first_value('SELECT count(*) FROM subchunks WHERE world_id = ? AND chunk_x = ? AND chunk_y = ?',
+                                             [world['id'], chunk['x'], chunk['y']])
+        end
+      end
+      reloaded = GameSession.new(world)
+      assert_equal state, reloaded.state
+      state['x'] = 16
+      state['y'] = 8
+      expected = JSON.parse(SurviveEngine.game_action(JSON.generate(state), 'inspect'))
+      state = JSON.parse(store.load_state(world['id']))
+      state['x'] = 16
+      state['y'] = 8
+      assert_equal expected, JSON.parse(SurviveEngine.game_action(JSON.generate(state), 'inspect'))
+    end
+  end
+
+  def test_mining_updates_only_the_affected_subchunk
+    with_world do |world, session, store, path|
+      state = copy(session.state)
+      state['entities'] = [{ 'kind' => 'tree', 'x' => 17, 'y' => 8 }]
+      store.save_state(world['id'], state)
+      session = GameSession.new(world)
+      connection(path) do |db|
+        db.execute_batch(<<~SQL)
+          CREATE TABLE changes (x INTEGER, y INTEGER, quadrant INTEGER);
+          CREATE TRIGGER sub_update AFTER UPDATE ON subchunks BEGIN
+            INSERT INTO changes VALUES (NEW.chunk_x, NEW.chunk_y, NEW.quadrant);
+          END;
+          CREATE TRIGGER sub_insert AFTER INSERT ON subchunks BEGIN
+            INSERT INTO changes VALUES (NEW.chunk_x, NEW.chunk_y, NEW.quadrant);
+          END;
+          CREATE TRIGGER sub_delete AFTER DELETE ON subchunks BEGIN
+            INSERT INTO changes VALUES (OLD.chunk_x, OLD.chunk_y, OLD.quadrant);
+          END;
+        SQL
+      end
+      session.perform('mine:17:8')
+      session.save
+      connection(path) { |db| assert_equal [[2, 1, 0]], db.execute('SELECT * FROM changes') }
+      assert_equal session.state, GameSession.new(world).state
+    end
+  end
+
+  def test_legacy_snapshot_is_migrated_only_after_validation
+    with_world do |world, session, store, path|
+      valid = copy(session.state)
+      connection(path) do |db|
+        db.execute('DELETE FROM subchunks')
+        db.execute('UPDATE game_states SET state = ?', JSON.generate(valid))
+      end
+      refute store.partitioned?(world['id'])
+      assert_equal valid, GameSession.new(world).state
+      assert store.partitioned?(world['id'])
+
+      corrupt = copy(valid)
+      corrupt['health'] = 1000
+      serialized = JSON.generate(corrupt)
+      connection(path) do |db|
+        db.execute('DELETE FROM subchunks')
+        db.execute('UPDATE game_states SET state = ?', serialized)
+      end
+      assert_raises(ArgumentError) { GameSession.new(world) }
+      connection(path) do |db|
+        assert_equal serialized, db.get_first_value('SELECT state FROM game_states WHERE world_id = ?', world['id'])
+        assert_equal 0, db.get_first_value('SELECT count(*) FROM subchunks')
+      end
+    end
+  end
+
+  def test_invalid_cached_legacy_chunk_is_not_rewritten
+    with_world do |world, session, store, path|
+      state = copy(session.state)
+      state['x'] = 100
+      state['y'] = 100
+      state = JSON.parse(SurviveEngine.game_action(JSON.generate(state), 'inspect'))
+      state['inventory_layout'] = session.inventory_layout
+      state.fetch('cached_chunks').first['data'] = '00'
+      serialized = JSON.generate(state)
+      connection(path) do |db|
+        db.execute('DELETE FROM subchunks')
+        db.execute('UPDATE game_states SET state = ?', serialized)
+      end
+      assert_raises(ArgumentError) { GameSession.new(world) }
+      assert_equal serialized, store.load_state(world['id'])
+      refute store.partitioned?(world['id'])
+    end
+  end
+
+  def test_failed_write_rolls_back_global_and_subchunk_changes
+    with_world do |world, session, store, path|
+      before = store.load_state(world['id'])
+      changed = copy(session.state)
+      changed['entities'].shift
+      changed['health'] = 42
+      connection(path) do |db|
+        db.execute_batch(<<~SQL)
+          CREATE TRIGGER reject_state BEFORE UPDATE ON game_states BEGIN
+            SELECT RAISE(ABORT, 'disk error');
+          END;
+        SQL
+      end
+      assert_raises(SQLite3::ConstraintException) { store.save_state(world['id'], changed) }
+      assert_equal JSON.parse(before), JSON.parse(store.load_state(world['id']))
+      session.select_hotbar(1)
+      assert_raises(SQLite3::ConstraintException) { session.save }
+      assert_raises(SQLite3::ConstraintException) { store.load_state(world['id']) }
+      assert_equal JSON.parse(before), JSON.parse(store.send(:read_state, world['id']))
+      connection(path) { |db| db.execute('DROP TRIGGER reject_state') }
+      session.retry_save
+      assert_equal session.state, JSON.parse(store.load_state(world['id']))
+    end
+  end
+
+  def test_delete_is_isolated_and_missing_subchunk_is_an_error
+    with_world do |world, session, store, path|
+      other = '000000000000007c'
+      store.save_state(other, copy(session.state))
+      store.delete_world(world['id'])
+      assert_nil store.load_state(world['id'])
+      refute_nil store.load_state(other)
+      connection(path) do |db|
+        assert_equal 0, db.get_first_value('SELECT count(*) FROM subchunks WHERE world_id = ?', world['id'])
+        chunk = session.state.fetch('generated_chunks').first
+        db.execute('DELETE FROM subchunks WHERE world_id = ? AND chunk_x = ? AND chunk_y = ? AND quadrant = 0',
+                   [other, *chunk])
+      end
+      assert_raises(KeyError) { store.load_state(other) }
+    end
+  end
+end
