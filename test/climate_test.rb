@@ -18,6 +18,22 @@ class ClimateTest < Minitest::Test
       right = Climate.at(month((index + 1) % 12))[:temperature]
       assert_in_delta left, right, 0.001
     end
+
+    def test_paired_months_have_equal_midpoints_and_mirrored_temperatures
+      [[9, 11], [8, 0], [7, 1], [6, 2], [5, 3]].each do |autumn, spring|
+        assert_in_delta Climate.at(month(autumn, 0.5))[:temperature],
+                        Climate.at(month(spring, 0.5))[:temperature], 0.0001
+        [0.1, 0.25, 0.75, 0.9].each do |fraction|
+          assert_in_delta Climate.at(month(autumn, fraction))[:temperature],
+                          Climate.at(month(spring, 1 - fraction))[:temperature], 0.0001
+        end
+      end
+      temperatures = (0...12).map { |index| Climate.at(month(index, 0.5))[:temperature] }
+      assert_operator temperatures[9], :<, temperatures[8]
+      assert_operator temperatures[8], :<, temperatures[7]
+      assert_operator temperatures[7], :<, temperatures[6]
+      assert_operator temperatures[6], :<, temperatures[5]
+    end
   end
 
   def test_calendar_changes_and_precipitation

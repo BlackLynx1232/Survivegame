@@ -60,6 +60,35 @@ times to obtain raw meat. Animals occasionally stop to graze; being attacked
 interrupts grazing. Hunger decreases with actions, and starvation reduces
 health.
 
+When a world opens, a background Python 3 process prepares a shared mob
+navigation model; Python uses only its standard library and runs at reduced
+priority. The trainer generates seeded 5×5 obstacle/terrain maps, labels
+actions with least-cost Dijkstra paths and learns a six-weight linear action
+ranker using an averaged perceptron. Its JSON weights are cached under
+`$XDG_CACHE_HOME/survive/navigation` (or `~/.cache/survive/navigation`).
+The directory must be private to the user. An exclusive lock prevents concurrent
+trainers; atomic replacement and the SHA-256 of the training script invalidate
+stale models. Training happens once per script version, not on each tick.
+
+The Ruby session loads validated data after training without rebuilding the
+engine. Rust supplies a 9×9 view of actual active tiles and occupied positions;
+C searches reachable cells using Dijkstra, and the learned ranker chooses
+between equally costly routes. All current traversable game terrain has equal
+cost (water is impassable), though training also includes costly terrain.
+Hostiles still attack adjacent players, animals graze, wander and flee, and
+Rust rechecks destinations and fleeing direction. Until a model is ready, or
+if Python, cache access or validation fails, the original policy remains
+active and errors are logged to stderr. The bounded local search can get stuck
+behind large obstacles and does not learn from individual games. Python's
+vision features are used during training; the live tile view is built by Rust.
+See `rust_engine/native/NAVIGATION.md`. To verify training and cache behavior:
+
+```sh
+python3 test/mob_navigation_test.py
+/usr/bin/ruby test/mob_navigation_worker_test.rb
+/usr/bin/ruby test/mob_navigation_integration_test.rb
+```
+
 The Rust simulation generates deterministic 8×8 chunks in parallel using
 Rayon as the player travels, including in negative coordinates. Already
 generated chunks and their changes remain in the world save, so harvested
@@ -78,6 +107,18 @@ open, but stop while paused, outside the world, or after the game is closed.
 
 Movement remains tile-based for collision and simulation, but the camera and
 character interpolate between tiles; holding a movement key continues walking.
+Before sorting world objects for drawing, Ruby sends the current viewport and
+interpolated positions to Rust. Rust returns a conservative set of visible
+entity and dropped-item indices, including a margin for sprite overhang and
+rasterization. On Linux, a second conservative Rust pass can also skip objects
+fully covered by later-drawn opaque sprite pixels. It caches PNG alpha coverage,
+accounts for sprite filtering, animation and draw order, and retains the player.
+Seasonal trees use only their opaque bare-tree layer as an occluder; the full
+tree remains the target when testing whether it is hidden. Drops are drawn
+after entities and therefore cannot be hidden behind them. Transparent or
+uncertain coverage is drawn. Other platforms retain viewport culling only.
+Only the draw list is filtered; simulation, interactions and saves remain
+unchanged. Weather and terrain retain their existing render paths.
 The character, animals, objects and inventory items are original illustrated
 2D sprites, not 3D models. The ground uses the resized
 [Aerial Grass Rock](https://polyhaven.com/a/aerial_grass_rock) texture from
@@ -105,17 +146,26 @@ and calendar are saved with the world. The year starts at zero and advances
 on 1 January, including for worlds starting in winter.
 
 The seasonal climate changes foliage, fallen leaves, snow and ice gradually.
+Each tree has one persistent autumn foliage color: yellow, orange or red.
+New trees receive a stable color derived from the world seed and coordinates;
+older saves are assigned colors on loading. Colors are stored with trees in
+active and cached chunks and remain unchanged when revisiting or reopening a world.
 Precipitation is deterministic per world seed and game day: rain is common in
 March and April, and snow falls in December and January but not February.
 Snow and ice persist through February and melt in March. Frozen water prevents
 drowning and slows walking by 80%; boats retain their normal controls. Air and
 player temperatures are identical, varying smoothly from -35 °C in mid-January
-to 45 °C in mid-July. After 15 seconds below 0 °C or above 35 °C, the player
+to 45 °C in mid-July. Mid-month temperatures match in December/February,
+November/March, October/April, September/May and August/June; temperatures
+mirror around the January and July peaks rather than being constant all month.
+After 15 seconds below 0 °C or above 35 °C, the player
 takes two damage every five seconds; exposure is saved and resets in safe
 temperatures or on respawn. Creative mode is immune. Clothing and shelter
 do not yet affect temperature. On Linux tree foliage layers blend gradually;
-on other platforms they switch when the effect reaches half strength.
-Regenerate them with `ruby bin/build-season-sprites` (requires ChunkyPNG and
+on other platforms they switch when the effect reaches half strength. Falling
+and ground leaves use original textured sprites, with wind-driven movement and
+rotation on Linux. Regenerate those sprites with `ruby bin/build-leaf-sprites`
+(requires ImageMagick). Regenerate tree sprites with `ruby bin/build-season-sprites` (requires ChunkyPNG and
 ImageMagick). Adventure mode
 disables resource gathering and hunting but permits self-defence. Structures
 and bonus chests are not implemented.

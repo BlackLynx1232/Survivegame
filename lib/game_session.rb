@@ -6,6 +6,7 @@ require_relative 'inventory_layout'
 require_relative 'save_database'
 require_relative 'world_clock'
 require_relative 'climate'
+require_relative 'mob_navigation'
 
 class GameSession
   HOTBAR_FOOD_ACTIONS = { 'apples' => 'eat_apples', 'berries' => 'eat_berries',
@@ -25,6 +26,7 @@ class GameSession
       @save_token = token
       load_initial_state(world)
     end
+    MobNavigation.start
   end
 
   def load_initial_state(world)

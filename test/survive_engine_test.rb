@@ -7,6 +7,16 @@ require 'json'
 require_relative '../lib/survive_engine'
 
 class SurviveEngineTest < Minitest::Test
+  def test_visible_indices_uses_render_snapshot_and_preserves_order
+    bounds = [-0.2, -0.65, 1.2, 1.05]
+    points = [0, 0, -1.2, 5, -1.31, 5, 10.3, 5, 10.31, 5]
+    assert_equal [0, 1, 3], SurviveEngine.visible_indices([100, 100, 10, 0, 0], bounds, points)
+    assert_equal [0, 1], SurviveEngine.visible_indices([100, 100, 10, 1, 0], bounds, [-1.4, 0, 0, 0])
+    assert_raises(ArgumentError) { SurviveEngine.visible_indices([100, 100, 0, 0, 0], bounds, points) }
+    assert_raises(ArgumentError) { SurviveEngine.visible_indices([100, 100, 10, 0, 0], bounds, [1]) }
+    assert_raises(ArgumentError) { SurviveEngine.visible_indices([100, 100, 10, 0, 0], bounds, [Float::NAN, 1]) }
+  end
+
   def test_season_month_data_and_defaults
     assert_equal %w[Весна Лето Осень Зима], SurviveEngine.season_names
     assert_equal %w[Сентябрь Октябрь Ноябрь], SurviveEngine.months_for_season('Осень')

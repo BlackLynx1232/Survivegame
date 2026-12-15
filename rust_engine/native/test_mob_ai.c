@@ -3,6 +3,7 @@
 
 #include <assert.h>
 #include <stdint.h>
+#include <math.h>
 
 static void test_wander(void)
 {
@@ -45,10 +46,75 @@ static void test_flee(void)
            survive_mob_decide(3, -7, 1U, 0U));
 }
 
+static void test_navigation(void)
+{
+    uint8_t tiles[SURVIVE_NAV_CELLS];
+    double weights[6] = {4, 1, -1, 0, 0, -3};
+    unsigned i;
+    for (i = 0; i < SURVIVE_NAV_CELLS; ++i) tiles[i] = 1;
+    assert(survive_navigation_decide(tiles, 2, 0, weights, 1U << 2, 0) == 2);
+    tiles[41] = 0;
+    assert(survive_navigation_decide(tiles, 2, 0, weights, 1U << 2, 0) == 0);
+    assert(survive_navigation_decide(tiles, 0, 0, weights, 0x1fe, 0) == 0);
+    tiles[41] = 1;
+    assert(survive_navigation_decide(tiles, INT32_MAX, INT32_MIN, weights, 0x1fe, 0) != 0);
+    weights[0] = NAN;
+    assert(survive_navigation_decide(tiles, 2, 0, weights, 0x1fe, 0) == 0);
+}
+
+static int wall(int x, int y)
+{
+    return (x == 1 && y >= -2 && y <= 2) ||
+           ((y == -2 || y == 2) && x >= -2 && x <= 1);
+}
+
+static void test_navigation_around_u_wall(void)
+{
+    static const int dx[] = {0, -1, 1, 0, 0, -1, 1, -1, 1};
+    static const int dy[] = {0, 0, 0, -1, 1, -1, -1, 1, 1};
+    double weights[6] = {3.89, 1.53, -0.52, -0.07, 0.29, -3.34};
+    int x = 0, y = 0, step;
+    for (step = 0; step < 20 && !(x == 3 && y == 0); ++step) {
+        uint8_t tiles[SURVIVE_NAV_CELLS];
+        int lx, ly, d;
+        for (ly = -4; ly <= 4; ++ly)
+            for (lx = -4; lx <= 4; ++lx)
+                tiles[(ly+4)*9+lx+4] = wall(x+lx, y+ly) ? 0 : 1;
+        d = survive_navigation_decide(tiles, 3-x, -y, weights, 0x1fe, (uint32_t)step);
+        assert(d >= 1 && d <= 8);
+        x += dx[d]; y += dy[d];
+        assert(!wall(x, y));
+    }
+    assert(x == 3 && y == 0);
+}
+
+static void test_navigation_cost_and_model_tiebreak(void)
+{
+    uint8_t tiles[SURVIVE_NAV_CELLS];
+    double weights[6] = {0, 0, 0, 1, 0, 0};
+    int d;
+    unsigned i;
+    for (i = 0; i < SURVIVE_NAV_CELLS; ++i) tiles[i] = 1;
+    tiles[41] = 2;
+    d = survive_navigation_decide(tiles, 2, 0, weights, 0x1fe, 0);
+    assert(d != 2);
+    tiles[41] = 0;
+    tiles[(4-2)*9+6] = 0; /* Distinguish the two equal detours' front vision. */
+    weights[3] = 10;
+    d = survive_navigation_decide(tiles, 2, 0, weights, 0x1fe, 0);
+    assert(d == 8);
+    weights[3] = -10;
+    d = survive_navigation_decide(tiles, 2, 0, weights, 0x1fe, 0);
+    assert(d == 6);
+}
+
 int main(void)
 {
     test_wander();
     test_flee();
+    test_navigation();
+    test_navigation_around_u_wall();
+    test_navigation_cost_and_model_tiebreak();
     assert(survive_mob_graze(0U, 0U) == 1);
     assert(survive_mob_graze(0U, 12U) == 1);
     assert(survive_mob_graze(0U, 1U) == 0);

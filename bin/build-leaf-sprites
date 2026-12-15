@@ -1,0 +1,21 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require 'open3'
+
+directory = File.expand_path('../assets/sprites', __dir__)
+source = File.read(File.join(directory, 'leaf.svg'))
+palettes = {
+  'leaf_gold' => %w[#d99127 #8c541e #f1bc54 #ba721c],
+  'leaf_red' => %w[#b34a2b #773222 #e78351 #913924],
+  'leaf_yellow' => %w[#d9ba32 #96771f #f6db72 #b49225],
+  'leaf_brown' => %w[#896035 #583e24 #b99259 #704922]
+}
+original = palettes.fetch('leaf_gold')
+palettes.each do |name, colors|
+  svg = source.gsub(/#d99127|#8c541e|#f1bc54|#ba721c/) { |color| colors.fetch(original.index(color)) }
+  png, errors, status = Open3.capture3('convert', '-background', 'none', 'svg:-', 'png:-', stdin_data: svg)
+  raise "Cannot render #{name}: #{errors}" unless status.success?
+
+  File.binwrite(File.join(directory, "#{name}.png"), png)
+end

@@ -27,10 +27,12 @@ class GroundTexture
     cairo.cairo_restore(cairo_context)
   end
 
-  def draw_object(context, x, y, width, height, round: false, opacity: 1.0)
+  def draw_object(context, x, y, width, height, round: false, opacity: 1.0, rotation: 0.0)
     cairo_context = context_pointer(context)
     cairo.cairo_save(cairo_context)
-    cairo.cairo_translate(cairo_context, x, y)
+    cairo.cairo_translate(cairo_context, x + width / 2.0, y + height / 2.0)
+    cairo.cairo_rotate(cairo_context, rotation)
+    cairo.cairo_translate(cairo_context, -width / 2.0, -height / 2.0)
     surface, surface_width, surface_height = scaled_surface(width, height)
     cairo.cairo_scale(cairo_context, width / surface_width.to_f, height / surface_height.to_f)
     if round
@@ -97,6 +99,7 @@ class GroundTexture
       extern 'void cairo_save(void*)'
       extern 'void cairo_restore(void*)'
       extern 'void cairo_translate(void*, double, double)'
+      extern 'void cairo_rotate(void*, double)'
       extern 'void cairo_scale(void*, double, double)'
       extern 'void cairo_set_source(void*, void*)'
       extern 'void cairo_set_source_surface(void*, void*, double, double)'

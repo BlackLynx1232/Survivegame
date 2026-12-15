@@ -13,6 +13,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 mod game;
+mod visibility;
 
 struct FrameCounter {
     started: Instant,
@@ -40,6 +41,7 @@ fn frame_rate() -> f64 {
     }));
     counter.lock().expect("frame counter mutex poisoned").record(Instant::now())
 }
+
 const SEASONS: &[(&str, &[&str])] = &[
     ("Весна", &["Март", "Апрель", "Май"]),
     ("Лето", &["Июнь", "Июль", "Август"]),
@@ -471,8 +473,11 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
     module.define_singleton_method("new_game", function!(game::new_game, 1))?;
     module.define_singleton_method("new_configured_game", function!(game::new_configured_game, 2))?;
     module.define_singleton_method("game_action", function!(game::game_action, 2))?;
+    module.define_singleton_method("set_navigation_model", function!(game::set_navigation_model, 1))?;
     module.define_singleton_method("compress_chunk_data", function!(game::compress_chunk_data, 1))?;
     module.define_singleton_method("frame_rate", function!(frame_rate, 0))?;
+    module.define_singleton_method("visible_indices", function!(visibility::visible_indices, 3))?;
+    module.define_singleton_method("unoccluded_indices", function!(visibility::unoccluded_indices, 4))?;
     Ok(())
 }
 

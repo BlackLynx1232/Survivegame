@@ -133,8 +133,15 @@ module SubchunkStorage
 
       (records[[cx, cy, local_subchunk(local)]]['cached_iron'] ||= []) << [index, local]
     end
-    chunk.reject { |field, _| %w[data animals iron_ore].include?(field) }
-         .merge('_animals_present' => chunk.key?('animals'), '_iron_present' => chunk.key?('iron_ore'))
+    chunk.fetch('tree_colors', []).each_with_index do |(local, color), index|
+      raise ArgumentError, 'invalid cached tree color' unless local.is_a?(Integer) &&
+        local.between?(0, 63) && %w[yellow orange red].include?(color)
+
+      (records[[cx, cy, local_subchunk(local)]]['cached_tree_colors'] ||= []) << [index, local, color]
+    end
+    chunk.reject { |field, _| %w[data animals iron_ore tree_colors].include?(field) }
+         .merge('_animals_present' => chunk.key?('animals'), '_iron_present' => chunk.key?('iron_ore'),
+                '_tree_colors_present' => chunk.key?('tree_colors'))
   end
 
   def join(global, rows)
@@ -187,13 +194,14 @@ module SubchunkStorage
     chunk = template.dup
     animals_present = chunk.delete('_animals_present')
     iron_present = chunk.delete('_iron_present')
+    tree_colors_present = chunk.delete('_tree_colors_present')
     cx, cy = chunk.values_at('x', 'y')
     parts = 4.times.map { |sub| records.fetch([cx, cy, sub]) }
     parts.each_with_index do |part, sub|
       part.fetch('cached_entities', []).each do |entry|
         raise ArgumentError, 'misplaced cached entity' unless local_subchunk(entry.fetch(1) & 63) == sub
       end
-      %w[cached_mining cached_iron].each do |field|
+      %w[cached_mining cached_iron cached_tree_colors].each do |field|
         part.fetch(field, []).each do |entry|
           local = entry.fetch(1)
           raise ArgumentError, 'misplaced cached record' unless local.is_a?(Integer) &&
@@ -204,7 +212,8 @@ module SubchunkStorage
     entities = parts.flat_map { |part| part.fetch('cached_entities', []) }.sort_by(&:first)
     mining = parts.flat_map { |part| part.fetch('cached_mining', []) }.sort_by(&:first)
     iron = parts.flat_map { |part| part.fetch('cached_iron', []) }.sort_by(&:first)
-    [entities, mining, iron].each do |entries|
+    tree_colors = parts.flat_map { |part| part.fetch('cached_tree_colors', []) }.sort_by(&:first)
+    [entities, mining, iron, tree_colors].each do |entries|
       raise ArgumentError, 'invalid cached subchunk order' unless entries.each_with_index.all? { |entry, i| entry[0] == i }
     end
     raw = [entities.length].pack('V') + entities.map { |entry| entry.fetch(1) }.pack('C*') +
@@ -212,6 +221,7 @@ module SubchunkStorage
     chunk['data'] = SurviveEngine.compress_chunk_data(raw.unpack1('H*'))
     chunk['animals'] = entities.filter_map { |entry| entry[2] } if animals_present
     chunk['iron_ore'] = iron.map { |entry| entry.fetch(1) } if iron_present
+    chunk['tree_colors'] = tree_colors.map { |entry| entry.drop(1) } if tree_colors_present
     chunk
   end
 

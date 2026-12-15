@@ -46,6 +46,9 @@ class WorldsMenu
   GROUND_TEXTURE_PATH = File.expand_path('../assets/textures/aerial-grass-rock.png', __dir__).freeze
   BARK_TEXTURE_PATH = File.expand_path('../assets/textures/bark.png', __dir__).freeze
   ROCK_TEXTURE_PATH = File.expand_path('../assets/textures/rock.png', __dir__).freeze
+  LEAF_SPRITES = %w[leaf_gold leaf_red leaf_yellow].freeze
+  # Covers the largest sprite offsets below, including tree crowns and campfire contents.
+  ENTITY_CULL_BOUNDS = [-0.2, -0.65, 1.2, 1.05].freeze
   ANIMATED_SPRITES = (%w[down up left right].product(%w[idle walk1 walk2 action hurt])
     .map { |direction, pose| "player_#{direction}_#{pose}" } +
     %w[left right].product(%w[idle walk1 walk2 graze1 graze2 hurt])
@@ -54,7 +57,9 @@ class WorldsMenu
     .map { |kind, direction, pose| "#{kind}_#{direction}_#{pose}" } + ['player_dead']).freeze
   SPRITE_PATHS = (%w[player animal tree bush stone wood apples berries axe pickaxe planks campfire
                      campfire_lit lighter raw_meat cooked_meat oar boat iron_ore iron iron_axe iron_pickaxe
-                     tree_autumn tree_winter tree_spring tree_bare zombie skeleton spider vampire] +
+                     tree_autumn tree_autumn_yellow tree_autumn_orange tree_autumn_red
+                     tree_winter tree_spring tree_bare zombie skeleton spider vampire
+                     leaf_gold leaf_red leaf_yellow leaf_brown] +
                   ANIMATED_SPRITES).to_h do |name|
     [name, File.expand_path("../assets/sprites/#{name}.png", __dir__).freeze]
   end.freeze
@@ -884,34 +889,50 @@ class WorldsMenu
       end
     end
     entities = state.fetch('entities').map do |entity|
-      y = entity['kind'] == 'animal' ? mob_visual_position(entity, now)[1] : entity.fetch('y')
-      [y, entity]
+      x, y = entity['kind'] == 'animal' ? mob_visual_position(entity, now) : entity.values_at('x', 'y')
+      [y, entity, x]
     end
-    state.fetch('hostiles', []).each { |mob| entities << [mob_visual_position(mob, now)[1], mob] }
+    state.fetch('hostiles', []).each do |mob|
+      x, y = mob_visual_position(mob, now)
+      entities << [y, mob, x]
+    end
     (@mob_deaths || []).each do |death|
-      entities << [death[:y], { 'kind' => 'hostile_death', 'x' => death[:x], 'y' => death[:y], 'sprite' => death[:sprite] }]
+      entities << [death[:y], { 'kind' => 'hostile_death', 'x' => death[:x], 'y' => death[:y], 'sprite' => death[:sprite] }, death[:x]]
     end
     state.fetch('fires', []).each do |fire|
       entities << [fire.fetch('y'), { 'kind' => fire.fetch('lit') ? 'campfire_lit' : 'campfire',
                                        'x' => fire.fetch('x'), 'y' => fire.fetch('y'),
-                                       'cooking' => fire.fetch('cooking') }]
+                                       'cooking' => fire.fetch('cooking') }, fire.fetch('x')]
     end
     state.fetch('boats', []).each do |boat|
       next if state['in_boat'] && boat['x'] == state['x'] && boat['y'] == state['y']
 
-      entities << [boat.fetch('y'), { 'kind' => 'boat', 'x' => boat.fetch('x'), 'y' => boat.fetch('y') }]
+      entities << [boat.fetch('y'), { 'kind' => 'boat', 'x' => boat.fetch('x'), 'y' => boat.fetch('y') }, boat.fetch('x')]
     end
-    entities << [player_y, { 'kind' => 'player', 'x' => player_x, 'y' => player_y }]
-    entities.sort_by(&:first).each do |_, entity|
-      visual_x, visual_y = moving_mob?(entity) ? mob_visual_position(entity, now) : entity.values_at('x', 'y')
+    entities << [player_y, { 'kind' => 'player', 'x' => player_x, 'y' => player_y }, player_x]
+    drops = state.fetch('drops', [])
+    positions = entities.flat_map { |y, _, x| [x, y] }
+    drops.each { |drop| positions.concat(drop.values_at('x', 'y')) }
+    visible_entities = []
+    visible_drops = []
+    SurviveEngine.visible_indices([@width, @height, tile, map_x, map_y], ENTITY_CULL_BOUNDS, positions).each do |index|
+      if index < entities.length
+        visible_entities << entities[index]
+      else
+        visible_drops << drops[index - entities.length]
+      end
+    end
+    visible_entities.sort_by!(&:first)
+    if RUBY_PLATFORM.include?('linux') && @draw_context
+      visible_entities, visible_drops = cull_occluded_objects(visible_entities, visible_drops, tile, map_x, map_y, time, now)
+    end
+    visible_entities.each do |visual_y, entity, visual_x|
       x = map_x + visual_x * tile
       y = map_y + visual_y * tile
-      next if x + tile * 1.5 < 0 || y + tile * 1.5 < 0 || x > @width + tile || y > @height + tile
-
       kind = entity.fetch('kind')
       if kind == 'tree'
         if time
-          draw_seasonal_tree(x, y, tile, time)
+          draw_seasonal_tree(x, y, tile, time, entity.fetch('autumn_color'))
         else
           draw_game_sprite(kind, x - tile * 0.2, y - tile * 0.65, tile * 1.4, tile * 1.7)
         end
@@ -937,11 +958,9 @@ class WorldsMenu
         end
       end
     end
-    state.fetch('drops', []).each do |drop|
+    visible_drops.each do |drop|
       x = map_x + drop.fetch('x') * tile
       y = map_y + drop.fetch('y') * tile
-      next if x + tile < 0 || y + tile < 0 || x > @width || y > @height
-
       item = InventoryLayout::ITEMS.find { |name| drop.fetch('items').fetch(name).positive? }
       next unless item
 
@@ -954,14 +973,80 @@ class WorldsMenu
     draw_world_clocks(state)
   end
 
+  def cull_occluded_objects(entities, drops, tile, map_x, map_y, time, now)
+    geometry = []
+    paths = []
+    drops = drops.select { |drop| InventoryLayout::ITEMS.any? { |name| drop.fetch('items').fetch(name).positive? } }
+    entities.each do |visual_y, entity, visual_x|
+      x = map_x + visual_x * tile
+      y = map_y + visual_y * tile
+      kind = entity.fetch('kind')
+      if kind == 'tree'
+        sprite = time ? 'tree_bare' : 'tree'
+        rect = [x - tile * 0.2, y - tile * 0.65, tile * 1.4, tile * 1.7]
+        single = time ? 0 : 1
+      elsif kind == 'player'
+        sprite = player_sprite(now)
+        phase = @movement_animation && (now - @movement_animation.fetch(:started_at)) / @movement_animation.fetch(:duration)
+        bob = phase ? Math.sin(Math::PI * phase.clamp(0, 1)) * tile * 0.04 : 0
+        rect = if sprite == 'player_dead'
+                 [x - tile * 0.18, y + tile * 0.12, tile * 1.36, tile * 0.85]
+               else
+                 [x - tile * 0.05, y - tile * 0.36 - bob, tile * 1.1, tile * 1.35]
+               end
+        single = 0
+      else
+        sprite = if moving_mob?(entity)
+                   mob_sprite(entity, now)
+                 elsif kind == 'hostile_death'
+                   entity.fetch('sprite')
+                 else
+                   kind
+                 end
+        rect = [x - tile * 0.1, y - tile * 0.05, tile * 1.2, tile * 1.05]
+        single = %w[campfire campfire_lit].include?(kind) && !entity['cooking'].nil? ? 0 : 1
+      end
+      target = if kind == 'player'
+                 [x - tile * 0.2, y - tile * 0.41, tile * 1.4, tile * 1.46]
+               elsif single.zero? && %w[campfire campfire_lit].include?(kind)
+                 [x - tile * 0.1, y - tile * 0.1, tile * 1.2, tile * 1.1]
+               else
+                 rect
+               end
+      geometry.concat(target).concat(rect).concat([single, kind == 'player' ? 1 : 0])
+      paths << SPRITE_PATHS.fetch(sprite)
+    end
+    drops.each do |drop|
+      x = map_x + drop.fetch('x') * tile
+      y = map_y + drop.fetch('y') * tile
+      item = InventoryLayout::ITEMS.find { |name| drop.fetch('items').fetch(name).positive? }
+      geometry.concat([x + tile * 0.25, y + tile * 0.42, tile * 0.5, tile * 0.52])
+              .concat([x + tile * 0.25, y + tile * 0.42, tile * 0.5, tile * 0.5]).concat([0, 0])
+      paths << SPRITE_PATHS.fetch(item)
+    end
+    visible_entities = []
+    visible_drops = []
+    SurviveEngine.unoccluded_indices(@width, @height, geometry, paths).each do |index|
+      if index < entities.length
+        visible_entities << entities[index]
+      else
+        visible_drops << drops[index - entities.length]
+      end
+    end
+    [visible_entities, visible_drops]
+  end
+
   def draw_seasonal_ground(rows, columns, map_x, map_y, tile, time, fallen, snow)
     return unless fallen.positive? || snow > 0.4
 
     rows.each do |row|
       columns.each do |column|
         if fallen.positive? && ((column * 73 + row * 127) & 7) < (fallen * 7).ceil
-          shade = time[:month] == 'Декабрь' ? [107, 73, 40] : [193, 111, 32]
-          draw_disk(map_x + (column + 0.3) * tile, map_y + (row + 0.7) * tile, tile * 0.04, shade, fallen)
+          hash = (column * 73_856_093 ^ row * 19_349_663) & 0x7fffffff
+          sprite = time[:month] == 'Декабрь' ? 'leaf_brown' : LEAF_SPRITES[hash % LEAF_SPRITES.length]
+          x = map_x + (column + 0.1 + (hash % 47) / 100.0) * tile
+          y = map_y + (row + 0.48 + ((hash / 47) % 31) / 100.0) * tile
+          draw_leaf_sprite(sprite, x, y, tile * 0.17, tile * 0.12, fallen, (hash % 16) * Math::PI / 8)
         end
         if snow > 0.4 && ((column * 41 + row * 67) & 7).zero?
           draw_disk(map_x + (column + 0.5) * tile, map_y + (row + 0.65) * tile,
@@ -1002,17 +1087,30 @@ class WorldsMenu
     end
     if climate[:falling_leaves].positive?
       18.times do |index|
-        x = (index * 127 + phase * (index % 2 + 1) * 10) % @width
-        y = (index * 79 + phase * (index % 3 + 1) * 18) % @height
-        draw_disk(x, y, 2, [[223, 145, 52], [194, 48, 34], [229, 197, 50]][index % 3], climate[:falling_leaves])
+        speed = 16 + (index % 4) * 5
+        x = (index * 127 + phase * 9 + Math.sin(phase * 1.4 + index) * 18) % @width
+        y = (index * 79 + phase * speed) % @height
+        size = 12 + (index % 3) * 3
+        draw_leaf_sprite(LEAF_SPRITES[index % LEAF_SPRITES.length], x, y, size, size,
+                         climate[:falling_leaves], Math.sin(phase * 2 + index) * 0.8 + index)
       end
     end
   end
 
-  def draw_seasonal_tree(x, y, tile, time)
+  def draw_leaf_sprite(sprite, x, y, width, height, opacity, rotation)
+    if RUBY_PLATFORM.include?('linux') && @draw_context
+      @game_sprites ||= {}
+      @game_sprites[sprite] ||= GroundTexture.new(SPRITE_PATHS.fetch(sprite))
+      @game_sprites[sprite].draw_object(@draw_context, x, y, width, height, opacity: opacity, rotation: rotation)
+    else
+      draw_game_sprite(sprite, x, y, width, height)
+    end
+  end
+
+  def draw_seasonal_tree(x, y, tile, time, autumn_color)
     climate = Climate.at(time)
     draw_game_sprite('tree_bare', x - tile * 0.2, y - tile * 0.65, tile * 1.4, tile * 1.7)
-    [['tree', climate[:leaves]], ['tree_autumn', climate[:autumn] * climate[:leaves]],
+    [['tree', (1 - climate[:autumn]) * climate[:leaves]], ["tree_autumn_#{autumn_color}", climate[:autumn] * climate[:leaves]],
      ['tree_spring', climate[:buds] * climate[:leaves] * 0.45]].each do |sprite, strength|
       next unless strength.positive?
 

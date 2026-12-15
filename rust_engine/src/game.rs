@@ -3,6 +3,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Read, Write};
+use std::sync::{OnceLock, RwLock};
 use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
 
 const CHUNK: i32 = 8;
@@ -67,7 +68,31 @@ extern "C" {
     fn survive_mob_decide(dx_player: i32, dy_player: i32, scared: u32, random: u32) -> i32;
     fn survive_mob_graze(scared: u32, random: u32) -> i32;
     fn survive_hostile_decide(dx_player: i32, dy_player: i32, passable: u32, random: u32) -> i32;
+    fn survive_navigation_decide(tiles: *const u8, goal_x: i32, goal_y: i32,
+        weights: *const f64, passable: u32, random: u32) -> i32;
     fn survive_boat_can_move(dx: i32, dy: i32, has_oar: u32, water: u32, occupied: u32) -> i32;
+}
+
+static NAVIGATION_MODEL: OnceLock<RwLock<Option<[f64; 6]>>> = OnceLock::new();
+const DIRECTIONS: [(i32, i32); 9] = [(0, 0), (-1, 0), (1, 0), (0, -1), (0, 1),
+    (-1, -1), (1, -1), (-1, 1), (1, 1)];
+
+pub fn set_navigation_model(ruby: &Ruby, json: String) -> Result<(), Error> {
+    let invalid = || Error::new(ruby.exception_arg_error(), "invalid navigation model");
+    let model = if json.is_empty() {
+        None
+    } else {
+        if json.len() > 1024 { return Err(invalid()); }
+        let weights: [f64; 6] = serde_json::from_str(&json).map_err(|_| invalid())?;
+        if weights.iter().any(|w| !w.is_finite() || w.abs() > 10000.0) { return Err(invalid()); }
+        Some(weights)
+    };
+    *NAVIGATION_MODEL.get_or_init(|| RwLock::new(None)).write().map_err(|_| invalid())? = model;
+    Ok(())
+}
+
+fn navigation_model() -> Option<[f64; 6]> {
+    *NAVIGATION_MODEL.get_or_init(|| RwLock::new(None)).read().ok()?
 }
 
 // Validate the C movement policy result at the FFI boundary.
@@ -96,11 +121,17 @@ enum EntityKind {
     IronOre,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum AutumnColor { Yellow, Orange, Red }
+
 #[derive(Clone, Serialize, Deserialize)]
 struct Entity {
     kind: EntityKind,
     x: i32,
     y: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    autumn_color: Option<AutumnColor>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     id: Option<u64>,
     #[serde(default = "full_animal_health", skip_serializing_if = "is_full_animal_health")]
@@ -118,7 +149,7 @@ fn is_false(value: &bool) -> bool { !value }
 
 impl Entity {
     fn new(kind: EntityKind, x: i32, y: i32) -> Self {
-        Self { kind, x, y, id: None, health: 3, scared: 0, grazing: false }
+        Self { kind, x, y, autumn_color: None, id: None, health: 3, scared: 0, grazing: false }
     }
 }
 
@@ -271,6 +302,8 @@ struct CachedChunk {
     animals: Vec<AnimalState>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     iron_ore: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tree_colors: Vec<(u8, AutumnColor)>,
 }
 
 fn chunk_of(x: i32, y: i32) -> (i32, i32) {
@@ -303,7 +336,9 @@ fn encode_chunk(chunk: (i32, i32), entities: &[Entity], mining: &[MiningProgress
     }).collect::<Result<Vec<_>, &str>>().map_err(str::to_string)?;
     let iron_ore = entities.iter().filter(|e| e.kind == EntityKind::IronOre)
         .map(|e| (e.y.rem_euclid(CHUNK) * CHUNK + e.x.rem_euclid(CHUNK)) as u8).collect();
-    Ok(CachedChunk { x: chunk.0, y: chunk.1, data, animals, iron_ore })
+    let tree_colors = entities.iter().filter(|e| e.kind == EntityKind::Tree).filter_map(|e|
+        e.autumn_color.map(|color| ((e.y.rem_euclid(CHUNK) * CHUNK + e.x.rem_euclid(CHUNK)) as u8, color))).collect();
+    Ok(CachedChunk { x: chunk.0, y: chunk.1, data, animals, iron_ore, tree_colors })
 }
 
 fn decode_chunk(chunk: &CachedChunk) -> Result<(Vec<Entity>, Vec<MiningProgress>), String> {
@@ -332,6 +367,15 @@ fn decode_chunk(chunk: &CachedChunk) -> Result<(Vec<Entity>, Vec<MiningProgress>
         if local >= 64 { return Err("invalid cached iron ore position".into()); }
         entities.push(Entity::new(EntityKind::IronOre, chunk.x * CHUNK + i32::from(local % 8),
                                   chunk.y * CHUNK + i32::from(local / 8)));
+    }
+    let mut colored = HashSet::new();
+    for &(local, color) in &chunk.tree_colors {
+        if local >= 64 || !colored.insert(local) { return Err("invalid cached tree color position".into()); }
+        let x = chunk.x * CHUNK + i32::from(local % 8);
+        let y = chunk.y * CHUNK + i32::from(local / 8);
+        let tree = entities.iter_mut().find(|e| e.kind == EntityKind::Tree && e.x == x && e.y == y)
+            .ok_or("cached tree color has no tree")?;
+        tree.autumn_color = Some(color);
     }
     let count_animals = entities.iter().filter(|e| e.kind == EntityKind::Animal).count();
     if !chunk.animals.is_empty() && count_animals != chunk.animals.len() {
@@ -374,6 +418,14 @@ fn noise(seed: u64, x: i32, y: i32) -> u64 {
     n ^= n >> 27;
     n = n.wrapping_mul(0x94d049bb133111eb);
     n ^ (n >> 31)
+}
+
+fn assign_tree_colors(game: &mut Game) {
+    for tree in game.entities.iter_mut().filter(|e| e.kind == EntityKind::Tree && e.autumn_color.is_none()) {
+        tree.autumn_color = Some(match noise(game.seed ^ 0x746e_635f_6175_7475, tree.x, tree.y) % 3 {
+            0 => AutumnColor::Yellow, 1 => AutumnColor::Orange, _ => AutumnColor::Red,
+        });
+    }
 }
 
 // Classification is coordinate based: independent chunk workers agree at borders.
@@ -551,6 +603,7 @@ fn generate_nearby(game: &mut Game) -> Result<(), String> {
     #[cfg(test)]
     GENERATE_NEARBY_CALLS.with(|calls| calls.set(calls.get() + 1));
     assign_animal_ids(game)?;
+    assign_tree_colors(game);
     migrate_terrain(game);
     let cx = game.x.div_euclid(CHUNK);
     let cy = game.y.div_euclid(CHUNK);
@@ -636,6 +689,7 @@ fn generate_nearby(game: &mut Game) -> Result<(), String> {
     }).collect();
     game.generated_chunks.extend(missing);
     game.entities.extend(chunks.into_iter().flatten());
+    assign_tree_colors(game);
     game.water = game.generated_chunks.iter().flat_map(|&(cx, cy)|
         (cy * CHUNK..cy * CHUNK + CHUNK).flat_map(move |y|
             (cx * CHUNK..cx * CHUNK + CHUNK).map(move |x| (x, y))))
@@ -811,6 +865,49 @@ fn animal_destination(game: &Game, active: &HashSet<(i32, i32)>, x: i32, y: i32,
     Some((nx, ny))
 }
 
+fn learned_direction(game: &Game, active: &HashSet<(i32, i32)>, x: i32, y: i32,
+    goal: (i64, i64), flee: bool, random: u32, weights: &[f64; 6]) -> Option<(i32, i32)> {
+    const RADIUS: i32 = 4;
+    const SIZE: i32 = 2 * RADIUS + 1;
+    let goal_x = goal.0.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+    let goal_y = goal.1.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+    if goal_x == 0 && goal_y == 0 { return None; }
+    let mut occupied: HashSet<_> = game.entities.iter().map(|e| (e.x, e.y)).collect();
+    occupied.extend(game.hostiles.iter().map(|e| (e.x, e.y)));
+    occupied.extend(game.campfires.iter().map(|e| (e.x, e.y)));
+    occupied.extend(game.boats.iter().map(|e| (e.x, e.y)));
+    occupied.insert((game.x, game.y));
+    let mut tiles = [0u8; (SIZE * SIZE) as usize];
+    tiles[(RADIUS * SIZE + RADIUS) as usize] = 1;
+    for dy in -RADIUS..=RADIUS {
+        for dx in -RADIUS..=RADIUS {
+            if (dx, dy) == (0, 0) { continue; }
+            let (Some(nx), Some(ny)) = (x.checked_add(dx), y.checked_add(dy)) else { continue };
+            if nx.abs_diff(0) <= COORDINATE_LIMIT as u32 &&
+                ny.abs_diff(0) <= COORDINATE_LIMIT as u32 &&
+                active.contains(&chunk_of(nx, ny)) && !occupied.contains(&(nx, ny)) &&
+                water_at(game, nx, ny) == 0 {
+                tiles[((dy + RADIUS) * SIZE + dx + RADIUS) as usize] = 1;
+            }
+        }
+    }
+    let mut passable = 0u32;
+    for (d, &(dx, dy)) in DIRECTIONS.iter().enumerate().skip(1) {
+        if tiles[((dy + RADIUS) * SIZE + dx + RADIUS) as usize] == 0 { continue; }
+        if flee {
+            let before = goal.0.abs() + goal.1.abs();
+            let after = (goal.0 - i64::from(dx)).abs() + (goal.1 - i64::from(dy)).abs();
+            if after >= before { continue; }
+        }
+        passable |= 1 << d;
+    }
+    let d = unsafe { survive_navigation_decide(tiles.as_ptr(), goal_x, goal_y,
+        weights.as_ptr(), passable, random) };
+    if !(1..=8).contains(&d) || passable & (1 << d) == 0 { return None; }
+    let (dx, dy) = DIRECTIONS[d as usize];
+    animal_destination(game, active, x, y, dx, dy).map(|_| (dx, dy))
+}
+
 fn tick(game: &mut Game) -> Result<(), String> {
     game.ticks = game.ticks.wrapping_add(1);
     let creative = game.world_rules.as_ref().is_some_and(|r| r.game_mode == "Творческий");
@@ -836,6 +933,7 @@ fn tick(game: &mut Game) -> Result<(), String> {
         game.message.clear();
     }
     let active: HashSet<_> = game.generated_chunks.iter().copied().collect();
+    let model = navigation_model();
     for fire in &mut game.campfires {
         if active.contains(&chunk_of(fire.x, fire.y)) {
             if let Some(remaining) = &mut fire.cooking {
@@ -851,9 +949,16 @@ fn tick(game: &mut Game) -> Result<(), String> {
         let grazing = unsafe { survive_mob_graze(u32::from(scared), noise(game.seed ^ game.ticks ^ 0x4a2d, x, y) as u32) } == 1;
         game.entities[i].grazing = grazing;
         if grazing { continue; }
-        let direction = mob_direction(i64::from(game.x) - i64::from(x),
-            i64::from(game.y) - i64::from(y), u32::from(scared),
-            noise(game.seed ^ game.ticks, x, y) as u32);
+        let random = noise(game.seed ^ game.ticks, x, y) as u32;
+        let old_direction = mob_direction(i64::from(game.x) - i64::from(x),
+            i64::from(game.y) - i64::from(y), u32::from(scared), random);
+        let goal = if scared > 0 {
+            (i64::from(x) - i64::from(game.x), i64::from(y) - i64::from(game.y))
+        } else {
+            old_direction.map_or((0, 0), |(dx, dy)| (i64::from(dx), i64::from(dy)))
+        };
+        let direction = model.as_ref().and_then(|weights|
+            learned_direction(game, &active, x, y, goal, scared > 0, random, weights)).or(old_direction);
         game.entities[i].scared = scared.saturating_sub(1);
         if let Some((dx, dy)) = direction {
             let mut destination = animal_destination(game, &active, x, y, dx, dy);
@@ -878,7 +983,7 @@ fn tick(game: &mut Game) -> Result<(), String> {
         }
     }
     spawn_friendly(game, &active);
-    tick_hostiles(game, &active)
+    tick_hostiles(game, &active, model.as_ref())
 }
 
 fn spawnable_positions(game: &Game, active: &HashSet<(i32, i32)>, context: &SpawnContext) -> Vec<(i32, i32)> {
@@ -921,7 +1026,7 @@ fn spawn_friendly(game: &mut Game, active: &HashSet<(i32, i32)>) {
     game.entities.push(animal);
 }
 
-fn tick_hostiles(game: &mut Game, active: &HashSet<(i32, i32)>) -> Result<(), String> {
+fn tick_hostiles(game: &mut Game, active: &HashSet<(i32, i32)>, model: Option<&[f64; 6]>) -> Result<(), String> {
     let Some(context) = game.spawn_context.clone() else { return Ok(()) };
     if !context.night || matches!(context.difficulty, Difficulty::Peaceful) {
         game.hostiles.clear();
@@ -946,7 +1051,14 @@ fn tick_hostiles(game: &mut Game, active: &HashSet<(i32, i32)>) -> Result<(), St
         let dx = game.x - x;
         let dy = game.y - y;
         let random = noise(game.seed ^ game.ticks ^ id, x, y) as u32;
-        let decision = unsafe { survive_hostile_decide(dx, dy, passable, random) };
+        let fallback = unsafe { survive_hostile_decide(dx, dy, passable, random) };
+        let learned = if dx.abs() + dy.abs() > 1 {
+            model.and_then(|weights| learned_direction(game, active, x, y,
+                (i64::from(dx), i64::from(dy)), false, random, weights))
+                .and_then(|step| DIRECTIONS.iter().position(|&d| d == step))
+                .map(|d| d as i32)
+        } else { None };
+        let decision = learned.unwrap_or(fallback);
         if decision == 9 && dx.abs() + dy.abs() == 1 {
             if !creative {
                 let damage = game.hostiles[index].kind.damage();
@@ -996,7 +1108,8 @@ fn apply_action(game: &mut Game, action: &str) -> Result<(), String> {
         game.x.abs_diff(0) > COORDINATE_LIMIT as u32 || game.y.abs_diff(0) > COORDINATE_LIMIT as u32 ||
         game.generated_chunks.iter().any(|&(x, y)| x.abs_diff(0) > COORDINATE_LIMIT as u32 / 8 + 4 || y.abs_diff(0) > COORDINATE_LIMIT as u32 / 8 + 4) ||
         game.cached_chunks.iter().any(|c| c.x.abs_diff(0) > COORDINATE_LIMIT as u32 / 8 + 4 || c.y.abs_diff(0) > COORDINATE_LIMIT as u32 / 8 + 4) ||
-        game.entities.iter().any(|e| e.x.abs_diff(0) > COORDINATE_LIMIT as u32 + 32 || e.y.abs_diff(0) > COORDINATE_LIMIT as u32 + 32) ||
+        game.entities.iter().any(|e| e.x.abs_diff(0) > COORDINATE_LIMIT as u32 + 32 || e.y.abs_diff(0) > COORDINATE_LIMIT as u32 + 32 ||
+            (e.kind != EntityKind::Tree && e.autumn_color.is_some())) ||
         game.mining.iter().any(|m| m.hits == 0 || m.hits >= 5 ||
             !game.entities.iter().any(|e| matches!(e.kind, EntityKind::Tree | EntityKind::Stone | EntityKind::IronOre) && e.x == m.x && e.y == m.y)) {
         return Err("invalid or unsupported game save".into());
@@ -1545,7 +1658,7 @@ mod tests {
         game.mining.clear();
         game.cached_chunks.retain(|c| (c.x, c.y) != (3, 1));
         game.cached_chunks.push(CachedChunk {
-            x: 3, y: 1, data: "bad".into(), animals: Vec::new(), iron_ore: Vec::new(),
+            x: 3, y: 1, data: "bad".into(), animals: Vec::new(), iron_ore: Vec::new(), tree_colors: Vec::new(),
         });
         game.entities.push(Entity::new(EntityKind::Stone, 8, 8));
         GENERATE_NEARBY_CALLS.with(|count| count.set(0));
@@ -1566,6 +1679,81 @@ mod tests {
             tree_resources: "Обычно".into(), food_resources: "Обычно".into(),
             mineral_resources: "Обычно".into(), friendly_mobs: "Обычно".into(),
         }
+    }
+
+    #[test]
+    fn learned_navigation_obeys_world_geometry_and_flee_safety() {
+        let mut game = initial_game(42).unwrap();
+        game.entities.clear();
+        game.campfires.clear();
+        game.boats.clear();
+        game.hostiles.clear();
+        let active: HashSet<_> = game.generated_chunks.iter().copied().collect();
+        let weights = [3.89, 1.53, -0.52, -0.07, 0.29, -3.34];
+        game.entities.push(Entity::new(EntityKind::Stone, 11, 8));
+        let step = learned_direction(&game, &active, 10, 8, (6, 0), false, 0, &weights).unwrap();
+        assert_ne!(step, (1, 0));
+        assert!(animal_destination(&game, &active, 10, 8, step.0, step.1).is_some());
+        let flee = learned_direction(&game, &active, 10, 8, (-6, 0), true, 0, &weights).unwrap();
+        assert!((-6_i64 - i64::from(flee.0)).abs() + i64::from(flee.1).abs() < 6);
+        assert_eq!(learned_direction(&game, &active, 10, 8, (0, 0), false, 0, &weights), None);
+        for &(dx, dy) in DIRECTIONS.iter().skip(1) {
+            game.entities.push(Entity::new(EntityKind::Stone, 10 + dx, 8 + dy));
+        }
+        assert_eq!(learned_direction(&game, &active, 10, 8, (5, 0), false, 0, &weights), None);
+    }
+
+    #[test]
+    fn learned_navigation_reaches_player_around_u_wall() {
+        let mut game = initial_game(42).unwrap();
+        game.entities.clear();
+        game.campfires.clear();
+        game.boats.clear();
+        game.hostiles.clear();
+        (game.x, game.y) = (13, 8);
+        for y in 6..=10 {
+            game.entities.push(Entity::new(EntityKind::Stone, 11, y));
+        }
+        for x in 8..11 {
+            for y in [6, 10] {
+                game.entities.push(Entity::new(EntityKind::Stone, x, y));
+            }
+        }
+        let active: HashSet<_> = game.generated_chunks.iter().copied().collect();
+        let weights = [3.89, 1.53, -0.52, -0.07, 0.29, -3.34];
+        let (mut x, mut y) = (10, 8);
+        let mut visited = HashSet::new();
+        for random in 0..20 {
+            if (game.x - x).abs() + (game.y - y).abs() == 1 { break; }
+            assert!(visited.insert((x, y)), "navigation loop at {x},{y}");
+            let step = learned_direction(&game, &active, x, y,
+                (i64::from(game.x - x), i64::from(game.y - y)), false, random, &weights)
+                .expect("reachable player");
+            (x, y) = animal_destination(&game, &active, x, y, step.0, step.1).unwrap();
+        }
+        assert_eq!((game.x - x).abs() + (game.y - y).abs(), 1);
+    }
+
+    #[test]
+    fn learned_navigation_uses_real_water_and_active_chunk_boundaries() {
+        let mut game = initial_game(42).unwrap();
+        let (x, y) = (-300..300).flat_map(|y| (-300..300).map(move |x| (x, y)))
+            .find(|&(x, y)| terrain(42, x, y) == 0 && terrain(42, x + 1, y) != 0 &&
+                terrain(42, x, y - 1) == 0 && terrain(42, x, y + 1) == 0).unwrap();
+        (game.x, game.y) = (x, y);
+        generate_nearby(&mut game).unwrap();
+        game.entities.clear();
+        game.campfires.clear();
+        game.boats.clear();
+        game.hostiles.clear();
+        let active: HashSet<_> = game.generated_chunks.iter().copied().collect();
+        assert_ne!(water_at(&game, x + 1, y), 0);
+        let weights = [3.89, 1.53, -0.52, -0.07, 0.29, -3.34];
+        let (dx, dy) = learned_direction(&game, &active, x, y, (8, 0), false, 0, &weights).unwrap();
+        assert_ne!((dx, dy), (1, 0));
+        assert_eq!(water_at(&game, x + dx, y + dy), 0);
+        assert_eq!(learned_direction(&game, &HashSet::new(), x, y,
+            (8, 0), false, 0, &weights), None);
     }
 
     #[test]
@@ -1643,6 +1831,38 @@ mod tests {
             assert_ne!((mob.x, mob.y), (19, 8), "{kind:?} did not move");
             assert_ne!((mob.x, mob.y), (18, 8), "{kind:?} crossed the stone");
             assert_ne!((mob.x, mob.y), (game.x, game.y));
+        }
+    }
+
+    #[test]
+    fn planned_hostiles_navigate_u_wall_then_attack() {
+        let mut rules = configured_rules();
+        rules.world_type = "Плоский".into();
+        let mut base = initial_game_with_rules(42, Some(rules)).unwrap();
+        base.entities.clear();
+        base.campfires.clear();
+        base.boats.clear();
+        (base.x, base.y) = (13, 8);
+        for y in 6..=10 { base.entities.push(Entity::new(EntityKind::Stone, 11, y)); }
+        for x in 8..11 {
+            for y in [6, 10] { base.entities.push(Entity::new(EntityKind::Stone, x, y)); }
+        }
+        base.spawn_context = Some(hostile_context(true));
+        base.next_hostile_id = 2;
+        base.ticks = 1;
+        let active: HashSet<_> = base.generated_chunks.iter().copied().collect();
+        let weights = [3.89, 1.53, -0.52, -0.07, 0.29, -3.34];
+        for kind in [HostileKind::Zombie, HostileKind::Skeleton, HostileKind::Spider, HostileKind::Vampire] {
+            let mut game = base.clone();
+            game.hostiles.push(Hostile { id: 1, kind, x: 10, y: 8, health: kind.health() });
+            let mut positions = HashSet::new();
+            for _ in 0..20 {
+                if game.health < 100 { break; }
+                let mob = &game.hostiles[0];
+                assert!(positions.insert((mob.x, mob.y)), "{kind:?} looped");
+                tick_hostiles(&mut game, &active, Some(&weights)).unwrap();
+            }
+            assert_eq!(game.health, 100 - kind.damage(), "{kind:?} did not attack");
         }
     }
 

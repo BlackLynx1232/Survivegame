@@ -7,7 +7,11 @@ require 'open3'
 
 directory = File.expand_path('../assets/sprites', __dir__)
 source = ChunkyPNG::Image.from_file(File.join(directory, 'tree.png'))
-targets = { 'autumn' => [214, 137, 40], 'winter' => [225, 237, 239], 'spring' => [231, 173, 191] }
+targets = { 'autumn_yellow' => [218, 164, 40], 'autumn_orange' => [198, 89, 29],
+            'autumn_red' => [171, 53, 38], 'winter' => [225, 237, 239], 'spring' => [231, 173, 191] }
+unknown = ARGV - targets.keys
+raise "Unknown season sprites: #{unknown.join(', ')}" unless unknown.empty?
+targets.select! { |name, _| ARGV.include?(name) } unless ARGV.empty?
 targets.each do |season, target|
   image = ChunkyPNG::Image.new(source.width, source.height, ChunkyPNG::Color::TRANSPARENT)
   source.height.times do |y|
@@ -19,7 +23,6 @@ targets.each do |season, target|
       next unless g > r * 1.12 && g > b * 1.05 && g > 40
 
       brightness = (g / 150.0).clamp(0.35, 1.2)
-      target = [[218, 164, 40], [198, 89, 29], [171, 53, 38]][(x / 20 + y / 22) % 3] if season == 'autumn'
       color = target.map { |component| (component * brightness).round.clamp(0, 255) }
       image[x, y] = ChunkyPNG::Color.rgba(*color, ChunkyPNG::Color.a(pixel))
     end
@@ -27,6 +30,8 @@ targets.each do |season, target|
   end
   image.save(File.join(directory, "tree_#{season}.png"))
 end
+
+exit unless ARGV.empty?
 
 document = REXML::Document.new(File.read(File.join(directory, 'tree.svg')))
 group = document.root.elements['g']

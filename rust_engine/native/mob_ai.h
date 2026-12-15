@@ -36,4 +36,21 @@ int32_t survive_mob_graze(uint32_t scared, uint32_t random_value);
 int32_t survive_hostile_decide(int32_t dx_player, int32_t dy_player,
                                uint32_t passable, uint32_t random_value);
 
+/*
+ * 9x9 row-major local vision centered on the mob: 0 blocked, 1 normal,
+ * 2 costly terrain. Dijkstra explores at most 81 tiles and selects the
+ * reachable tile closest to the goal (on the boundary for distant goals),
+ * then the least-cost route; the six
+ * trained weights rank equal-cost first steps. The passable mask applies to
+ * the first step, allowing callers to enforce additional flee constraints.
+ * The goal is a signed displacement and may be outside the vision window.
+ * This is bounded local planning, not a guarantee of global reachability.
+ */
+#define SURVIVE_NAV_RADIUS 4
+#define SURVIVE_NAV_SIZE 9
+#define SURVIVE_NAV_CELLS 81
+int32_t survive_navigation_decide(const uint8_t *tiles, int32_t goal_x,
+                                  int32_t goal_y, const double *weights,
+                                  uint32_t passable, uint32_t random_value);
+
 #endif

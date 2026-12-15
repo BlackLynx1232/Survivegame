@@ -5,6 +5,82 @@ require 'tmpdir'
 require_relative '../lib/game_session'
 
 class SubchunkSaveTest < Minitest::Test
+  def test_tree_colors_survive_cached_chunks_and_database_reload
+    with_world do |world, session, store, _path|
+      state = copy(session.state)
+      trees = state.fetch('entities').select { |entity| entity['kind'] == 'tree' }
+      assert_operator trees.length, :>, 3
+      assert_equal %w[orange red yellow], trees.map { |tree| tree.fetch('autumn_color') }.uniq.sort
+      tree = trees.first
+      chosen = (['red', 'orange', 'yellow'] - [tree.fetch('autumn_color')]).first
+      tree['autumn_color'] = chosen
+      position = tree.values_at('x', 'y')
+      state['mining'] = [{ 'x' => position[0], 'y' => position[1], 'hits' => 2 }]
+      state['x'] = -100
+      state['y'] = 100
+      moved = JSON.parse(SurviveEngine.game_action(JSON.generate(state), 'inspect'))
+      chunk = moved.fetch('cached_chunks').find { |entry| [entry['x'], entry['y']] == position.map { |coord| coord.div(8) } }
+      refute_nil chunk
+      local = position[1] % 8 * 8 + position[0] % 8
+      assert_includes chunk.fetch('tree_colors'), [local, chosen]
+      moved['inventory_layout'] = session.inventory_layout
+      moved['world_seconds'] = session.state.fetch('world_seconds')
+      store.save_state(world['id'], moved)
+      loaded = JSON.parse(store.load_state(world['id']))
+      assert_equal moved, loaded
+      loaded['x'] = 16
+      loaded['y'] = 8
+      restored = JSON.parse(SurviveEngine.game_action(JSON.generate(loaded), 'inspect'))
+      restored_tree = restored.fetch('entities').find { |entity| entity['kind'] == 'tree' && entity.values_at('x', 'y') == position }
+      assert_equal chosen, restored_tree.fetch('autumn_color')
+      assert_includes restored.fetch('mining'), { 'x' => position[0], 'y' => position[1], 'hits' => 2 }
+      store.save_state(world['id'], restored.merge('inventory_layout' => session.inventory_layout,
+                                                  'world_seconds' => session.state.fetch('world_seconds')))
+      assert_equal chosen, GameSession.new(world).state.fetch('entities').find { |e| e['kind'] == 'tree' && e.values_at('x', 'y') == position }.fetch('autumn_color')
+    end
+  end
+
+  def test_legacy_trees_receive_stable_colors_without_losing_cached_data
+    with_world do |_world, session, _store, _path|
+      old = copy(session.state)
+      old['entities'].each { |entity| entity.delete('autumn_color') }
+      old['x'] = -100
+      old['y'] = 100
+      migrated = JSON.parse(SurviveEngine.game_action(JSON.generate(old), 'inspect'))
+      migrated.fetch('cached_chunks').each { |chunk| chunk.delete('tree_colors') }
+      migrated['entities'].each { |entity| entity.delete('autumn_color') }
+      migrated['x'] = 16
+      migrated['y'] = 8
+      a = JSON.parse(SurviveEngine.game_action(JSON.generate(migrated), 'inspect'))
+      b = JSON.parse(SurviveEngine.game_action(JSON.generate(migrated), 'inspect'))
+      trees_a = a.fetch('entities').select { |entity| entity['kind'] == 'tree' }
+      assert trees_a.all? { |tree| %w[yellow orange red].include?(tree['autumn_color']) }
+      assert_equal trees_a, b.fetch('entities').select { |entity| entity['kind'] == 'tree' }
+    end
+  end
+
+  def test_invalid_cached_tree_colors_are_rejected
+    with_world do |_world, session, _store, _path|
+      state = copy(session.state)
+      state['x'] = -100
+      state['y'] = 100
+      state = JSON.parse(SurviveEngine.game_action(JSON.generate(state), 'inspect'))
+      chunk = state.fetch('cached_chunks').find { |entry| entry.fetch('tree_colors', []).any? }
+      refute_nil chunk
+      local, = chunk.fetch('tree_colors').first
+      empty_local = (0...64).find { |position| chunk.fetch('tree_colors').none? { |entry| entry.first == position } }
+      refute_nil empty_local
+      chunk['tree_colors'] << [local, 'red']
+      assert_raises(ArgumentError) { SurviveEngine.game_action(JSON.generate(state), 'inspect') }
+      chunk['tree_colors'] = [[local, 'blue']]
+      assert_raises(ArgumentError) { SurviveEngine.game_action(JSON.generate(state), 'inspect') }
+      chunk['tree_colors'] = [[64, 'red']]
+      assert_raises(ArgumentError) { SurviveEngine.game_action(JSON.generate(state), 'inspect') }
+      chunk['tree_colors'] = [[empty_local, 'red']]
+      assert_raises(ArgumentError) { SurviveEngine.game_action(JSON.generate(state), 'inspect') }
+    end
+  end
+
   def with_world
     Dir.mktmpdir do |dir|
       world = { 'id' => '000000000000007b', 'directory' => dir }

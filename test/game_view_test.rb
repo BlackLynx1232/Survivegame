@@ -6,10 +6,86 @@ require 'glimmer-dsl-libui'
 require_relative '../lib/worlds_menu'
 
 class GameViewTest < Minitest::Test
+  def test_autumn_tree_uses_only_its_assigned_foliage_texture
+    menu = WorldsMenu.new
+    rendered = []
+    menu.define_singleton_method(:draw_game_sprite) { |kind, *| rendered << kind }
+    menu.define_singleton_method(:draw_disk) { |*| }
+    time = { season: 'Осень', season_fraction: 1.0 / 3 }
+    %w[yellow orange red].each do |color|
+      rendered.clear
+      menu.send(:draw_seasonal_tree, 0, 0, 50, time, color)
+      assert_equal ['tree_bare', "tree_autumn_#{color}"], rendered
+    end
+  end
+
+  def test_occlusion_snapshot_follows_draw_order_and_keeps_simulation_unchanged
+    menu = WorldsMenu.new
+    menu.instance_variable_set(:@width, 200)
+    menu.instance_variable_set(:@height, 200)
+    entities = [
+      [0, { 'kind' => 'stone', 'x' => 0, 'y' => 0 }, 0],
+      [1, { 'kind' => 'tree', 'x' => 0, 'y' => 1 }, 0],
+      [2, { 'kind' => 'player', 'x' => 0, 'y' => 2 }, 0]
+    ]
+    items = InventoryLayout::ITEMS.to_h { |name| [name, name == 'wood' ? 1 : 0] }
+    drops = [{ 'x' => 0, 'y' => 0, 'items' => items }]
+    original = Marshal.load(Marshal.dump([entities, drops]))
+    menu.define_singleton_method(:player_sprite) { |_| 'player_down_idle' }
+    selector = lambda do |width, height, geometry, paths|
+      assert_equal [200, 200], [width, height]
+      assert_equal %w[stone.png tree_bare.png player_down_idle.png wood.png], paths.map { |path| File.basename(path) }
+      assert_equal [1, 0, 0, 0], geometry.each_slice(10).map { |entry| entry[8] }
+      assert_equal [0, 0, 1, 0], geometry.each_slice(10).map { |entry| entry[9] }
+      [1, 2, 3]
+    end
+    SurviveEngine.stub(:unoccluded_indices, selector) do
+      selected_entities, selected_drops = menu.send(:cull_occluded_objects, entities, drops, 50, 50, 50, {}, 1)
+      assert_equal entities.drop(1), selected_entities
+      assert_equal drops, selected_drops
+    end
+    assert_equal original, [entities, drops]
+  end
+
+  def test_culling_uses_visual_positions_preserves_order_and_game_state
+    menu = WorldsMenu.new
+    items = InventoryLayout::ITEMS.to_h { |name| [name, name == 'wood' ? 1 : 0] }
+    state = {
+      'x' => 0, 'y' => 0, 'entities' => [
+        { 'kind' => 'stone', 'x' => 0, 'y' => 1 },
+        { 'kind' => 'tree', 'x' => 2, 'y' => 0 },
+        { 'kind' => 'tree', 'x' => 20, 'y' => 0 },
+        { 'kind' => 'animal', 'id' => 7, 'x' => 20, 'y' => 0 }
+      ],
+      'water' => [], 'shoreline' => [],
+      'drops' => [{ 'x' => 0, 'y' => 0, 'items' => items }, { 'x' => 30, 'y' => 0, 'items' => items }]
+    }
+    original = Marshal.load(Marshal.dump(state))
+    menu.instance_variable_set(:@width, 100)
+    menu.instance_variable_set(:@height, 100)
+    menu.instance_variable_set(:@game_session, Struct.new(:state).new(state))
+    menu.define_singleton_method(:mob_visual_position) { |entity, _| entity['id'] == 7 ? [-0.5, -0.5] : entity.values_at('x', 'y') }
+    menu.define_singleton_method(:mob_sprite) { |_, _| 'animal_right_idle' }
+    menu.define_singleton_method(:player_sprite) { |_| 'player_down_idle' }
+    menu.define_singleton_method(:path) { |&block| instance_eval(&block) }
+    menu.define_singleton_method(:rectangle) { |*, &_| }
+    menu.define_singleton_method(:fill) { |*| }
+    menu.define_singleton_method(:draw_disk) { |*| }
+    menu.define_singleton_method(:draw_game_hud) { |_| }
+    rendered = []
+    menu.define_singleton_method(:draw_game_sprite) { |kind, *| rendered << kind }
+    menu.send(:draw_game_screen)
+
+    assert_equal %w[animal_right_idle tree player_down_idle stone wood], rendered
+    assert_equal original, state
+  end
+
   def test_snow_drifts_are_drawn_once_and_disappear_after_thaw
     menu = WorldsMenu.new
     disks = []
+    leaves = []
     menu.define_singleton_method(:draw_disk) { |*args| disks << args }
+    menu.define_singleton_method(:draw_leaf_sprite) { |*args| leaves << args }
     clock = WorldClock.new('season' => 'Зима', 'month' => 'Январь')
     january = clock.at(clock.initial_seconds)
     snow = Climate.at(january)[:snow]
@@ -20,13 +96,52 @@ class GameViewTest < Minitest::Test
     disks.clear
     menu.send(:draw_seasonal_ground, 0..15, 0..15, 0, 0, 10, january, 1, snow)
     assert_equal 32, disks.count { |disk| disk[3] == [245, 249, 253] }
-    assert_operator disks.length, :>, 32
+    assert_operator leaves.length, :>, 0
 
     disks.clear
     may = clock.at(clock.initial_seconds + 40 * WorldClock::DAY_SECONDS)
     assert_equal 0, Climate.at(may)[:snow]
     menu.send(:draw_seasonal_ground, 0..15, 0..15, 0, 0, 10, may, 0, Climate.at(may)[:snow])
     assert_empty disks
+  end
+
+  def test_falling_and_ground_leaves_use_textures
+    menu = WorldsMenu.new
+    leaves = []
+    menu.define_singleton_method(:draw_leaf_sprite) { |*args| leaves << args }
+    menu.define_singleton_method(:draw_disk) { |*args| flunk 'leaves should use sprites, not dots' }
+    menu.send(:draw_seasonal_ground, 0..7, 0..7, 0, 0, 50, { month: 'Октябрь' }, 0.8, 0)
+    assert leaves.all? { |leaf| WorldsMenu::LEAF_SPRITES.include?(leaf[0]) }
+    assert_operator leaves.length, :>, 0
+    first = leaves.dup
+    leaves.clear
+    menu.send(:draw_seasonal_ground, 0..7, 0..7, 0, 0, 50, { month: 'Октябрь' }, 0.8, 0)
+    assert_equal first, leaves
+    leaves.clear
+    menu.send(:draw_seasonal_ground, 0..7, 0..7, 0, 0, 50, { month: 'Декабрь' }, 0.8, 0)
+    assert leaves.all? { |leaf| leaf[0] == 'leaf_brown' }
+    (WorldsMenu::LEAF_SPRITES + ['leaf_brown']).each do |sprite|
+      image = ChunkyPNG::Image.from_file(WorldsMenu::SPRITE_PATHS.fetch(sprite))
+      assert image.pixels.any? { |pixel| ChunkyPNG::Color.a(pixel).positive? }
+      assert image.pixels.any? { |pixel| ChunkyPNG::Color.a(pixel).zero? }
+    end
+  end
+
+  def test_autumn_leaf_fall_uses_animated_sprites
+    menu = WorldsMenu.new
+    menu.instance_variable_set(:@width, 800)
+    menu.instance_variable_set(:@height, 600)
+    time = { season: 'Осень', season_fraction: 0.5, part_index: 1, part_fraction: 0,
+             absolute_day: (0..100).find { |day| Climate.at({ season: 'Осень', season_fraction: 0.5, absolute_day: day }, 0)[:weather] == :clear } }
+    menu.define_singleton_method(:clock_data) { |_| time }
+    menu.define_singleton_method(:rectangle) { |*, &_| }
+    menu.define_singleton_method(:draw_disk) { |*| flunk 'falling leaves should use sprites' }
+    leaves = []
+    menu.define_singleton_method(:draw_leaf_sprite) { |*args| leaves << args }
+    menu.send(:draw_world_lighting, { 'seed' => 0 })
+    assert_equal 18, leaves.length
+    assert leaves.all? { |leaf| WorldsMenu::LEAF_SPRITES.include?(leaf[0]) && leaf[5].positive? }
+    assert_operator leaves.map(&:last).uniq.length, :>, 1
   end
 
   def test_ambient_redraws_are_limited_and_stop_when_paused

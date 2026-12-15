@@ -5,6 +5,16 @@ require_relative '../lib/season_palette'
 require 'chunky_png'
 
 class SeasonPaletteTest < Minitest::Test
+  def test_autumn_textures_are_distinct_and_not_patchwork
+    colors = %w[yellow orange red].map do |color|
+      image = ChunkyPNG::Image.from_file(File.expand_path("../assets/sprites/tree_autumn_#{color}.png", __dir__))
+      assert image.pixels.any? { |pixel| ChunkyPNG::Color.a(pixel).positive? }
+      assert image.pixels.any? { |pixel| ChunkyPNG::Color.a(pixel).zero? }
+      image.pixels
+    end
+    assert_equal 3, colors.uniq.length
+  end
+
   def test_seasonal_effects_follow_months_and_transition_continuously
     sample = ->(season, fraction) { SeasonPalette.for(season: season, season_fraction: fraction) }
     assert_operator sample.call('Весна', 0)[0], :>, sample.call('Весна', 2.0 / 3)[0]
