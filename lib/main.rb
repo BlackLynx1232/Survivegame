@@ -19,16 +19,22 @@ require_relative 'worlds_menu'
 require_relative 'png_emoji_icons'
 require_relative 'window_icon'
 require_relative 'mouse_wheel_listener'
+require_relative 'sound_player'
+require_relative 'settings_manager'
 StartupTiming.mark('application classes loaded')
 
 class SurviveGame
   include Glimmer
 
+  attr_accessor :settings
+
   INITIAL_SIZE = [1300, 900].freeze
 
   def launch
     StartupTiming.mark('creating menu')
-    @menu = WorldsMenu.new
+    @settings = SettingsManager.new
+    SoundPlayer.master_volume = @settings[:master_volume] / 100.0
+    @menu = WorldsMenu.new(settings: @settings)
     cache_home = ENV.fetch('XDG_CACHE_HOME', File.join(Dir.home, '.cache'))
     image_cache = File.join(cache_home, 'survive', 'images')
     StartupTiming.mark('preparing cached logo')
@@ -39,7 +45,14 @@ class SurviveGame
     StartupTiming.mark('creating window')
     @window = window('Survive', *INITIAL_SIZE) {
       margined false
-      on_closing { @menu.save_before_close ? nil : false }
+      on_closing do
+        begin
+          @menu.save_before_close
+        ensure
+          @menu.closing!
+        end
+        nil
+      end
       @canvas = area {
         on_draw do |params|
           StartupTiming.mark('first canvas draw started') if @first_draw
@@ -77,7 +90,8 @@ end
 
 if $PROGRAM_NAME == __FILE__
   begin
-    SurviveGame.new.launch
+    game = SurviveGame.new
+    game.launch
   rescue Interrupt
     warn "\nSurvive: остановлено пользователем."
     exit 130

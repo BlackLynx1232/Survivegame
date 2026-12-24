@@ -152,11 +152,11 @@ class SoundPlayer
     Thread.new do
       if system_available?('paplay')
         vol = ((volume * 100).to_i).clamp(0, 100)
-        Process.spawn("paplay --volume #{vol} '#{path}'", out: '/dev/null', err: '/dev/null')
+        Process.spawn("sh -c 'paplay --volume #{vol} \"#{path}\"'", out: '/dev/null', err: '/dev/null')
       elsif system_available?('aplay')
-        Process.spawn("aplay -q '#{path}'", out: '/dev/null', err: '/dev/null')
+        Process.spawn("sh -c 'aplay -q \"#{path}\"'", out: '/dev/null', err: '/dev/null')
       elsif system_available?('play')
-        Process.spawn("play -v #{volume} -q '#{path}'", out: '/dev/null', err: '/dev/null')
+        Process.spawn("sh -c 'play -v #{volume} -q \"#{path}\"'", out: '/dev/null', err: '/dev/null')
       end
     rescue StandardError
       # Игнорируем ошибки воспроизведения
@@ -167,7 +167,7 @@ class SoundPlayer
     return unless system_available?('paplay')
 
     vol = ((volume * 100).to_i).clamp(0, 100)
-    Process.spawn("paplay --volume #{vol} '#{path}'", out: '/dev/null', err: '/dev/null')
+    Process.spawn("sh -c 'paplay --volume #{vol} \"#{path}\"'", out: '/dev/null', err: '/dev/null')
   rescue StandardError
     nil
   end
