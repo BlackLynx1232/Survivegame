@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative 'sound_player'
+
 class SettingsWindow
   include Glimmer
 
@@ -28,7 +30,7 @@ class SettingsWindow
 
   attr_reader :section
 
-  def initialize(on_back:, translator:, on_language_change:, languages:, selected_language:)
+  def initialize(on_back:, translator:, on_language_change:, languages:, selected_language:, settings: nil)
     @on_back = on_back
     @translator = translator
     @on_language_change = on_language_change
@@ -41,21 +43,24 @@ class SettingsWindow
       render_distance: 12,
       particles: 'Все',
       smooth_lighting: true,
-      master_volume: 80,
-      music_volume: 55,
-      ambience_volume: 75,
+      master_volume: settings&.[](:master_volume) || 80,
+      music_volume: settings&.[](:music_volume) || 55,
+      ambience_volume: settings&.[](:ambience_volume) || 75,
       sensitivity: 50,
       invert_mouse: false,
       auto_jump: false,
-      language: selected_language,
+      language: settings&.[](:language) || selected_language,
       subtitles: false,
       high_contrast: false,
       screen_shake: true
     }
+    @settings = settings
     @language_picker_open = false
     @language_picker_offset = 0
     @language_picker_visible_count = 6
     @hit_targets = []
+    @dragging_slider = nil
+    @slider_bounds = nil
   end
 
   def draw(width, height, raster_positions)
@@ -87,7 +92,15 @@ class SettingsWindow
     end
     if target
       action = target.fetch(:action)
-      action.arity.zero? ? action.call : action.call(x, y)
+      begin
+        action.call(x, y)
+      rescue ArgumentError
+        begin
+          action.call(x)
+        rescue ArgumentError
+          action.call
+        end
+      end
     end
   end
 
@@ -99,6 +112,46 @@ class SettingsWindow
 
     maximum_offset = [@languages.length - @language_picker_visible_count, 0].max
     @language_picker_offset = [[@language_picker_offset + steps, 0].max, maximum_offset].min
+  end
+
+  def handle_mouse_down(x, y, _button)
+    if @dragging_slider
+      update_slider_from_position(x, y)
+    else
+      handle_click(x, y)
+    end
+  end
+
+  def handle_mouse_move(x, y)
+    return unless @dragging_slider
+
+    update_slider_from_position(x, y)
+  end
+
+  def handle_mouse_up(_x, _y, _button)
+    @dragging_slider = nil
+    @slider_bounds = nil
+  end
+
+  SLIDER_HIT_HEIGHT = 40
+  private_constant :SLIDER_HIT_HEIGHT
+
+  def update_slider_from_position(x, y)
+    return unless @dragging_slider
+
+    key = @dragging_slider[:key]
+    minimum = @dragging_slider[:minimum]
+    maximum = @dragging_slider[:maximum]
+    step = @dragging_slider[:step]
+    track_x = @dragging_slider[:track_x]
+    track_width = @dragging_slider[:track_width]
+
+    fraction = [[(x - track_x) / track_width.to_f, 0.0].max, 1.0].min
+    raw_value = minimum + (maximum - minimum) * fraction
+    @values[key] = [[(raw_value / step).round * step, minimum].max, maximum].min
+
+    SoundPlayer.master_volume = @values[:master_volume] / 100.0 if key == :master_volume
+    @settings&.[]=(:master_volume, @values[:master_volume]) if key == :master_volume
   end
 
   private
@@ -140,9 +193,11 @@ class SettingsWindow
       toggle_row(x, y + 176, width, 'Плавное освещение', 'Смягчать переходы между уровнями освещения', :smooth_lighting)
       draw_placeholder(x, y + 276, width, height - 276, 'Настройки станут активны по мере появления игровой графики.')
     when :audio
-      slider_row(x, y, width, 'Общая громкость', '%', :master_volume, 0, 100, step: 5)
-      slider_row(x, y + 76, width, 'Музыка', '%', :music_volume, 0, 100, step: 5)
-      slider_row(x, y + 152, width, 'Окружение', '%', :ambience_volume, 0, 100, step: 5)
+      slider_row(x, y, width, 'Общая громкость', '%', :master_volume, 0, 100, step: 1)
+      slider_row(x, y + 76, width, 'Музыка', '%', :music_volume, 0, 100, step: 1)
+      slider_row(x, y + 152, width, 'Окружение', '%', :ambience_volume, 0, 100, step: 1)
+      SoundPlayer.master_volume = @values[:master_volume] / 100.0
+      @settings&.[]=(:master_volume, @values[:master_volume])
     when :controls
       slider_row(x, y, width, 'Чувствительность мыши', '%', :sensitivity, 0, 100, step: 5)
       toggle_row(x, y + 88, width, 'Инверсия мыши', 'Менять направление вертикального взгляда', :invert_mouse)
@@ -152,6 +207,7 @@ class SettingsWindow
       draw_placeholder(x, y + 110, width, height - 110,
                        'Файл выбранного языка загружается по мере выбора и сохраняется в кэше.')
       draw_language_picker(x, y, width) if @language_picker_open
+      @settings&.[]=(:language, @values[:language])
     when :accessibility
       toggle_row(x, y, width, 'Субтитры', 'Показывать текстовые обозначения звуков', :subtitles)
       toggle_row(x, y + 76, width, 'Высокая контрастность', 'Увеличить различие между элементами интерфейса', :high_contrast)
@@ -184,10 +240,17 @@ class SettingsWindow
     fraction = (value - minimum).to_f / (maximum - minimum)
     rectangle(track_x, track_y, track_width * fraction, 8) { fill rgb(:accent) }
     draw_disk(track_x + track_width * fraction, track_y + 4, 7, :selected)
-    register_target(track_x, y, track_width, 40) do |click_x, _click_y|
-      fraction = [[(click_x - track_x) / track_width, 0].max, 1].min
-      raw_value = minimum + (maximum - minimum) * fraction
-      @values[key] = [[(raw_value / step).round * step, minimum].max, maximum].min
+    register_target(track_x, y, track_width, SLIDER_HIT_HEIGHT) do |click_x, _click_y|
+      @dragging_slider = {
+        key: key,
+        minimum: minimum,
+        maximum: maximum,
+        step: step,
+        track_x: track_x,
+        track_width: track_width
+      }
+      @slider_bounds = { x: track_x, y: y, width: track_width, height: SLIDER_HIT_HEIGHT }
+      update_slider_from_position(click_x, _click_y)
     end
     separator(x, y + 54, width)
   end
@@ -290,7 +353,10 @@ class SettingsWindow
               weight: primary ? :bold : :medium,
               shade: primary ? :selected_text : :text,
               align: icon ? :left : :center)
-    register_target(x, y, width, height, &action) if action
+    if action
+      wrapped = ->(*args) { SoundPlayer.play(:button_click); action.call(*args) }
+      register_target(x, y, width, height, &wrapped)
+    end
   end
 
   def panel(x, y, width, height)

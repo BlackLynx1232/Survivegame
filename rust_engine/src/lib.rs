@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 mod game;
 mod visibility;
+mod audio;
 
 struct FrameCounter {
     started: Instant,
@@ -314,17 +315,34 @@ fn generate_chunk(
     let friendly_density = level_for_resource(&settings.friendly_mobs);
     let hostile_density = level_for_resource(&settings.hostile_mobs);
 
+    let world_type = settings.world_type.as_str();
+    let is_flat = world_type == "Плоский";
+    let is_large_biomes = world_type == "Большие биомы";
+    let is_enhanced = world_type == "Усиленный";
+
+    let resource_value = tree_density + food_density + ore_density;
+    let creature_value = friendly_density + hostile_density;
+    let feature_count = if is_enhanced {
+        (resource_value as usize * 3 + creature_value as usize * 2) * 3 / 2
+    } else {
+        resource_value as usize * 3 + creature_value as usize * 2
+    };
+    let tree_threshold = tree_density as usize * 3;
+    let food_threshold = (tree_density + food_density) as usize * 3;
+    let ore_threshold = resource_value as usize * 3;
+
     for y in 0..CHUNK_SIZE {
         for x in 0..CHUNK_SIZE {
             random = random.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             let noise = (random >> 32) as u8;
-            let base = match settings.world_type.as_str() {
-                "Плоский" => [128, 178, 112, 255],
-                "Большие биомы" => {
-                    if (x + y) % 128 < 64 { [90, 155, 92, 255] } else { [142, 188, 112, 255] }
-                }
-                "Усиленный" => [125, 168, 93, 255],
-                _ => [114 + (noise / 20) as u8, 164 + (noise / 24) as u8, 96, 255],
+            let base = if is_flat {
+                [128, 178, 112, 255]
+            } else if is_large_biomes {
+                let sx = x / 2;
+                let sy = y / 2;
+                if (sx + sy) % 128 < 64 { [90, 155, 92, 255] } else { [142, 188, 112, 255] }
+            } else {
+                [114 + (noise / 20) as u8, 164 + (noise / 24) as u8, 96, 255]
             };
             image.put_pixel(x, y, image::Rgba(base));
         }
@@ -343,9 +361,7 @@ fn generate_chunk(
         }
     }
 
-    let resource_value = tree_density + food_density + ore_density;
-    let creature_value = friendly_density + hostile_density;
-    for feature_index in 0..(resource_value as usize * 3 + creature_value as usize * 2) {
+    for feature_index in 0..feature_count {
         random = random.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         let fx = (random as u32) % CHUNK_SIZE;
         random = random.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
@@ -353,11 +369,11 @@ fn generate_chunk(
         if spawn_chunk && ((fx as i32 - 64).abs() < 18 && (fy as i32 - 64).abs() < 18) {
             continue;
         }
-        let (color, radius) = if feature_index < tree_density as usize * 3 {
+        let (color, radius) = if feature_index < tree_threshold {
             ([48, 104, 53, 255], 3)
-        } else if feature_index < (tree_density + food_density) as usize * 3 {
+        } else if feature_index < food_threshold {
             ([230, 95, 61, 255], 2)
-        } else if feature_index < resource_value as usize * 3 {
+        } else if feature_index < ore_threshold {
             ([115, 126, 128, 255], 2)
         } else {
             ([92, 58, 42, 255], 2)
@@ -478,6 +494,9 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
     module.define_singleton_method("frame_rate", function!(frame_rate, 0))?;
     module.define_singleton_method("visible_indices", function!(visibility::visible_indices, 3))?;
     module.define_singleton_method("unoccluded_indices", function!(visibility::unoccluded_indices, 4))?;
+    module.define_singleton_method("compress_audio", function!(audio::compress_audio, 1))?;
+    module.define_singleton_method("decompress_audio", function!(audio::decompress_audio, 1))?;
+    module.define_singleton_method("wav_header_info", function!(audio::wav_header_info, 1))?;
     Ok(())
 }
 
