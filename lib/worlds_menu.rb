@@ -3,6 +3,7 @@
 require_relative 'survive_engine'
 require_relative 'locale_catalog'
 require_relative 'settings_window'
+require_relative 'settings_manager'
 require_relative 'world_manager'
 require_relative 'world_editor'
 require_relative 'seed_editor'
@@ -12,6 +13,7 @@ require_relative 'key_bindings'
 require_relative 'game_inventory_view'
 require_relative 'game_motion'
 require_relative 'mob_scenario'
+require_relative 'sound_player'
 require_relative 'ground_texture' if RUBY_PLATFORM.include?('linux')
 require 'chunky_png'
 
@@ -24,6 +26,12 @@ class WorldsMenu
   GAME_MODES = ['Выживание', 'Творческий', 'Приключение'].freeze
   DIFFICULTIES = ['Мирная', 'Лёгкая', 'Нормальная', 'Сложная'].freeze
   WORLD_TYPES = ['Обычный', 'Плоский', 'Большие биомы', 'Усиленный'].freeze
+  WORLD_TYPE_DESCRIPTIONS = {
+    'Обычный' => 'Сбалансированный мир с лесами, водоёмами и ресурсами.',
+    'Плоский' => 'Ровная земля без деревьев, кустов, камней, руд и водоёмов.',
+    'Большие биомы' => 'Привычные биомы, увеличенные в размерах.',
+    'Усиленный' => 'Те же биомы, но гуще: больше ресурсов и существ.'
+  }.freeze
   SEASON_NAMES = SurviveEngine.season_names.freeze
   SEASONS = SEASON_NAMES.to_h do |season|
     [season, SurviveEngine.months_for_season(season).freeze]
@@ -110,12 +118,43 @@ class WorldsMenu
     selected_text: [25, 59, 43]
   }.freeze
 
+  HIGH_CONTRAST_COLORS = COLORS.merge(
+    background: [4, 18, 14],
+    background_deep: [0, 8, 5],
+    background_light: [16, 48, 36],
+    panel: [8, 32, 26],
+    panel_edge: [120, 200, 170],
+    text: [255, 255, 255],
+    muted: [220, 230, 220],
+    accent: [255, 235, 120],
+    button: [60, 66, 63],
+    button_edge: [235, 240, 235],
+    disabled: [45, 55, 50],
+    selected: [255, 235, 120],
+    selected_text: [10, 25, 15]
+  ).freeze
+
+  SOUND_CAPTIONS = {
+    button_click: 'Клик',
+    ambience_forest: 'Шум леса',
+    ambience_forest_night: 'Ночной лес',
+    ambience_rain: 'Шум дождя',
+    mob_animal_walk: 'Овца блеет', mob_animal_hurt: 'Овца блеет', mob_animal_attack: 'Овца блеет', mob_animal_death: 'Овца блеет',
+    mob_zombie_walk: 'Зомби рычит', mob_zombie_hurt: 'Зомби ранен', mob_zombie_attack: 'Зомби атакует', mob_zombie_death: 'Зомби погиб',
+    mob_skeleton_walk: 'Скелет шагает', mob_skeleton_hurt: 'Скелет ранен', mob_skeleton_attack: 'Скелет атакует', mob_skeleton_death: 'Скелет рассыпался',
+    mob_spider_walk: 'Паук шипит', mob_spider_hurt: 'Паук ранен', mob_spider_attack: 'Паук атакует', mob_spider_death: 'Паук погиб',
+    mob_vampire_walk: 'Вампир', mob_vampire_hurt: 'Вампир ранен', mob_vampire_attack: 'Вампир атакует', mob_vampire_death: 'Вампир погиб'
+  }.freeze
+
   attr_accessor :canvas, :native_icon_overlay, :logo_path
   attr_reader :raster_positions
 
-  def initialize(key_bindings: KeyBindings.new)
+  def initialize(key_bindings: KeyBindings.new, settings_manager: SettingsManager.new)
     @screen = :main
-    @locale = LocaleCatalog.new
+    @settings_manager = settings_manager
+    saved_settings = @settings_manager.to_h
+    language = LocaleCatalog::LANGUAGE_FILES.key?(saved_settings[:language]) ? saved_settings[:language] : 'Русский'
+    @locale = LocaleCatalog.new(language: language)
     @logo_path = nil
     @season = 'Осень'
     @month = 'Сентябрь'
@@ -144,13 +183,37 @@ class WorldsMenu
     @game_overlay = nil
     @binding_action = nil
     @mouse_x = @mouse_y = 0
+    @ambient_sound_key = nil
+    @paused_by_focus = false
+    @last_sound_event = nil
+    @last_sound_at = 0
+    @window = nil
     @settings_window = SettingsWindow.new(
-      on_back: -> { @screen = :main },
+      on_back: -> { @settings_window.commit; @screen = :main },
       translator: ->(text) { @locale.translate(text) },
       on_language_change: ->(language) { @locale.language = language },
       languages: LocaleCatalog::LANGUAGE_FILES.keys,
-      selected_language: @locale.language
+      selected_language: @locale.language,
+      values: saved_settings,
+      on_change: ->(key, value, values, commit) { handle_setting_change(key, value, values, commit) }
     )
+    SoundPlayer.listener = lambda do |event|
+      @last_sound_event = event
+      @last_sound_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    end
+    apply_settings(@settings_window.values)
+  end
+
+  def window=(window)
+    @window = window
+    apply_fullscreen
+  end
+
+  def handle_setting_change(key, _value, values, commit)
+    return if key == :commit && !commit
+
+    apply_settings(values)
+    @settings_manager.merge!(values) if commit
   end
 
   def draw(params)
@@ -193,6 +256,9 @@ class WorldsMenu
       return
     end
 
+    target = hit_target(x, y)
+    SoundPlayer.play(:button_click) if target
+
     if button == 3 && @screen == :game && @game_overlay.nil?
       if @game_session.state['in_boat'] && player_hit?(x, y)
         if shore_available?(@game_session.state)
@@ -209,7 +275,6 @@ class WorldsMenu
     return if button != 1 && (button != 3 || @game_overlay != :inventory)
 
     @mouse_button = button
-    target = hit_target(x, y)
     if target
       target.fetch(:action).call
     elsif @screen == :game && @game_overlay.nil? && button == 1
@@ -288,6 +353,11 @@ class WorldsMenu
 
   def handle_mouse_move(x, y)
     @mouse_x, @mouse_y = x, y
+    if @screen == :settings
+      @settings_window.handle_mouse_move(x, y)
+      @canvas&.queue_redraw_all
+      return
+    end
     if @right_drag && @screen == :game && @game_overlay == :inventory && @rendered_overlay == :inventory
       target = hit_target(x, y)
       slot = target && target[:inventory_slot]
@@ -307,6 +377,18 @@ class WorldsMenu
     @drag_origin = nil
     @drag_can_drop = nil
     @inventory_key_held = nil
+    if @pause_when_unfocused != false && @screen == :game && @game_session && @game_overlay.nil?
+      @paused_by_focus = true
+      @game_overlay = :pause
+    end
+    @canvas&.queue_redraw_all if @screen == :game
+  end
+
+  def handle_focus_gained
+    if @paused_by_focus && @game_overlay == :pause
+      @game_overlay = nil
+    end
+    @paused_by_focus = false
     @canvas&.queue_redraw_all if @screen == :game
   end
 
@@ -314,6 +396,7 @@ class WorldsMenu
     return unless @screen == :settings
 
     @settings_window.handle_mouse_wheel(x, y, steps)
+    SoundPlayer.play(:button_click)
     @canvas&.queue_redraw_all
   end
 
@@ -346,6 +429,7 @@ class WorldsMenu
       else
         @game_overlay = @game_overlay ? nil : :pause
       end
+      SoundPlayer.play(:button_click)
       @canvas&.queue_redraw_all
       return true
     end
@@ -354,6 +438,7 @@ class WorldsMenu
         @right_drag = nil
         @drag_origin = nil
         @game_overlay = nil
+        SoundPlayer.play(:button_click)
         @canvas&.queue_redraw_all
         return true
       end
@@ -364,6 +449,7 @@ class WorldsMenu
         rescue SystemCallError, IOError => error
           msg_box(@locale.translate('Ошибка сохранения управления'), error.message)
         end
+        SoundPlayer.play(:button_click)
         @canvas&.queue_redraw_all
       end
       return true
@@ -373,11 +459,13 @@ class WorldsMenu
       stop_movement
       @eating = nil
       @game_overlay = :inventory
+      SoundPlayer.play(:button_click)
       @canvas&.queue_redraw_all
       return true
     end
     if !action && key.match?(/\A[1-9]\z/)
       inventory_operation { @game_session.select_hotbar(key.to_i - 1) }
+      SoundPlayer.play(:button_click)
       @canvas&.queue_redraw_all
       return true
     end
@@ -410,12 +498,14 @@ class WorldsMenu
   def update_game(now = Process.clock_gettime(Process::CLOCK_MONOTONIC))
     return if check_background_save_failed(now)
 
+    @settings_window.commit_if_dirty(now)
     show_death_if_needed if @screen == :game
     update_animation(now)
     update_world_time(now)
     show_death_if_needed if @screen == :game
     update_mob_animation(now)
     update_ambient_animation(now)
+    update_ambient_sound
     return unless @eating
 
     unless @screen == :game && @game_overlay.nil? && @game_session.held_food == @eating[:held] &&
@@ -440,6 +530,7 @@ class WorldsMenu
 
   def save_before_close
     @game_session.save if @screen == :game && @game_session
+    stop_ambient_sound
     true
   rescue StandardError => error
     msg_box(@locale.translate('Ошибка сохранения игры'), error.message)
@@ -502,6 +593,32 @@ class WorldsMenu
       @ambient_redraw_at = now
       @canvas&.queue_redraw_all
     end
+  end
+
+  def update_ambient_sound
+    active = @screen == :game && @game_session && (@game_overlay.nil? || @game_overlay == :inventory)
+    unless active
+      stop_ambient_sound
+      return
+    end
+
+    time = clock_data(@game_session.state)
+    key = time && time[:part] == 'Ночь' ? :ambience_forest_night : :ambience_forest
+    return if @ambient_sound_key == key && SoundPlayer.ambient_playing?(key)
+
+    @ambient_sound_key = key
+    SoundPlayer.play_ambient(key, volume: 0.8)
+  rescue StandardError
+    nil
+  end
+
+  def stop_ambient_sound
+    return unless @ambient_sound_key
+
+    @ambient_sound_key = nil
+    SoundPlayer.stop_ambient
+  rescue StandardError
+    nil
   end
 
   def show_death_if_needed
@@ -816,6 +933,11 @@ class WorldsMenu
     player_x, player_y = visual_position(state, now)
     map_x = @width / 2.0 - (player_x + 0.5) * tile
     map_y = @height / 2.0 - (player_y + 0.5) * tile
+    if @screen_shake != false && @player_hurt_until && now < @player_hurt_until
+      shake = tile * 0.12
+      map_x += Math.sin(now * 70.0) * shake
+      map_y += Math.cos(now * 55.0) * shake
+    end
     @game_viewport = [tile, map_x, map_y]
     min_row = ((-map_y) / tile).floor
     max_row = ((@height - map_y) / tile).floor
@@ -925,6 +1047,16 @@ class WorldsMenu
     visible_entities.sort_by!(&:first)
     if RUBY_PLATFORM.include?('linux') && @draw_context
       visible_entities, visible_drops = cull_occluded_objects(visible_entities, visible_drops, tile, map_x, map_y, time, now)
+    end
+    if @render_distance && @render_distance < 30 && state['x'] && state['y']
+      px = state.fetch('x')
+      py = state.fetch('y')
+      rd = @render_distance
+      visible_entities.select! do |visual_y, entity, visual_x|
+        entity['kind'] == 'player' ||
+          ((visual_x - px).abs <= rd && (visual_y - py).abs <= rd)
+      end
+      visible_drops.select! { |drop| (drop['x'] - px).abs <= rd && (drop['y'] - py).abs <= rd }
     end
     visible_entities.each do |visual_y, entity, visual_x|
       x = map_x + visual_x * tile
@@ -1067,15 +1199,24 @@ class WorldsMenu
     return unless time
 
     climate = Climate.at(time, state.fetch('seed'))
-    levels = [0.42, 0.0, 0.32, 0.70, 0.42]
+    levels = [0.60, 0.0, 0.0, 0.96, 0.60]
     i = time.fetch(:part_index)
     p = time.fetch(:part_fraction)
-    darkness = levels[i] * (1 - p) + levels[i + 1] * p
-    rectangle(0, 0, @width, @height) { fill rgb([7, 17, 47], darkness) } if darkness.positive?
+    darkness = if @smooth_lighting == false
+                 levels[i]
+               else
+                 levels[i] * (1 - p) + levels[i + 1] * p
+               end
+    if darkness.positive?
+      rectangle(0, 0, @width, @height) { fill rgb([3, 6, 14], darkness) }
+      draw_campfire_lights(state, darkness)
+    end
     phase = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    particle_scale = { 'Минимум' => 0.3, 'Уменьшено' => 0.6, 'Все' => 1.0 }.fetch(@particles, 1.0)
     weather = climate.fetch(:weather)
     if weather != :clear
-      (weather == :rain ? 60 : 35).times do |index|
+      weather_count = [((weather == :rain ? 60 : 35) * particle_scale).ceil, 1].max
+      weather_count.times do |index|
         x = (index * 97 + phase * (index % 3 + 2) * 5) % @width
         y = (index * 67 + phase * (weather == :rain ? 200 : 32) * (index % 3 + 1)) % @height
         if weather == :rain
@@ -1086,13 +1227,47 @@ class WorldsMenu
       end
     end
     if climate[:falling_leaves].positive?
-      18.times do |index|
+      leaf_count = [(18 * particle_scale).round, 3].max
+      leaf_count.times do |index|
         speed = 16 + (index % 4) * 5
         x = (index * 127 + phase * 9 + Math.sin(phase * 1.4 + index) * 18) % @width
         y = (index * 79 + phase * speed) % @height
         size = 12 + (index % 3) * 3
         draw_leaf_sprite(LEAF_SPRITES[index % LEAF_SPRITES.length], x, y, size, size,
                          climate[:falling_leaves], Math.sin(phase * 2 + index) * 0.8 + index)
+      end
+    end
+  end
+
+  def draw_campfire_lights(state, darkness)
+    return unless @game_viewport
+
+    fires = state.fetch('fires', [])
+    return if fires.empty?
+
+    tile, map_x, map_y = @game_viewport
+    phase = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    fires.each do |fire|
+      next unless fire['lit']
+
+      cx = map_x + (fire.fetch('x') + 0.5) * tile
+      cy = map_y + (fire.fetch('y') + 0.5) * tile
+      flicker = 1.0 + 0.04 * Math.sin(phase * 6.0 + fire.fetch('x') * 1.3 + fire.fetch('y') * 2.1)
+      radius = tile * 5.2 * flicker
+      next if cx + radius < 0 || cy + radius < 0 || cx - radius > @width || cy - radius > @height
+
+      strength = (0.22 + darkness * 0.45).clamp(0.0, 0.72)
+      core_ratio = 0.58
+      layers = 14
+      previous = 0.0
+      layers.times do |index|
+        t = (index + 1) / layers.to_f
+        ring_radius = radius * (1.0 - (1.0 - core_ratio) * t)
+        smooth = t * t * (3.0 - 2.0 * t)
+        target = strength * smooth
+        alpha = (target - previous) / [1.0 - previous, 0.001].max
+        previous = target
+        draw_disk(cx, cy, ring_radius, [255, 168, 80], alpha.clamp(0.0, 0.85))
       end
     end
   end
@@ -1137,6 +1312,9 @@ class WorldsMenu
     return unless time
 
     temperature = Climate.at(time, state.fetch('seed')).fetch(:temperature)
+    if @game_session.respond_to?(:player_temperature)
+      temperature = @game_session.player_temperature
+    end
     color = temperature < 0 ? [171, 222, 247] : [246, 93, 29]
     alpha = [exposure / 60.0, 0.75].min
     5.times do |index|
@@ -1248,7 +1426,7 @@ class WorldsMenu
       button('Сохранить и выйти', x + 40, y + 180, width - 80, 48) { exit_world }
     elsif @game_overlay == :pause
       draw_text('ПАУЗА', x + 20, y + 30, width - 40, size: 23, weight: :bold, shade: :text, align: :center)
-      button('Продолжить', x + 40, y + 90, width - 80, 48, primary: true) { @game_overlay = nil }
+      button('Продолжить', x + 40, y + 90, width - 80, 48, primary: true) { @paused_by_focus = false; @game_overlay = nil }
       button('Настройки управления', x + 40, y + 150, width - 80, 48) { @game_overlay = :controls }
       button('Сохранить и выйти', x + 40, y + 210, width - 80, 48) do
         exit_world
@@ -1307,9 +1485,13 @@ class WorldsMenu
     row_y += 78
     row(x, row_y, width, 'Сложность', @settings[:difficulty], :difficulty, DIFFICULTIES)
     row_y += 78
-    label_text(x + 17, row_y + 8, width - 34, 'Структуры — пока не работают', size: 11, shade: :muted)
+    label_text(x + 17, row_y + 8, width - 76, 'Структуры', size: 11, shade: :text)
+    button(@settings[:structures] ? '✓' : '', x + width - 54, row_y, 32, 32,
+           primary: @settings[:structures]) { @settings[:structures] = !@settings[:structures] }
     row_y += 76
-    label_text(x + 17, row_y + 8, width - 34, 'Бонусный сундук — пока не работает', size: 11, shade: :muted)
+    label_text(x + 17, row_y + 8, width - 76, 'Бонусный сундук', size: 11, shade: :text)
+    button(@settings[:bonus_chest] ? '✓' : '', x + width - 54, row_y, 32, 32,
+           primary: @settings[:bonus_chest]) { @settings[:bonus_chest] = !@settings[:bonus_chest] }
     row_y += 76
     label_text(x + 17, row_y + 8, width - 76, 'Сохранять инвентарь', size: 11, shade: :text)
     button(@settings[:keep_inventory] ? '✓' : '', x + width - 54, row_y, 32, 32,
@@ -1327,7 +1509,7 @@ class WorldsMenu
     row_y += 105
     separator(x + 18, row_y, width - 36)
     draw_text('БИОМЫ', x + 18, row_y + 22, width - 36, size: 10, weight: :bold, shade: :accent)
-    draw_text('Обычный мир открывает разнообразные места для исследования и выживания.', x + 18, row_y + 48, width - 36, size: 12, shade: :muted)
+    draw_text(WORLD_TYPE_DESCRIPTIONS.fetch(@settings[:world_type], ''), x + 18, row_y + 48, width - 36, size: 12, shade: :muted)
     draw_note(x + 18, y + height - 108, width - 36, 'Тип мира и ключ влияют на генерацию.')
   end
 
@@ -1477,7 +1659,45 @@ class WorldsMenu
     register_target(x, y, width, height, action) if action && !disabled
   end
 
+  def sound_caption(event)
+    SOUND_CAPTIONS.fetch(event.to_sym, event.to_s)
+  rescue StandardError
+    event.to_s
+  end
+
+  def apply_settings(values)
+    @fullscreen = values[:fullscreen] == true
+    @show_tooltips = values[:show_tooltips] != false
+    @pause_when_unfocused = values[:pause_when_unfocused] != false
+    @render_distance = values[:render_distance].to_i.clamp(2, 32)
+    @particles = %w[Минимум Уменьшено Все].include?(values[:particles]) ? values[:particles] : 'Все'
+    @smooth_lighting = values[:smooth_lighting] != false
+    @sensitivity = values[:sensitivity].to_i.clamp(0, 100)
+    @invert_mouse = values[:invert_mouse] == true
+    @auto_jump = values[:auto_jump] == true
+    @subtitles = values[:subtitles] == true
+    @high_contrast = values[:high_contrast] == true
+    @screen_shake = values[:screen_shake] != false
+    SoundPlayer.master_volume = values.fetch(:master_volume, 100).to_f / 100.0
+    SoundPlayer.music_volume = values.fetch(:music_volume, 50).to_f / 100.0
+    SoundPlayer.ambience_volume = values.fetch(:ambience_volume, 100).to_f / 100.0
+    apply_fullscreen
+  rescue StandardError
+    nil
+  end
+
+  def apply_fullscreen
+    return unless @window
+    return unless defined?(::LibUI)
+
+    ::LibUI.window_set_fullscreen(@window.libui, @fullscreen ? 1 : 0)
+  rescue StandardError
+    nil
+  end
+
   def draw_note(x, y, width, message)
+    return if @show_tooltips == false
+
     rectangle(x, y, width, 74) { fill rgb(:background_deep, 0.40) }
     rectangle(x, y, 3, 74) { fill rgb(:accent) }
     draw_text('ПОДСКАЗКА', x + 13, y + 10, width - 24, size: 9, weight: :bold, shade: :accent)
@@ -1523,7 +1743,8 @@ class WorldsMenu
   def rgb(name, alpha = 1.0)
     return name.merge(a: alpha) if name.is_a?(Hash)
 
-    red, green, blue = name.is_a?(Array) ? name : COLORS.fetch(name)
+    palette = @high_contrast ? HIGH_CONTRAST_COLORS : COLORS
+    red, green, blue = name.is_a?(Array) ? name : palette.fetch(name)
     { r: red, g: green, b: blue, a: alpha }
   end
 
@@ -1574,6 +1795,7 @@ class WorldsMenu
     @overlay_before_save_error = nil
     @ambient_signature = nil
     @ambient_redraw_at = nil
+    @ambient_sound_key = nil
     @mob_movements = {}
     @mob_directions = {}
     @mob_hurt_until = {}
@@ -1678,6 +1900,7 @@ class WorldsMenu
   def exit_world
     return unless save_before_close
 
+    stop_ambient_sound
     @game_session.close
     stop_movement
     @game_session = nil

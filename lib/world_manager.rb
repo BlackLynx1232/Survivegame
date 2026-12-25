@@ -38,6 +38,8 @@ class WorldManager
       game_mode: settings[:game_mode],
       difficulty: settings[:difficulty],
       world_type: settings[:world_type],
+      structures: settings.fetch(:structures, true) ? true : false,
+      bonus_chest: settings.fetch(:bonus_chest, false) ? true : false,
       season: season,
       month: month,
       start_time: start_time,

@@ -1,7 +1,14 @@
 # frozen_string_literal: true
 
+require_relative 'sound_player'
+
 module MobScenario
   MOB_MOVE_DURATION = 0.8
+  MOB_SOUND_KINDS = %w[animal zombie skeleton spider vampire].freeze
+  MOB_SOUND_VOLUME = { 'walk' => 0.45, 'attack' => 0.75, 'hurt' => 0.85, 'death' => 0.85 }.freeze
+  MOB_SOUND_DURATION = { 'walk' => 1.2, 'attack' => 1.5, 'hurt' => 0.9, 'death' => 2.0 }.freeze
+  MOB_SOUND_COOLDOWN = { 'walk' => 2.0, 'attack' => 0.9, 'hurt' => 0.3, 'death' => 0.3 }.freeze
+  MOB_SOUND_RANGE = 10
 
   def record_mob_movements(before, after, now)
     previous = (before.fetch('entities') + before.fetch('hostiles', []))
@@ -24,6 +31,7 @@ module MobScenario
       dx = entity['x'] - old['x']
       @mob_directions[key] = dx.negative? ? 'left' : 'right' unless dx.zero?
       @mob_movements[key] = { from: from, to: entity.values_at('x', 'y'), started_at: now }
+      play_mob_sound(entity['kind'], 'walk', now, entity: entity, state: after)
     end
     @mob_movements.delete_if { |id, _| !active[id] }
     @mob_directions.delete_if { |id, _| !active[id] }
@@ -81,6 +89,7 @@ module MobScenario
       (@mob_attack_until ||= {})[key] = now + 0.35
       dx = before.fetch('x') - mob.fetch('x')
       (@mob_directions ||= {})[key] = dx.negative? ? 'left' : 'right' unless dx.zero?
+      play_mob_sound(mob['kind'], 'attack', now, entity: mob, state: before)
     end
   end
 
@@ -90,11 +99,46 @@ module MobScenario
     key = mob_key(entity)
     if current && current.fetch('health', 3) < entity.fetch('health', 3)
       (@mob_hurt_until ||= {})[key] = now + 0.3
-    elsif !current && entity['kind'] != 'animal'
-      x, y = mob_visual_position(entity, now)
-      direction = @mob_directions&.fetch(key, nil) || 'right'
-      (@mob_deaths ||= []) << { x: x, y: y, sprite: "#{entity['kind']}_#{direction}_death", until: now + 0.4 }
+      play_mob_sound(entity['kind'], 'hurt', now, entity: entity)
+    elsif !current
+      play_mob_sound(entity['kind'], 'death', now, entity: entity)
+      if entity['kind'] != 'animal'
+        x, y = mob_visual_position(entity, now)
+        direction = @mob_directions&.fetch(key, nil) || 'right'
+        (@mob_deaths ||= []) << { x: x, y: y, sprite: "#{entity['kind']}_#{direction}_death", until: now + 0.4 }
+      end
     end
+  end
+
+  def play_mob_sound(kind, action, now, entity: nil, state: nil)
+    return unless @screen == :game
+    return unless MOB_SOUND_KINDS.include?(kind)
+    return unless mob_audible?(entity, state)
+
+    @mob_sound_at ||= {}
+    key = [kind, action]
+    cooldown = MOB_SOUND_COOLDOWN.fetch(action, 1.0)
+    last = @mob_sound_at[key]
+    return if last && now - last < cooldown
+
+    @mob_sound_at[key] = now
+    SoundPlayer.play("mob_#{kind}_#{action}",
+                     volume: MOB_SOUND_VOLUME.fetch(action, 0.7),
+                     duration: MOB_SOUND_DURATION.fetch(action, 1.0))
+  rescue StandardError
+    nil
+  end
+
+  def mob_audible?(entity, state)
+    return true unless entity && state
+
+    px = state['x']
+    py = state['y']
+    ex = entity['x']
+    ey = entity['y']
+    return true unless px && py && ex && ey
+
+    (ex - px).abs + (ey - py).abs <= MOB_SOUND_RANGE
   end
 
   def pause_mob_animation(now)

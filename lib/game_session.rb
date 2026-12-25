@@ -11,8 +11,18 @@ require_relative 'mob_navigation'
 class GameSession
   HOTBAR_FOOD_ACTIONS = { 'apples' => 'eat_apples', 'berries' => 'eat_berries',
                           'raw_meat' => 'eat_raw_meat', 'cooked_meat' => 'eat_cooked_meat' }.freeze
+  EATING_ACTIONS = %w[eat eat_apples eat_berries eat_raw_meat eat_cooked_meat].freeze
+  HUNGER_REGEN_THRESHOLD = 50
+  HUNGER_REGEN_INTERVAL = 5
+  CAMPFIRE_WARMTH_RADIUS = 2
+  CAMPFIRE_WARMTH_BONUS = 20.0
+  CAMPFIRE_COMFORT_TEMPERATURE = 18.0
+  PLAYER_MIN_TEMPERATURE = -50.0
+  PLAYER_MAX_TEMPERATURE = 55.0
+  PLAYER_HEAT_RATE = 2.0
+  PLAYER_COOL_RATE = 1.0
 
-  attr_reader :state, :clock
+  attr_reader :state, :clock, :player_temperature
 
   def initialize(world)
     @keep_inventory = world.fetch('settings', {}).fetch('keep_inventory', false)
@@ -26,6 +36,7 @@ class GameSession
       @save_token = token
       load_initial_state(world)
     end
+    @player_temperature = ambient_temperature
     MobNavigation.start
   end
 
@@ -72,6 +83,7 @@ class GameSession
               else
                 JSON.parse(SurviveEngine.new_game(id.to_i(16)))
               end
+      apply_world_start_settings(world, state)
       state['world_seconds'] = @clock.initial_seconds
       state['inventory_layout'] = InventoryLayout.from_totals(state.fetch('inventory'))
       save!(state)
@@ -80,8 +92,57 @@ class GameSession
   end
   private :load_initial_state
 
+  def apply_world_start_settings(world, state)
+    settings = world.fetch('settings', {})
+    bonus_chest = settings['bonus_chest']
+    bonus_chest = settings[:bonus_chest] if bonus_chest.nil?
+    if bonus_chest
+      bonus = { 'wood' => 6, 'stone' => 3, 'apples' => 3, 'berries' => 2,
+                'planks' => 4, 'campfire' => 1, 'lighter' => 1 }
+      bonus.each do |item, count|
+        state['inventory'][item] = state['inventory'].fetch(item, 0) + count
+      end
+      state['message'] = 'Бонусный сундук: выдан стартовый набор.'
+    end
+
+    structures = settings['structures']
+    structures = settings[:structures] if structures.nil?
+    add_starting_structures(state) if structures
+  end
+
+  def add_starting_structures(state)
+    occupied = {}
+    (state.fetch('entities', []) + state.fetch('hostiles', []) +
+      state.fetch('fires', []) + state.fetch('boats', [])).each do |entry|
+      occupied[[entry['x'], entry['y']]] = true
+    end
+    water = {}
+    state.fetch('water', []).each do |entry|
+      next unless entry.is_a?(Array) && entry.length >= 2
+
+      water[[entry[0], entry[1]]] = true
+    end
+    spawn_x = state.fetch('x')
+    spawn_y = state.fetch('y')
+    state['fires'] ||= []
+    placed = 0
+    [[5, 0], [-5, 2], [2, -5], [0, 6], [-4, -4]].each do |dx, dy|
+      break if placed >= 3
+
+      x = spawn_x + dx
+      y = spawn_y + dy
+      next if occupied[[x, y]] || water[[x, y]]
+
+      state['fires'] << { 'x' => x, 'y' => y, 'lit' => false, 'cooking' => nil }
+      occupied[[x, y]] = true
+      placed += 1
+    end
+  end
+  private :apply_world_start_settings, :add_starting_structures
+
   def perform(action, spawn_bounds: nil)
     check_save
+    update_player_temperature! if action == 'tick'
     input = @state
     if action == 'tick' && spawn_bounds
       input = @state.merge('spawn_context' => spawn_bounds.merge(
@@ -260,6 +321,7 @@ class GameSession
     updated['inventory_layout'] = before.fetch('inventory_layout')
     updated['death_recorded'] = false
     commit!(updated)
+    @player_temperature = ambient_temperature
   end
 
   def collect_drop(index)
@@ -304,13 +366,76 @@ class GameSession
 
   def engine_action(state, action)
     climate = Climate.at(@clock.at(state.fetch('world_seconds')), state.fetch('seed'))
+    temperature = action == 'inspect' ? climate.fetch(:temperature) :
+                                        (@player_temperature || climate.fetch(:temperature))
     input = state.merge('climate_context' => {
-      'temperature' => climate.fetch(:temperature).round, 'frozen' => climate.fetch(:ice) >= 0.65
+      'temperature' => temperature.round, 'frozen' => climate.fetch(:ice) >= 0.65
     })
     result = JSON.parse(SurviveEngine.game_action(JSON.generate(input), action))
     %w[drops death_recorded world_seconds].each { |key| result[key] = copy(state[key]) if state.key?(key) }
     result['world_seconds'] += 1 if action == 'tick' && state.fetch('health').positive?
+    apply_eating_heal(state, result, action)
+    apply_hunger_regeneration(result, action)
     result
+  end
+
+  def apply_eating_heal(state, result, action)
+    return unless EATING_ACTIONS.include?(action)
+
+    gained = result.fetch('hunger', 0).to_i - state.fetch('hunger', 0).to_i
+    return if gained <= 0
+
+    health = result.fetch('health', 0).to_i
+    return if health.zero? || health >= 100
+
+    heal = [gained / 2, 1].max
+    result['health'] = [health + heal, 100].min
+  end
+
+  def apply_hunger_regeneration(result, action)
+    return unless action == 'tick'
+
+    health = result.fetch('health', 0).to_i
+    return if health.zero? || health >= 100
+    return if result.fetch('hunger', 0).to_i < HUNGER_REGEN_THRESHOLD
+    return if result.fetch('ticks', 0).to_i % HUNGER_REGEN_INTERVAL != 0
+
+    body = @player_temperature
+    return if body.nil? || body.negative? || body > 35.0
+
+    result['health'] = [health + 1, 100].min
+  end
+
+  def ambient_temperature(state = @state)
+    Climate.at(@clock.at(state.fetch('world_seconds')), state.fetch('seed')).fetch(:temperature).to_f
+  rescue StandardError
+    15.0
+  end
+
+  def update_player_temperature!(state = @state)
+    ambient = ambient_temperature(state)
+    @player_temperature = ambient if @player_temperature.nil?
+    target = campfire_warmth_target(state, ambient)
+    rate = target >= @player_temperature ? PLAYER_HEAT_RATE : PLAYER_COOL_RATE
+    @player_temperature = if target >= @player_temperature
+                            [@player_temperature + rate, target].min
+                          else
+                            [@player_temperature - rate, target].max
+                          end
+    @player_temperature = @player_temperature.clamp(PLAYER_MIN_TEMPERATURE, PLAYER_MAX_TEMPERATURE)
+  end
+
+  def campfire_warmth_target(state, ambient)
+    px = state.fetch('x')
+    py = state.fetch('y')
+    near_lit_fire = state.fetch('fires', []).any? do |fire|
+      fire['lit'] && (fire.fetch('x') - px).abs + (fire.fetch('y') - py).abs <= CAMPFIRE_WARMTH_RADIUS
+    end
+    return ambient unless near_lit_fire
+
+    [ambient + CAMPFIRE_WARMTH_BONUS, CAMPFIRE_COMFORT_TEMPERATURE].max.clamp(
+      PLAYER_MIN_TEMPERATURE, PLAYER_MAX_TEMPERATURE
+    )
   end
 
   def copy(value)

@@ -18,10 +18,19 @@ module GameInventoryView
       draw_status_bar('Сытость', state.fetch('hunger'), status_x, 60, bar_width, [210, 156, 54])
     end
     if state.key?('world_seconds') && @game_session.respond_to?(:clock)
-      temperature = Climate.at(@game_session.clock.at(state.fetch('world_seconds')), state.fetch('seed')).fetch(:temperature)
-      value = "#{format('%+.1f', temperature)} °C"
-      draw_text("#{@locale.translate('Воздух')}: #{value}", status_x, 101, bar_width, size: 10, shade: :text)
-      draw_text("#{@locale.translate('Игрок')}: #{value}", status_x, 117, bar_width, size: 10, shade: :text)
+      air_temperature = Climate.at(@game_session.clock.at(state.fetch('world_seconds')), state.fetch('seed')).fetch(:temperature)
+      player_temperature = @game_session.respond_to?(:player_temperature) ? @game_session.player_temperature : air_temperature
+      air_value = "#{format('%+.1f', air_temperature)} °C"
+      player_value = "#{format('%+.1f', player_temperature)} °C"
+      player_shade = if player_temperature < 0
+                       [171, 222, 247]
+                     elsif player_temperature > 35
+                       [246, 93, 29]
+                     else
+                       :text
+                     end
+      draw_text("#{@locale.translate('Воздух')}: #{air_value}", status_x, 101, bar_width, size: 10, shade: :text)
+      draw_text("#{@locale.translate('Игрок')}: #{player_value}", status_x, 117, bar_width, size: 10, shade: player_shade)
     end
     if @eating
       elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - @eating.fetch(:started_at)
@@ -48,6 +57,12 @@ module GameInventoryView
     message = state.fetch('message')
     unless message == 'Подойдите к дереву, кусту или камню и нажмите «Собрать».'
       draw_text(message, 16, @height - size - 48, @width - 32, size: 11, shade: :text, align: :center)
+    end
+    if @subtitles && @last_sound_event && @last_sound_at &&
+       Process.clock_gettime(Process::CLOCK_MONOTONIC) - @last_sound_at < 2.5
+      caption = respond_to?(:sound_caption, true) ? sound_caption(@last_sound_event) : @last_sound_event.to_s
+      draw_text("[Звук] #{caption}", 16, @height - size - 68, @width - 32, size: 10,
+                shade: [255, 235, 150], align: :center)
     end
   end
 

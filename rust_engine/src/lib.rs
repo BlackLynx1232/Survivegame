@@ -14,7 +14,6 @@ use std::time::{Duration, Instant};
 
 mod game;
 mod visibility;
-mod audio;
 
 struct FrameCounter {
     started: Instant,
@@ -315,34 +314,17 @@ fn generate_chunk(
     let friendly_density = level_for_resource(&settings.friendly_mobs);
     let hostile_density = level_for_resource(&settings.hostile_mobs);
 
-    let world_type = settings.world_type.as_str();
-    let is_flat = world_type == "Плоский";
-    let is_large_biomes = world_type == "Большие биомы";
-    let is_enhanced = world_type == "Усиленный";
-
-    let resource_value = tree_density + food_density + ore_density;
-    let creature_value = friendly_density + hostile_density;
-    let feature_count = if is_enhanced {
-        (resource_value as usize * 3 + creature_value as usize * 2) * 3 / 2
-    } else {
-        resource_value as usize * 3 + creature_value as usize * 2
-    };
-    let tree_threshold = tree_density as usize * 3;
-    let food_threshold = (tree_density + food_density) as usize * 3;
-    let ore_threshold = resource_value as usize * 3;
-
     for y in 0..CHUNK_SIZE {
         for x in 0..CHUNK_SIZE {
             random = random.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             let noise = (random >> 32) as u8;
-            let base = if is_flat {
-                [128, 178, 112, 255]
-            } else if is_large_biomes {
-                let sx = x / 2;
-                let sy = y / 2;
-                if (sx + sy) % 128 < 64 { [90, 155, 92, 255] } else { [142, 188, 112, 255] }
-            } else {
-                [114 + (noise / 20) as u8, 164 + (noise / 24) as u8, 96, 255]
+            let base = match settings.world_type.as_str() {
+                "Плоский" => [128, 178, 112, 255],
+                "Большие биомы" => {
+                    if ((x / 64) + (y / 64)) % 2 == 0 { [90, 155, 92, 255] } else { [142, 188, 112, 255] }
+                }
+                "Усиленный" => [102 + (noise / 48) as u8, 148 + (noise / 40) as u8, 82, 255],
+                _ => [114 + (noise / 20) as u8, 164 + (noise / 24) as u8, 96, 255],
             };
             image.put_pixel(x, y, image::Rgba(base));
         }
@@ -361,29 +343,38 @@ fn generate_chunk(
         }
     }
 
-    for feature_index in 0..feature_count {
-        random = random.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-        let fx = (random as u32) % CHUNK_SIZE;
-        random = random.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-        let fy = (random as u32) % CHUNK_SIZE;
-        if spawn_chunk && ((fx as i32 - 64).abs() < 18 && (fy as i32 - 64).abs() < 18) {
-            continue;
-        }
-        let (color, radius) = if feature_index < tree_threshold {
-            ([48, 104, 53, 255], 3)
-        } else if feature_index < food_threshold {
-            ([230, 95, 61, 255], 2)
-        } else if feature_index < ore_threshold {
-            ([115, 126, 128, 255], 2)
-        } else {
-            ([92, 58, 42, 255], 2)
-        };
-        for dy in -(radius as i32)..=(radius as i32) {
-            for dx in -(radius as i32)..=(radius as i32) {
-                let x = fx as i32 + dx;
-                let y = fy as i32 + dy;
-                if x >= 0 && y >= 0 && x < CHUNK_SIZE as i32 && y < CHUNK_SIZE as i32 {
-                    image.put_pixel(x as u32, y as u32, image::Rgba(color));
+    if settings.world_type != "Плоский" {
+        let resource_value = tree_density + food_density + ore_density;
+        let creature_value = friendly_density + hostile_density;
+        let cycle = resource_value as usize * 3 + creature_value as usize * 2;
+        let density_multiplier = if settings.world_type == "Усиленный" { 2 } else { 1 };
+        for feature_index in 0..(cycle * density_multiplier) {
+            random = random.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let fx = (random as u32) % CHUNK_SIZE;
+            random = random.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let fy = (random as u32) % CHUNK_SIZE;
+            if spawn_chunk && ((fx as i32 - 64).abs() < 18 && (fy as i32 - 64).abs() < 18) {
+                continue;
+            }
+            let slot = feature_index % cycle;
+            let (color, radius) = if slot < tree_density as usize * 3 {
+                ([48, 104, 53, 255], 3)
+            } else if slot < (tree_density + food_density) as usize * 3 {
+                ([230, 95, 61, 255], 2)
+            } else if slot < resource_value as usize * 3 {
+                ([115, 126, 128, 255], 2)
+            } else if slot < resource_value as usize * 3 + friendly_density as usize * 2 {
+                ([205, 190, 140, 255], 1)
+            } else {
+                ([92, 58, 42, 255], 2)
+            };
+            for dy in -(radius as i32)..=(radius as i32) {
+                for dx in -(radius as i32)..=(radius as i32) {
+                    let x = fx as i32 + dx;
+                    let y = fy as i32 + dy;
+                    if x >= 0 && y >= 0 && x < CHUNK_SIZE as i32 && y < CHUNK_SIZE as i32 {
+                        image.put_pixel(x as u32, y as u32, image::Rgba(color));
+                    }
                 }
             }
         }
@@ -494,9 +485,6 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
     module.define_singleton_method("frame_rate", function!(frame_rate, 0))?;
     module.define_singleton_method("visible_indices", function!(visibility::visible_indices, 3))?;
     module.define_singleton_method("unoccluded_indices", function!(visibility::unoccluded_indices, 4))?;
-    module.define_singleton_method("compress_audio", function!(audio::compress_audio, 1))?;
-    module.define_singleton_method("decompress_audio", function!(audio::decompress_audio, 1))?;
-    module.define_singleton_method("wav_header_info", function!(audio::wav_header_info, 1))?;
     Ok(())
 }
 

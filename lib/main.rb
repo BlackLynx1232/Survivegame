@@ -19,22 +19,16 @@ require_relative 'worlds_menu'
 require_relative 'png_emoji_icons'
 require_relative 'window_icon'
 require_relative 'mouse_wheel_listener'
-require_relative 'sound_player'
-require_relative 'settings_manager'
 StartupTiming.mark('application classes loaded')
 
 class SurviveGame
   include Glimmer
 
-  attr_accessor :settings
-
   INITIAL_SIZE = [1300, 900].freeze
 
   def launch
     StartupTiming.mark('creating menu')
-    @settings = SettingsManager.new
-    SoundPlayer.master_volume = @settings[:master_volume] / 100.0
-    @menu = WorldsMenu.new(settings: @settings)
+    @menu = WorldsMenu.new
     cache_home = ENV.fetch('XDG_CACHE_HOME', File.join(Dir.home, '.cache'))
     image_cache = File.join(cache_home, 'survive', 'images')
     StartupTiming.mark('preparing cached logo')
@@ -45,14 +39,7 @@ class SurviveGame
     StartupTiming.mark('creating window')
     @window = window('Survive', *INITIAL_SIZE) {
       margined false
-      on_closing do
-        begin
-          @menu.save_before_close
-        ensure
-          @menu.closing!
-        end
-        nil
-      end
+      on_closing { @menu.save_before_close ? nil : false }
       @canvas = area {
         on_draw do |params|
           StartupTiming.mark('first canvas draw started') if @first_draw
@@ -76,6 +63,18 @@ class SurviveGame
       }
     }
     @menu.canvas = @canvas
+    @menu.window = @window
+    begin
+      ::LibUI.window_on_focus_changed(@window.libui, lambda do |_sender, _data|
+        if ::LibUI.window_focused(@window.libui) == 1
+          @menu.handle_focus_gained
+        else
+          @menu.handle_focus_lost
+        end
+      end)
+    rescue StandardError
+      # Фокус всё равно обрабатывается через MouseWheelListener
+    end
     @animation_timer = Glimmer::LibUI.timer(1.0 / 30) { @menu.update_game; true }
     @mouse_wheel_listener = MouseWheelListener.new(@canvas.libui, on_focus_lost: -> { @menu.handle_focus_lost }) do |x, y, steps|
       @menu.handle_mouse_wheel(x, y, steps)
@@ -90,8 +89,7 @@ end
 
 if $PROGRAM_NAME == __FILE__
   begin
-    game = SurviveGame.new
-    game.launch
+    SurviveGame.new.launch
   rescue Interrupt
     warn "\nSurvive: остановлено пользователем."
     exit 130

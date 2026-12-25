@@ -489,20 +489,28 @@ fn water_at(game: &Game, x: i32, y: i32) -> u8 {
 fn configured_terrain(seed: u64, x: i32, y: i32, rules: Option<&WorldRules>) -> u8 {
     match rules.map(|r| r.world_type.as_str()) {
         Some("Плоский") => 0,
+        // Большие биомы: обычный рельеф, увеличенный в 2 раза.
         Some("Большие биомы") => terrain(seed, 16 + (x - 16).div_euclid(2), 8 + (y - 8).div_euclid(2)),
-        Some("Усиленный") if (x - 16).abs() > 20 || (y - 8).abs() > 20 =>
-            terrain(seed, 16 + (x - 16) * 2, 8 + (y - 8) * 2),
         _ => terrain(seed, x, y),
     }
 }
 
 fn generated_entity(seed: u64, x: i32, y: i32, rules: Option<&WorldRules>) -> Option<EntityKind> {
-    let kind = match noise(seed, x, y) % 100 {
+    // Плоский мир: без деревьев, кустов, камней и руд (животные спавнятся отдельно).
+    if rules.is_some_and(|r| r.world_type == "Плоский") {
+        return None;
+    }
+    let amplified = rules.is_some_and(|r| r.world_type == "Усиленный");
+    // Усиленный мир: биомы гуще — вероятность ресурсов и существ выше в 1.5 раза.
+    let roll = noise(seed, x, y) % 100;
+    let roll = if amplified { roll * 2 / 3 } else { roll };
+    let kind = match roll {
         0..=7 => EntityKind::Tree, 8..=12 => EntityKind::Bush, 13..=16 => EntityKind::Stone,
         17..=18 => EntityKind::Animal, 19..=20 => EntityKind::IronOre,
         _ => {
             let rules = rules?;
             let extra = noise(seed ^ 0x4ab7, x, y) % 100;
+            let extra = if amplified { extra * 2 / 3 } else { extra };
             match extra {
                 0..=3 if rules.tree_resources == "Много" => EntityKind::Tree,
                 4..=6 if rules.food_resources == "Много" => EntityKind::Bush,
@@ -1990,12 +1998,17 @@ mod tests {
             .filter(|&(x, y)| generated_entity(42, x, y, Some(rules)) == Some(EntityKind::Tree)).count();
         assert!(count(&low) < count(&configured_rules()));
         assert!(count(&configured_rules()) < count(&high));
-        high.world_type = "Плоский".into();
-        assert!((-100..100).all(|x| configured_terrain(42, x, 80, Some(&high)) == 0));
-        high.world_type = "Большие биомы".into();
-        assert!((-100..100).any(|x| configured_terrain(42, x, 80, Some(&high)) != terrain(42, x, 80)));
-        high.world_type = "Усиленный".into();
-        assert!((-100..100).any(|x| configured_terrain(42, x, 80, Some(&high)) != terrain(42, x, 80)));
+        let mut flat = configured_rules();
+        flat.world_type = "Плоский".into();
+        assert!((-100..100).all(|x| configured_terrain(42, x, 80, Some(&flat)) == 0));
+        assert!(generated_entity(42, 17, 8, Some(&flat)).is_none());
+        let mut large = configured_rules();
+        large.world_type = "Большие биомы".into();
+        assert!((-100..100).any(|x| configured_terrain(42, x, 80, Some(&large)) != terrain(42, x, 80)));
+        let mut amplified = configured_rules();
+        amplified.world_type = "Усиленный".into();
+        assert!((-100..100).all(|x| configured_terrain(42, x, 80, Some(&amplified)) == terrain(42, x, 80)));
+        assert!(count(&amplified) > count(&configured_rules()));
     }
 
     #[test]
