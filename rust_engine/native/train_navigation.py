@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Train a small shared linear action ranker from local Dijkstra examples."""
+"""Train a small shared linear action ranker from local Dijkstra examples.
+
+The feature layout and tie-breaking order must match rust_engine/native/mob_ai.c.
+"""
 import fcntl
 import hashlib
 import heapq
@@ -12,17 +15,35 @@ import sys
 
 DIRECTIONS = [(0, 0), (-1, 0), (1, 0), (0, -1), (0, 1),
               (-1, -1), (1, -1), (-1, 1), (1, 1)]
+RADIUS = 4
+SIZE = 9
+CENTER = RADIUS * SIZE + RADIUS
+CELLS = SIZE * SIZE
+FEATURES = 8
+
+
+def tile_at(tiles, x, y):
+    if abs(x) > RADIUS or abs(y) > RADIUS:
+        return 0
+    return tiles[(y + RADIUS) * SIZE + x + RADIUS]
 
 
 def features(tiles, goal, direction):
     x, y = DIRECTIONS[direction]
-    gx, gy = goal
-    at = lambda x, y: tiles[(y + 2) * 5 + x + 2]
-    return (max(abs(gx), abs(gy)) - max(abs(gx-x), abs(gy-y)),
-            abs(gx) + abs(gy) - abs(gx-x) - abs(gy-y),
-            int(bool(x) and bool(y)), int(bool(at(2*x, 2*y))),
-            int(bool(at(-y, x))) + int(bool(at(y, -x))),
-            at(x, y) - 1)
+    gx = max(-2, min(2, goal[0]))
+    gy = max(-2, min(2, goal[1]))
+    ax, ay = abs(gx), abs(gy)
+    bx, by = abs(gx - x), abs(gy - y)
+    openness = sum(1 for dy in (-1, 0, 1) for dx in (-1, 0, 1)
+                   if (dx or dy) and tile_at(tiles, x + dx, y + dy))
+    return (max(ax, ay) - max(bx, by),
+            ax + ay - bx - by,
+            int(bool(x) and bool(y)),
+            int(bool(tile_at(tiles, 2 * x, 2 * y))),
+            int(bool(tile_at(tiles, -y, x))) + int(bool(tile_at(tiles, y, -x))),
+            tile_at(tiles, x, y) - 1,
+            openness,
+            int(bool(tile_at(tiles, 3 * x, 3 * y))))
 
 
 def examples(seed=39117, count=1400):
@@ -30,11 +51,11 @@ def examples(seed=39117, count=1400):
     result = []
     for _ in range(count):
         tiles = [0 if rng.random() < 0.26 else (2 if rng.random() < 0.15 else 1)
-                 for _ in range(25)]
-        tiles[12] = 1
+                 for _ in range(CELLS)]
+        tiles[CENTER] = 1
         goal = rng.choice([p for p in ((x, y) for y in range(-2, 3)
                                        for x in range(-2, 3)) if p != (0, 0)])
-        tiles[(goal[1]+2)*5+goal[0]+2] = 1
+        tiles[(goal[1] + RADIUS) * SIZE + goal[0] + RADIUS] = 1
         dist = {goal: 0}
         queue = [(0, goal)]
         while queue:
@@ -42,18 +63,22 @@ def examples(seed=39117, count=1400):
             if cost != dist[(x, y)]:
                 continue
             for dx, dy in DIRECTIONS[1:]:
-                px, py = x-dx, y-dy
-                if not (-2 <= px <= 2 and -2 <= py <= 2) or not tiles[(py+2)*5+px+2]:
+                px, py = x - dx, y - dy
+                if abs(px) > RADIUS or abs(py) > RADIUS:
                     continue
-                step = (14 if dx and dy else 10) + 8*(tiles[(y+2)*5+x+2]-1)
+                tile = tiles[(py + RADIUS) * SIZE + px + RADIUS]
+                if not tile:
+                    continue
+                step = (14 if dx and dy else 10) + 8 * (tile - 1)
                 new = cost + step
                 if new < dist.get((px, py), 10000):
                     dist[(px, py)] = new
                     heapq.heappush(queue, (new, (px, py)))
         candidates = []
         for d, (x, y) in enumerate(DIRECTIONS[1:], 1):
-            if (x, y) in dist and tiles[(y+2)*5+x+2]:
-                cost = dist[(x, y)] + (14 if x and y else 10) + 8*(tiles[(y+2)*5+x+2]-1)
+            tile = tile_at(tiles, x, y)
+            if (x, y) in dist and tile:
+                cost = dist[(x, y)] + (14 if x and y else 10) + 8 * (tile - 1)
                 candidates.append((features(tiles, goal, d), cost))
         if candidates:
             best = min(cost for _, cost in candidates)
@@ -64,19 +89,19 @@ def examples(seed=39117, count=1400):
 def train():
     data = examples()
     rng = random.Random(819)
-    weights = [0.0] * 6
-    total = [0.0] * 6
+    weights = [0.0] * FEATURES
+    total = [0.0] * FEATURES
     steps = 0
     for _ in range(12):
         rng.shuffle(data)
         for candidates, best in data:
-            score = lambda f: sum(a*b for a, b in zip(weights, f))
+            score = lambda f: sum(a * b for a, b in zip(weights, f))
             predicted = max(candidates, key=lambda pair: score(pair[0]))
             if predicted[1] != best:
                 target = max((p for p in candidates if p[1] == best), key=lambda p: score(p[0]))
-                for i in range(6):
+                for i in range(FEATURES):
                     weights[i] += target[0][i] - predicted[0][i]
-            for i in range(6):
+            for i in range(FEATURES):
                 total[i] += weights[i]
             steps += 1
     return [round(v / steps, 6) for v in total]
@@ -104,7 +129,8 @@ def run(cache_dir):
                 raise ValueError("model too large")
             model = json.loads(text)
             w = model["weights"]
-            if (model["source_sha256"] == digest and isinstance(w, list) and len(w) == 6
+            if (model["source_sha256"] == digest and isinstance(w, list)
+                    and len(w) == FEATURES
                     and all(type(v) in (float, int) and abs(v) <= 10000 for v in w)):
                 return
         except (OSError, ValueError, KeyError, TypeError):

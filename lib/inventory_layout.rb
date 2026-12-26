@@ -2,7 +2,7 @@
 
 # Validates and edits a detached, JSON-compatible inventory layout.
 module InventoryLayout
-  ITEMS = %w[wood stone apples berries axe pickaxe planks campfire lighter raw_meat cooked_meat oar boat iron iron_axe iron_pickaxe].freeze
+  ITEMS = %w[wood stone apples berries axe pickaxe planks campfire lighter raw_meat cooked_meat oar boat iron iron_axe iron_pickaxe chest].freeze
   UNIQUE_ITEMS = %w[axe pickaxe lighter iron_axe iron_pickaxe].freeze
   LEGACY_ITEMS = %w[wood stone apples berries axe].freeze
   RECIPE = { 0 => 'stone', 1 => 'stone', 3 => 'wood', 4 => 'wood', 7 => 'wood' }.freeze
@@ -15,9 +15,12 @@ module InventoryLayout
     'oar' => { 1 => 'planks', 4 => 'planks' }.freeze,
     'boat' => { 0 => 'oar', 3 => 'planks', 5 => 'planks', 6 => 'planks', 7 => 'planks', 8 => 'planks' }.freeze,
     'iron_axe' => { 0 => 'iron', 1 => 'iron', 3 => 'wood', 4 => 'wood', 7 => 'wood' }.freeze,
-    'iron_pickaxe' => { 0 => 'iron', 1 => 'iron', 2 => 'iron', 4 => 'wood', 7 => 'wood' }.freeze
+    'iron_pickaxe' => { 0 => 'iron', 1 => 'iron', 2 => 'iron', 4 => 'wood', 7 => 'wood' }.freeze,
+    'chest' => { 0 => 'planks', 1 => 'planks', 2 => 'planks', 3 => 'planks',
+                 5 => 'planks', 6 => 'planks', 7 => 'planks', 8 => 'planks' }.freeze
   }.freeze
-  RECIPE_OUTPUTS = { 'axe' => 1, 'pickaxe' => 1, 'planks' => 4, 'campfire' => 1, 'lighter' => 1, 'oar' => 1, 'boat' => 1, 'iron_axe' => 1, 'iron_pickaxe' => 1 }.freeze
+  RECIPE_OUTPUTS = { 'axe' => 1, 'pickaxe' => 1, 'planks' => 4, 'campfire' => 1, 'lighter' => 1,
+                     'oar' => 1, 'boat' => 1, 'iron_axe' => 1, 'iron_pickaxe' => 1, 'chest' => 1 }.freeze
   MAX_U32 = (2**32) - 1
 
   class FullError < StandardError; end

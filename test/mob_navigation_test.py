@@ -17,14 +17,14 @@ class NavigationTrainingTest(unittest.TestCase):
     def test_learns_reproducibly_and_beats_progress_baseline(self):
         weights = NAV["train"]()
         self.assertEqual(weights, NAV["train"]())
-        self.assertNotEqual(weights, [0] * 6)
+        self.assertNotEqual(weights, [0] * 8)
         examples = NAV["examples"](991, 600)
 
         def accuracy(w):
             return sum(max(candidates, key=lambda p: sum(a*b for a, b in zip(w, p[0])))[1] == best
                        for candidates, best in examples)
 
-        self.assertGreater(accuracy(weights), accuracy([1, 0, 0, 0, 0, 0]))
+        self.assertGreater(accuracy(weights), accuracy([1, 0, 0, 0, 0, 0, 0, 0]))
 
     def test_cache_reuse_invalidation_and_concurrent_trainers(self):
         # A private, explicitly owned fixture under the build tree, not the user's cache.

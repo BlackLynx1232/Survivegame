@@ -1,27 +1,40 @@
 use magnus::{Error, RArray, Ruby};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 struct SpriteCoverage {
     width: f64,
     height: f64,
     visible: Option<[f64; 4]>,
     opaque: Option<[f64; 4]>,
+    opaque_bounds: Option<[f64; 4]>,
     nonzero: Vec<u32>,
     nonopaque: Vec<u32>,
 }
 
 fn sprite_coverage(path: &str) -> Result<Arc<SpriteCoverage>, String> {
-    static CACHE: OnceLock<Mutex<HashMap<String, Arc<SpriteCoverage>>>> = OnceLock::new();
-    let mut cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()))
-        .lock().map_err(|_| "sprite coverage cache poisoned".to_owned())?;
-    if let Some(coverage) = cache.get(path) {
-        return Ok(Arc::clone(coverage));
+    static CACHE: OnceLock<RwLock<HashMap<String, Arc<SpriteCoverage>>>> = OnceLock::new();
+    let cache_ref = CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+    if let Ok(cache) = cache_ref.read() {
+        if let Some(coverage) = cache.get(path) {
+            return Ok(Arc::clone(coverage));
+        }
     }
+    let coverage = load_sprite_coverage(path)?;
+    let mut cache = cache_ref.write().map_err(|_| "sprite coverage cache poisoned".to_owned())?;
+    if let Some(existing) = cache.get(path) {
+        return Ok(Arc::clone(existing));
+    }
+    cache.insert(path.to_owned(), Arc::clone(&coverage));
+    Ok(coverage)
+}
+
+fn load_sprite_coverage(path: &str) -> Result<Arc<SpriteCoverage>, String> {
     let image = image::open(path).map_err(|error| format!("cannot load sprite {path}: {error}"))?.into_rgba8();
     let (width, height) = image.dimensions();
     let mut heights = vec![0u32; width as usize];
     let mut visible: Option<[u32; 4]> = None;
+    let mut opaque_bounds: Option<[u32; 4]> = None;
     let mut best: Option<[u32; 4]> = None;
     let mut best_area = 0u64;
     let stride = width as usize + 1;
@@ -45,6 +58,17 @@ fn sprite_coverage(path: &str) -> Result<Arc<SpriteCoverage>, String> {
                     None => visible = Some([x, y, x + 1, y + 1]),
                 }
             }
+            if alpha == 255 {
+                match &mut opaque_bounds {
+                    Some(bounds) => {
+                        bounds[0] = bounds[0].min(x);
+                        bounds[1] = bounds[1].min(y);
+                        bounds[2] = bounds[2].max(x + 1);
+                        bounds[3] = bounds[3].max(y + 1);
+                    }
+                    None => opaque_bounds = Some([x, y, x + 1, y + 1]),
+                }
+            }
             heights[x as usize] = if alpha == 255 { heights[x as usize] + 1 } else { 0 };
         }
         let mut stack: Vec<usize> = Vec::new();
@@ -66,12 +90,21 @@ fn sprite_coverage(path: &str) -> Result<Arc<SpriteCoverage>, String> {
         width: f64::from(width), height: f64::from(height),
         visible: visible.map(|b| b.map(f64::from)),
         opaque: best.map(|b| b.map(f64::from)),
+        opaque_bounds: opaque_bounds.map(|b| b.map(f64::from)),
         nonzero, nonopaque,
     });
-    cache.insert(path.to_owned(), Arc::clone(&coverage));
     Ok(coverage)
 }
 
+#[inline]
+fn exact_bounds(rect: [f64; 4], source: [f64; 4], coverage: &SpriteCoverage) -> [f64; 4] {
+    let sx = rect[2] / coverage.width;
+    let sy = rect[3] / coverage.height;
+    [rect[0] + source[0] * sx, rect[1] + source[1] * sy,
+     rect[0] + source[2] * sx, rect[1] + source[3] * sy]
+}
+
+#[inline]
 fn source_bounds(rect: [f64; 4], source: [f64; 4], coverage: &SpriteCoverage, inward: bool) -> [f64; 4] {
     let (sx, sy) = (rect[2] / coverage.width, rect[3] / coverage.height);
     // Both Cairo scaling passes may filter adjacent pixels; round conservatively in screen space.
@@ -83,6 +116,7 @@ fn source_bounds(rect: [f64; 4], source: [f64; 4], coverage: &SpriteCoverage, in
      rect[1] + source[3] * sy - sign * pad_y]
 }
 
+#[inline]
 fn mask_sum(mask: &[u32], coverage: &SpriteCoverage, rect: [f64; 4]) -> u32 {
     let x0 = rect[0].floor().clamp(0.0, coverage.width) as usize;
     let y0 = rect[1].floor().clamp(0.0, coverage.height) as usize;
@@ -144,8 +178,20 @@ fn occlusion(width: f64, height: f64, geometry: &[f64], paths: &[String]) -> Res
     {
         return Err("invalid occlusion snapshot".into());
     }
-    let mut later_opaque: Vec<([f64; 4], [f64; 4], Arc<SpriteCoverage>)> = Vec::new();
-    let mut visible = Vec::new();
+    let mut resolved: HashMap<&str, Arc<SpriteCoverage>> = HashMap::new();
+    let mut coverages = Vec::with_capacity(paths.len());
+    for path in paths {
+        if let Some(coverage) = resolved.get(path.as_str()) {
+            coverages.push(Arc::clone(coverage));
+        } else {
+            let coverage = sprite_coverage(path)?;
+            resolved.insert(path.as_str(), Arc::clone(&coverage));
+            coverages.push(coverage);
+        }
+    }
+    let mut later_opaque: Vec<([f64; 4], [f64; 4], Arc<SpriteCoverage>, Option<[f64; 4]>)> =
+        Vec::with_capacity(paths.len());
+    let mut visible = Vec::with_capacity(paths.len());
     for index in (0..paths.len()).rev() {
         let values = &geometry[index * STRIDE..(index + 1) * STRIDE];
         let target = [values[0], values[1], values[2], values[3]];
@@ -157,9 +203,9 @@ fn occlusion(width: f64, height: f64, geometry: &[f64], paths: &[String]) -> Res
         {
             return Err("invalid occlusion geometry".into());
         }
-        let coverage = sprite_coverage(&paths[index])?;
+        let coverage = &coverages[index];
         let mut target_bounds = if values[8] == 1.0 {
-            coverage.visible.map(|bounds| source_bounds(sprite, bounds, &coverage, false))
+            coverage.visible.map(|bounds| source_bounds(sprite, bounds, coverage, false))
                 .unwrap_or([target[0] - 4.0, target[1] - 4.0, target[0] + target[2] + 4.0, target[1] + target[3] + 4.0])
         } else {
             [target[0] - 4.0, target[1] - 4.0, target[0] + target[2] + 4.0, target[1] + target[3] + 4.0]
@@ -168,21 +214,37 @@ fn occlusion(width: f64, height: f64, geometry: &[f64], paths: &[String]) -> Res
         target_bounds[1] = target_bounds[1].max(0.0);
         target_bounds[2] = target_bounds[2].min(width);
         target_bounds[3] = target_bounds[3].min(height);
+        let target_exact = if values[8] == 1.0 {
+            coverage.visible.map(|visible| exact_bounds(sprite, visible, coverage))
+        } else {
+            Some([target[0], target[1], target[0] + target[2], target[1] + target[3]])
+        }.map(|bounds| {
+            // Only on-screen pixels are compared, so clip to the viewport like target_bounds.
+            [bounds[0].max(0.0), bounds[1].max(0.0), bounds[2].min(width), bounds[3].min(height)]
+        });
         let hidden = values[9] == 0.0 && target_bounds[0] < target_bounds[2] && target_bounds[1] < target_bounds[3]
-            && later_opaque.iter().any(|(opaque, front_sprite, front_coverage)| {
-                (opaque[0] <= target_bounds[0] && opaque[1] <= target_bounds[1]
+            && later_opaque.iter().any(|(opaque, front_sprite, front_coverage, front_opaque_bounds)| {
+                let bounds_ok = match (front_opaque_bounds, target_exact) {
+                    (Some(front_bounds), Some(target_exact)) =>
+                        target_exact[0] >= front_bounds[0] && target_exact[1] >= front_bounds[1] &&
+                            target_exact[2] <= front_bounds[2] && target_exact[3] <= front_bounds[3],
+                    _ => true,
+                };
+                bounds_ok && ((opaque[0] <= target_bounds[0] && opaque[1] <= target_bounds[1]
                     && opaque[2] >= target_bounds[2] && opaque[3] >= target_bounds[3])
                     || (front_sprite[0] < target_bounds[2] && front_sprite[1] < target_bounds[3]
                         && front_sprite[0] + front_sprite[2] > target_bounds[0]
                         && front_sprite[1] + front_sprite[3] > target_bounds[1]
-                        && covered_by_sprite(target_bounds, sprite, values[8] == 1.0, &coverage,
-                                             *front_sprite, front_coverage))
+                        && covered_by_sprite(target_bounds, sprite, values[8] == 1.0, coverage,
+                                             *front_sprite, front_coverage)))
             });
         if !hidden { visible.push(index); }
         if let Some(source) = coverage.opaque {
-            let opaque = source_bounds(sprite, source, &coverage, true);
+            let opaque = source_bounds(sprite, source, coverage, true);
             if opaque[0] < opaque[2] && opaque[1] < opaque[3] {
-                later_opaque.push((opaque, sprite, coverage));
+                let front_opaque_bounds = coverage.opaque_bounds
+                    .map(|bounds| exact_bounds(sprite, bounds, coverage));
+                later_opaque.push((opaque, sprite, Arc::clone(coverage), front_opaque_bounds));
             }
         }
     }
@@ -209,7 +271,7 @@ fn visible(view: &[f64], bounds: &[f64], positions: &[f64]) -> Result<Vec<usize>
     if !offsets.iter().all(|v| v.is_finite()) {
         return Err("visibility bounds outside supported range");
     }
-    let mut result = Vec::new();
+    let mut result = Vec::with_capacity(positions.len() / 2);
     for (index, point) in positions.chunks_exact(2).enumerate() {
         let x = map_x + point[0] * tile;
         let y = map_y + point[1] * tile;

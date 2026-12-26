@@ -1,5 +1,5 @@
 use image::{imageops, ImageFormat, RgbaImage};
-use magnus::{function, Error, Object, RArray, Ruby};
+use magnus::{function, Error, Object, RArray, RString, Ruby};
 use rayon::join;
 use rayon::prelude::*;
 use sha2::{Digest, Sha256};
@@ -13,6 +13,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 mod game;
+mod renderer;
 mod visibility;
 
 struct FrameCounter {
@@ -34,12 +35,21 @@ impl FrameCounter {
     }
 }
 
-fn frame_rate() -> f64 {
+fn frame_counter() -> &'static Mutex<FrameCounter> {
     static COUNTER: OnceLock<Mutex<FrameCounter>> = OnceLock::new();
-    let counter = COUNTER.get_or_init(|| Mutex::new(FrameCounter {
+    COUNTER.get_or_init(|| Mutex::new(FrameCounter {
         started: Instant::now(), frames: 0, fps: 0.0,
-    }));
-    counter.lock().expect("frame counter mutex poisoned").record(Instant::now())
+    }))
+}
+
+fn frame_rate() -> f64 {
+    frame_counter().lock().expect("frame counter mutex poisoned").record(Instant::now())
+}
+
+fn reset_frame_rate() {
+    if let Ok(mut counter) = frame_counter().lock() {
+        *counter = FrameCounter { started: Instant::now(), frames: 0, fps: 0.0 };
+    }
 }
 
 const SEASONS: &[(&str, &[&str])] = &[
@@ -463,6 +473,56 @@ fn generate_world(
     })
 }
 
+fn renderer_available() -> bool {
+    renderer::available()
+}
+
+fn renderer_init(
+    ruby: &Ruby,
+    width: u32,
+    height: u32,
+    ground_path: String,
+    sprites: Vec<String>,
+) -> Result<bool, Error> {
+    renderer::init(width, height, &ground_path, sprites)
+        .map_err(|error| Error::new(ruby.exception_runtime_error(), error))
+}
+
+fn renderer_resize(ruby: &Ruby, width: u32, height: u32) -> Result<bool, Error> {
+    renderer::resize(width, height)
+        .map_err(|error| Error::new(ruby.exception_runtime_error(), error))
+}
+
+fn renderer_frame(ruby: &Ruby, scene: RString) -> Result<Option<RString>, Error> {
+    let bytes = unsafe { scene.as_slice() };
+    match renderer::frame_visit(bytes, |frame| ruby.str_from_slice(frame)) {
+        Ok(Some(output)) => Ok(Some(output)),
+        Ok(None) => Ok(None),
+        Err(error) => Err(Error::new(ruby.exception_runtime_error(), error)),
+    }
+}
+
+fn renderer_frame_ptr(ruby: &Ruby, scene: RString) -> Result<Option<u64>, Error> {
+    let bytes = unsafe { scene.as_slice() };
+    match renderer::frame_ptr(bytes) {
+        Ok(Some((pointer, _width, _height))) => Ok(Some(pointer as u64)),
+        Ok(None) => Ok(None),
+        Err(error) => Err(Error::new(ruby.exception_runtime_error(), error)),
+    }
+}
+
+fn renderer_dispose(ruby: &Ruby) -> Result<bool, Error> {
+    renderer::dispose().map_err(|error| Error::new(ruby.exception_runtime_error(), error))
+}
+
+fn renderer_atlas_uvs(ruby: &Ruby) -> Result<String, Error> {
+    renderer::atlas_uvs_json().map_err(|error| Error::new(ruby.exception_runtime_error(), error))
+}
+
+fn renderer_stats(ruby: &Ruby) -> Result<String, Error> {
+    renderer::stats_json().map_err(|error| Error::new(ruby.exception_runtime_error(), error))
+}
+
 #[magnus::init]
 fn init(ruby: &Ruby) -> Result<(), Error> {
     let module = ruby.define_module("SurviveEngine")?;
@@ -483,8 +543,18 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
     module.define_singleton_method("set_navigation_model", function!(game::set_navigation_model, 1))?;
     module.define_singleton_method("compress_chunk_data", function!(game::compress_chunk_data, 1))?;
     module.define_singleton_method("frame_rate", function!(frame_rate, 0))?;
+    module.define_singleton_method("reset_frame_rate", function!(reset_frame_rate, 0))?;
     module.define_singleton_method("visible_indices", function!(visibility::visible_indices, 3))?;
     module.define_singleton_method("unoccluded_indices", function!(visibility::unoccluded_indices, 4))?;
+    module.define_singleton_method("benchmark", function!(game::benchmark, 1))?;
+    module.define_singleton_method("renderer_available?", function!(renderer_available, 0))?;
+    module.define_singleton_method("renderer_init", function!(renderer_init, 4))?;
+    module.define_singleton_method("renderer_resize", function!(renderer_resize, 2))?;
+    module.define_singleton_method("renderer_frame", function!(renderer_frame, 1))?;
+    module.define_singleton_method("renderer_frame_ptr", function!(renderer_frame_ptr, 1))?;
+    module.define_singleton_method("renderer_dispose", function!(renderer_dispose, 0))?;
+    module.define_singleton_method("renderer_atlas_uvs", function!(renderer_atlas_uvs, 0))?;
+    module.define_singleton_method("renderer_stats", function!(renderer_stats, 0))?;
     Ok(())
 }
 

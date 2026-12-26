@@ -21,6 +21,10 @@ class GameSession
   PLAYER_MAX_TEMPERATURE = 55.0
   PLAYER_HEAT_RATE = 2.0
   PLAYER_COOL_RATE = 1.0
+  BONUS_CHEST_ITEMS = { 'wood' => 6, 'stone' => 3, 'apples' => 3, 'berries' => 2,
+                        'planks' => 4, 'campfire' => 1, 'lighter' => 1 }.freeze
+  BONUS_CHEST_OFFSETS = [[1, 0], [0, 1], [-1, 0], [0, -1], [2, 0], [0, 2]].freeze
+  STRUCTURE_OFFSETS = [[5, 0], [-5, 2], [2, -5], [0, 6], [-4, -4]].freeze
 
   attr_reader :state, :clock, :player_temperature
 
@@ -96,13 +100,10 @@ class GameSession
     settings = world.fetch('settings', {})
     bonus_chest = settings['bonus_chest']
     bonus_chest = settings[:bonus_chest] if bonus_chest.nil?
-    if bonus_chest
-      bonus = { 'wood' => 6, 'stone' => 3, 'apples' => 3, 'berries' => 2,
-                'planks' => 4, 'campfire' => 1, 'lighter' => 1 }
-      bonus.each do |item, count|
-        state['inventory'][item] = state['inventory'].fetch(item, 0) + count
-      end
-      state['message'] = 'Бонусный сундук: выдан стартовый набор.'
+    if bonus_chest && (position = find_free_starting_tile(state, BONUS_CHEST_OFFSETS))
+      state['chests'] ||= []
+      state['chests'] << { 'x' => position[0], 'y' => position[1], 'items' => BONUS_CHEST_ITEMS.dup }
+      state['message'] = 'Бонусный сундук ждёт рядом со спавном.'
     end
 
     structures = settings['structures']
@@ -110,35 +111,52 @@ class GameSession
     add_starting_structures(state) if structures
   end
 
-  def add_starting_structures(state)
+  def occupied_starting_tiles(state)
     occupied = {}
     (state.fetch('entities', []) + state.fetch('hostiles', []) +
-      state.fetch('fires', []) + state.fetch('boats', [])).each do |entry|
+      state.fetch('fires', []) + state.fetch('boats', []) +
+      state.fetch('chests', [])).each do |entry|
       occupied[[entry['x'], entry['y']]] = true
     end
-    water = {}
     state.fetch('water', []).each do |entry|
       next unless entry.is_a?(Array) && entry.length >= 2
 
-      water[[entry[0], entry[1]]] = true
+      occupied[[entry[0], entry[1]]] = true
     end
+    occupied
+  end
+
+  def find_free_starting_tile(state, offsets)
+    occupied = occupied_starting_tiles(state)
+    spawn_x = state.fetch('x')
+    spawn_y = state.fetch('y')
+    offsets.each do |dx, dy|
+      x = spawn_x + dx
+      y = spawn_y + dy
+      return [x, y] unless occupied[[x, y]]
+    end
+    nil
+  end
+
+  def add_starting_structures(state)
+    occupied = occupied_starting_tiles(state)
     spawn_x = state.fetch('x')
     spawn_y = state.fetch('y')
     state['fires'] ||= []
     placed = 0
-    [[5, 0], [-5, 2], [2, -5], [0, 6], [-4, -4]].each do |dx, dy|
+    STRUCTURE_OFFSETS.each do |dx, dy|
       break if placed >= 3
 
       x = spawn_x + dx
       y = spawn_y + dy
-      next if occupied[[x, y]] || water[[x, y]]
+      next if occupied[[x, y]]
 
       state['fires'] << { 'x' => x, 'y' => y, 'lit' => false, 'cooking' => nil }
       occupied[[x, y]] = true
       placed += 1
     end
   end
-  private :apply_world_start_settings, :add_starting_structures
+  private :apply_world_start_settings, :occupied_starting_tiles, :find_free_starting_tile, :add_starting_structures
 
   def perform(action, spawn_bounds: nil)
     check_save
@@ -344,6 +362,32 @@ class GameSession
       updated.fetch('inventory')[item] = total
     end
     updated.fetch('drops').delete_at(index)
+    commit!(updated)
+  end
+
+  def chest_take_item(chest_x, chest_y, item)
+    raise ArgumentError, 'player is dead' if @state.fetch('health').zero?
+
+    updated = copy(@state)
+    distance = (chest_x - updated.fetch('x')).abs + (chest_y - updated.fetch('y')).abs
+    raise ArgumentError, 'chest is out of reach' if distance > 1
+
+    chest = updated.fetch('chests', []).find { |entry| entry['x'] == chest_x && entry['y'] == chest_y }
+    raise ArgumentError, 'chest not found' unless chest
+
+    items = chest.fetch('items')
+    count = items.fetch(item, 0)
+    raise ArgumentError, 'chest is empty' unless count.is_a?(Integer) && count.positive?
+
+    total = updated.fetch('inventory').fetch(item) + count
+    raise ArgumentError, "too many #{item}" if total > InventoryLayout::MAX_U32
+    if InventoryLayout::UNIQUE_ITEMS.include?(item) && total > 1
+      raise InventoryLayout::FullError, "already carrying #{item}"
+    end
+
+    InventoryLayout.add!(updated.fetch('inventory_layout'), item, count)
+    updated.fetch('inventory')[item] = total
+    items.delete(item)
     commit!(updated)
   end
 

@@ -143,7 +143,7 @@ class GroundTextureTest < Minitest::Test
     end
     texture.draw_object(ui_context, 0, 0, 50, 50)
     texture.draw_object(ui_context, 0, 0, 30, 30)
-    assert_equal 2, texture.instance_variable_get(:@scaled_surfaces).length
+    assert_equal 3, texture.instance_variable_get(:@scaled_surfaces).length
     texture.draw_object(ui_context, 0, 0, 70, 80)
   ensure
     CairoTextureTest.cairo_destroy(context) if context

@@ -1,0 +1,14 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# Измеряет пропускную способность CPU-части Rust-движка (действия/тик через JSON-API).
+# Запуск: ruby bin/bench-cpu [iterations]
+
+require 'json'
+require_relative '../lib/survive_engine'
+
+iterations = (ARGV[0] || '20').to_i
+result = JSON.parse(SurviveEngine.benchmark(iterations))
+puts format('CPU throughput: actions=%d seconds=%.4f actions_per_second=%.1f state_bytes=%d',
+            result.fetch('actions'), result.fetch('seconds'),
+            result.fetch('actions_per_second'), result.fetch('state_bytes'))

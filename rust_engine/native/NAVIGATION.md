@@ -1,10 +1,15 @@
 # Mob navigation
 
-The Python trainer learns a six-feature first-step ranker on seeded 5×5
+The Python trainer learns an eight-feature first-step ranker on seeded 9×9
 synthetic maps with Dijkstra labels. Rust supplies the C planner with a 9×9
 snapshot of active world tiles: water, entities, boats, campfires, the player
 and inactive or out-of-bounds tiles are blocked. Current walkable terrain has
 uniform cost; the C interface also supports costlier tiles.
+
+Features beyond goal progress, diagonal steps, lookahead and side clearance:
+openness of the destination cell's eight neighbours (less wall-hugging and
+dead-end entry) and a three-step forward lookahead (prefers corridors that
+continue instead of oscillating at corners).
 
 C runs Dijkstra with a fixed maximum of 81 settled nodes and 81² minimum-node
 checks per decision. Orthogonal, diagonal and costly-tile step costs are 10,
@@ -17,8 +22,12 @@ crossing, matching existing movement rules.
 
 Rust restricts the first step to legal destinations, and frightened animals
 may only step farther from the player. Hostile adjacent attacks take priority.
-If the model is unavailable or the planner cannot propose a legal move, the
-existing policy remains in effect; Rust rechecks the final destination.
+Animals now keep a persistent wander target for several ticks instead of
+re-rolling a random direction every tick, so grazing, roaming and fleeing are
+less chaotic and more goal-directed. If the trained model is unavailable,
+Rust falls back to the built-in trained defaults matching the same feature
+layout; the Python script digest in the cache invalidates old six-feature
+models automatically and retrains on the next opened world.
 
 This is bounded, stateless local planning, not global pathfinding. Walls larger
 than the snapshot, blocked boundaries, moving obstacles or changing goals can

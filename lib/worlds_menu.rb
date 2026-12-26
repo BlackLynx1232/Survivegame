@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'survive_engine'
+require 'json'
 require_relative 'locale_catalog'
 require_relative 'settings_window'
 require_relative 'settings_manager'
@@ -14,6 +15,7 @@ require_relative 'game_inventory_view'
 require_relative 'game_motion'
 require_relative 'mob_scenario'
 require_relative 'sound_player'
+require_relative 'cairo_draw'
 require_relative 'ground_texture' if RUBY_PLATFORM.include?('linux')
 require 'chunky_png'
 
@@ -63,7 +65,7 @@ class WorldsMenu
     .map { |direction, pose| "animal_#{direction}_#{pose}" } +
     %w[zombie skeleton spider vampire].product(%w[left right], %w[idle walk1 walk2 attack hurt death])
     .map { |kind, direction, pose| "#{kind}_#{direction}_#{pose}" } + ['player_dead']).freeze
-  SPRITE_PATHS = (%w[player animal tree bush stone wood apples berries axe pickaxe planks campfire
+  SPRITE_PATHS = (%w[player animal tree bush stone wood apples berries axe pickaxe planks campfire chest
                      campfire_lit lighter raw_meat cooked_meat oar boat iron_ore iron iron_axe iron_pickaxe
                      tree_autumn tree_autumn_yellow tree_autumn_orange tree_autumn_red
                      tree_winter tree_spring tree_bare zombie skeleton spider vampire
@@ -183,6 +185,9 @@ class WorldsMenu
     @game_overlay = nil
     @binding_action = nil
     @mouse_x = @mouse_y = 0
+    @chest_open = nil
+    @chest_drag = nil
+    @chest_drop_bounds = nil
     @ambient_sound_key = nil
     @paused_by_focus = false
     @last_sound_event = nil
@@ -225,12 +230,21 @@ class WorldsMenu
       @rendered_overlay = @game_overlay
       @draw_context = params[:context]
       begin
+        frame_started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         draw_game_screen
         if @game_overlay
           @hit_targets.clear
-          @game_overlay == :inventory ? draw_inventory_overlay : draw_game_overlay
+          case @game_overlay
+          when :inventory then draw_inventory_overlay
+          when :chest then draw_chest_overlay
+          else draw_game_overlay
+          end
         end
-        draw_text(format('FPS: %.0f', SurviveEngine.frame_rate), 10, 135, 90, size: 11, shade: :text)
+        @current_fps = SurviveEngine.frame_rate
+        if @show_fps_overlay
+          record_frame_cost(Process.clock_gettime(Process::CLOCK_MONOTONIC) - frame_started)
+          draw_text(fps_label, 10, 135, 640, size: 11, shade: :text)
+        end
       ensure
         @draw_context = nil
       end
@@ -285,6 +299,14 @@ class WorldsMenu
 
   def handle_mouse_down(x, y, button)
     @mouse_x, @mouse_y = x, y
+    if button == 1 && @screen == :game && @game_overlay == :chest && @rendered_overlay == :chest
+      target = hit_target(x, y)
+      if target && target[:chest_slot]
+        @chest_drag = { item: target[:chest_slot], origin: [x, y] }
+        @canvas&.queue_redraw_all
+      end
+      return
+    end
     if button == 3 && @screen == :game && @game_overlay == :inventory && @rendered_overlay == :inventory &&
        @game_session.inventory_layout['cursor']
       target = hit_target(x, y)
@@ -317,6 +339,22 @@ class WorldsMenu
 
   def handle_mouse_up(x, y, button)
     @mouse_x, @mouse_y = x, y
+    if button == 1 && @screen == :game && @game_overlay == :chest && @rendered_overlay == :chest && @chest_drag
+      drag = @chest_drag
+      @chest_drag = nil
+      target = hit_target(x, y)
+      over_inventory = if @chest_drop_bounds
+                         bx, by, bw, bh = @chest_drop_bounds
+                         x.between?(bx, bx + bw) && y.between?(by, by + bh)
+                       else
+                         false
+                       end
+      if over_inventory || (target && target[:chest_slot] == drag[:item])
+        transfer_chest_item(drag[:item])
+      end
+      @canvas&.queue_redraw_all
+      return
+    end
     if button == 3 && @right_drag
       targets = @right_drag
       @right_drag = nil
@@ -368,6 +406,7 @@ class WorldsMenu
       @canvas&.queue_redraw_all
     end
     @canvas&.queue_redraw_all if @screen == :game && @game_overlay == :inventory && @game_session.inventory_layout['cursor']
+    @canvas&.queue_redraw_all if @screen == :game && @game_overlay == :chest && @chest_drag
   end
 
   def handle_focus_lost
@@ -376,6 +415,7 @@ class WorldsMenu
     @eating = nil
     @drag_origin = nil
     @drag_can_drop = nil
+    @chest_drag = nil
     @inventory_key_held = nil
     if @pause_when_unfocused != false && @screen == :game && @game_session && @game_overlay.nil?
       @paused_by_focus = true
@@ -410,6 +450,11 @@ class WorldsMenu
     update_run_modifier(event)
     key = event[:ext_key]&.to_s
     key = event[:key].to_s.downcase if key.nil? || key.empty?
+    if key.downcase == 'f3'
+      @show_fps_overlay = !@show_fps_overlay
+      @canvas&.queue_redraw_all
+      return true
+    end
     if @key_bindings.action_for(key) == 'inventory' && (@game_overlay.nil? || @game_overlay == :inventory)
       return true if @inventory_key_held == key
 
@@ -423,6 +468,10 @@ class WorldsMenu
       if @binding_action
         @binding_action = nil
       elsif @game_overlay == :inventory
+        @game_overlay = nil
+      elsif @game_overlay == :chest
+        @chest_drag = nil
+        @chest_open = nil
         @game_overlay = nil
       elsif @game_overlay == :controls
         @game_overlay = :pause
@@ -498,6 +547,9 @@ class WorldsMenu
   def update_game(now = Process.clock_gettime(Process::CLOCK_MONOTONIC))
     return if check_background_save_failed(now)
 
+    if @screen == :game && @canvas && (@game_overlay.nil? || %i[inventory chest].include?(@game_overlay))
+      @canvas.queue_redraw_all
+    end
     @settings_window.commit_if_dirty(now)
     show_death_if_needed if @screen == :game
     update_animation(now)
@@ -575,7 +627,7 @@ class WorldsMenu
   def update_ambient_animation(now)
     return unless @screen == :game && @game_session
 
-    active = @game_overlay.nil? || @game_overlay == :inventory
+    active = @game_overlay.nil? || %i[inventory chest].include?(@game_overlay)
     state = @game_session.state
     time = clock_data(state)
     climate = time && Climate.at(time, state.fetch('seed'))
@@ -596,7 +648,7 @@ class WorldsMenu
   end
 
   def update_ambient_sound
-    active = @screen == :game && @game_session && (@game_overlay.nil? || @game_overlay == :inventory)
+    active = @screen == :game && @game_session && (@game_overlay.nil? || %i[inventory chest].include?(@game_overlay))
     unless active
       stop_ambient_sound
       return
@@ -635,7 +687,7 @@ class WorldsMenu
   end
 
   def update_world_time(now)
-    unless @screen == :game && (@game_overlay.nil? || @game_overlay == :inventory) && !@simulation_failed
+    unless @screen == :game && (@game_overlay.nil? || %i[inventory chest].include?(@game_overlay)) && !@simulation_failed
       @world_tick_at = nil
       pause_mob_animation(now) if @screen == :game
       return
@@ -677,11 +729,26 @@ class WorldsMenu
 
     fire = state.fetch('fires', []).find { |entry| entry['x'] == world_x && entry['y'] == world_y }
     boat = state.fetch('boats', []).find { |entry| entry['x'] == world_x && entry['y'] == world_y }
+    chest = state.fetch('chests', []).find { |entry| entry['x'] == world_x && entry['y'] == world_y }
+    if chest
+      open_chest(world_x, world_y)
+      return
+    end
     layout = @game_session.inventory_layout
     selected = layout.fetch('slots')[layout.fetch('selected_hotbar')]
     item = selected && selected.fetch('item')
     if boat && !state['in_boat']
       perform_game_action("board_boat:#{world_x}:#{world_y}")
+    elsif !boat && !fire && item == 'chest'
+      occupied = state.fetch('water', []).any? { |wx, wy, _| wx == world_x && wy == world_y } ||
+                 (state.fetch('entities') + state.fetch('hostiles', []) +
+                  state.fetch('fires', []) + state.fetch('boats', []) +
+                  state.fetch('chests', [])).any? { |entry| entry['x'] == world_x && entry['y'] == world_y }
+      if occupied
+        warn 'Chest action unavailable: position occupied'
+      else
+        perform_selected_action("place_chest:#{world_x}:#{world_y}", item)
+      end
     elsif !boat && !fire && item == 'boat' && state.fetch('water', []).any? { |wx, wy, _| wx == world_x && wy == world_y } &&
           !state.fetch('entities').any? { |entity| entity['x'] == world_x && entity['y'] == world_y } && !state['in_boat']
       perform_selected_action("place_boat:#{world_x}:#{world_y}", item)
@@ -717,7 +784,8 @@ class WorldsMenu
     occupied = state.fetch('entities').map { |entity| entity.values_at('x', 'y') } +
                state.fetch('hostiles', []).map { |entity| entity.values_at('x', 'y') } +
                state.fetch('fires', []).map { |fire| fire.values_at('x', 'y') } +
-               state.fetch('boats', []).map { |boat| boat.values_at('x', 'y') }
+               state.fetch('boats', []).map { |boat| boat.values_at('x', 'y') } +
+               state.fetch('chests', []).map { |chest| chest.values_at('x', 'y') }
     [[0, -1], [-1, 0], [1, 0], [0, 1]].any? do |dx, dy|
       x = state.fetch('x') + dx
       y = state.fetch('y') + dy
@@ -730,6 +798,25 @@ class WorldsMenu
     @game_session.use_selected_for(action, item)
   rescue StandardError => error
     msg_box(@locale.translate('Ошибка сохранения игры'), error.message)
+  end
+
+  def open_chest(world_x, world_y)
+    stop_movement
+    @chest_open = [world_x, world_y]
+    @chest_drag = nil
+    @game_overlay = :chest
+    SoundPlayer.play(:button_click)
+    @canvas&.queue_redraw_all
+  end
+
+  def transfer_chest_item(item)
+    return unless @chest_open
+
+    inventory_operation do
+      @game_session.chest_take_item(@chest_open[0], @chest_open[1], item)
+    end
+    SoundPlayer.play(:button_click)
+    @canvas&.queue_redraw_all
   end
 
   def player_hit?(x, y)
@@ -751,8 +838,8 @@ class WorldsMenu
     if drop_index && (world_x - state.fetch('x')).abs + (world_y - state.fetch('y')).abs <= 1
       begin
         @game_session.collect_drop(drop_index)
-      rescue InventoryLayout::FullError => error
-        msg_box(@locale.translate('Не удалось подобрать предметы'), @locale.translate('Недостаточно места в инвентаре или предмет уже имеется.') + "\n#{error.message}")
+      rescue InventoryLayout::FullError
+        return
       rescue StandardError => error
         msg_box(@locale.translate('Ошибка сохранения игры'), error.message)
       end
@@ -943,7 +1030,16 @@ class WorldsMenu
     max_row = ((@height - map_y) / tile).floor
     min_column = ((-map_x) / tile).floor
     max_column = ((@width - map_x) / tile).floor
-    if RUBY_PLATFORM.include?('linux') && @draw_context
+    gpu = gpu_renderer_ready?
+    gpu_ground = []
+    gpu_atlas = []
+    if gpu
+      span = tile * 8.0
+      gpu_ground.push(0.0, 0.0, @width.to_f, @height.to_f,
+                      -map_x / span, -map_y / span,
+                      (@width - map_x) / span, (@height - map_y) / span,
+                      1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0)
+    elsif RUBY_PLATFORM.include?('linux') && @draw_context
       @native_ground ||= GroundTexture.new(GROUND_TEXTURE_PATH)
       @native_ground.draw(@draw_context, map_x, map_y, tile)
     else
@@ -968,46 +1064,64 @@ class WorldsMenu
       end
     end
     time = clock_data(state)
-    if time
-      snow, autumn, drought, bloom = SeasonPalette.for(time)
-      rectangle(0, 0, @width, @height) { fill rgb([230, 239, 244], snow * 0.68) } if snow.positive?
-      rectangle(0, 0, @width, @height) { fill rgb([171, 126, 48], drought * 0.42 + autumn * 0.2) } if drought + autumn > 0
-      rectangle(0, 0, @width, @height) { fill rgb([115, 200, 104], bloom * 0.09) } if bloom.positive?
-      fallen = Climate.at(time, state.fetch('seed')).fetch(:ground_leaves)
-      draw_seasonal_ground(min_row..max_row, min_column..max_column, map_x, map_y, tile, time, fallen, snow)
-    end
-    ice = time ? Climate.at(time, state.fetch('seed')).fetch(:ice) : 0
-    shoreline = state.fetch('shoreline', [])
-    shore_cells = shoreline.to_h { |wx, wy, _, _| [[wx, wy], true] }
-    water_shapes = Hash.new { |hash, kind| hash[kind] = [] }
-    state.fetch('water', []).each do |wx, wy, kind|
-      next if wx < min_column || wx > max_column || wy < min_row || wy > max_row
-      next if shore_cells[[wx, wy]]
-
-      water_shapes[kind] << [map_x + wx * tile, map_y + wy * tile, tile + 1, tile + 1]
-    end
-    shoreline.each do |wx, wy, kind, mask|
-      next if kind.zero? || wx < min_column || wx > max_column || wy < min_row || wy > max_row
-
-      16.times do |index|
-        next if (mask & (1 << index)).zero?
-
-        water_shapes[kind] << [map_x + (wx + index % 4 / 4.0) * tile,
-                               map_y + (wy + index / 4 / 4.0) * tile,
-                               tile / 4.0 + 0.5, tile / 4.0 + 0.5]
+    static_count = 0
+    static_packed = ''.b
+    if gpu
+      static_count, static_packed = gpu_static_layer(state, time, min_row, max_row,
+                                                      min_column, max_column, map_x, map_y, tile)
+    else
+      if time
+        snow, autumn, drought, bloom = SeasonPalette.for(time)
+        fill_rectangle(0, 0, @width, @height, [230, 239, 244], snow * 0.68) if snow.positive?
+        fill_rectangle(0, 0, @width, @height, [171, 126, 48], drought * 0.42 + autumn * 0.2) if drought + autumn > 0
+        fill_rectangle(0, 0, @width, @height, [115, 200, 104], bloom * 0.09) if bloom.positive?
+        fallen = climate_at(time, state.fetch('seed')).fetch(:ground_leaves)
+        draw_seasonal_ground(min_row..max_row, min_column..max_column, map_x, map_y, tile, time, fallen, snow)
       end
-    end
-    water_colors = { 1 => [57, 141, 159], 2 => [36, 104, 151], 3 => [23, 71, 126] }
-    water_shapes.each do |kind, shapes|
-      path do
-        shapes.each { |shape| rectangle(*shape) }
-        fill rgb(water_colors.fetch(kind))
+      ice = time ? climate_at(time, state.fetch('seed')).fetch(:ice) : 0
+      shoreline = state.fetch('shoreline', [])
+      shore_cells = cached_for_state(state, :shore_cells) do
+        shoreline.to_h { |wx, wy, _, _| [[wx, wy], true] }
       end
-    end
-    if ice.positive? && !water_shapes.empty?
-      path do
-        water_shapes.each_value { |shapes| shapes.each { |shape| rectangle(*shape) } }
-        fill rgb([190, 225, 238], ice * 0.85)
+      water_shapes = Hash.new { |hash, kind| hash[kind] = [] }
+      state.fetch('water', []).each do |wx, wy, kind|
+        next if wx < min_column || wx > max_column || wy < min_row || wy > max_row
+        next if shore_cells[[wx, wy]]
+
+        water_shapes[kind] << [map_x + wx * tile, map_y + wy * tile, tile + 1, tile + 1]
+      end
+      shoreline.each do |wx, wy, kind, mask|
+        next if kind.zero? || wx < min_column || wx > max_column || wy < min_row || wy > max_row
+
+        16.times do |index|
+          next if (mask & (1 << index)).zero?
+
+          water_shapes[kind] << [map_x + (wx + index % 4 / 4.0) * tile,
+                                 map_y + (wy + index / 4 / 4.0) * tile,
+                                 tile / 4.0 + 0.5, tile / 4.0 + 0.5]
+        end
+      end
+      water_colors = { 1 => [57, 141, 159], 2 => [36, 104, 151], 3 => [23, 71, 126] }
+      if RUBY_PLATFORM.include?('linux') && @draw_context
+        water_shapes.each do |kind, shapes|
+          CairoDraw.rectangles(@draw_context, shapes, rgb(water_colors.fetch(kind)))
+        end
+        if ice.positive? && !water_shapes.empty?
+          CairoDraw.rectangles(@draw_context, water_shapes.values.flatten(1), rgb([190, 225, 238], ice * 0.85))
+        end
+      else
+        water_shapes.each do |kind, shapes|
+          path do
+            shapes.each { |shape| rectangle(*shape) }
+            fill rgb(water_colors.fetch(kind))
+          end
+        end
+        if ice.positive? && !water_shapes.empty?
+          path do
+            water_shapes.each_value { |shapes| shapes.each { |shape| rectangle(*shape) } }
+            fill rgb([190, 225, 238], ice * 0.85)
+          end
+        end
       end
     end
     entities = state.fetch('entities').map do |entity|
@@ -1025,6 +1139,10 @@ class WorldsMenu
       entities << [fire.fetch('y'), { 'kind' => fire.fetch('lit') ? 'campfire_lit' : 'campfire',
                                        'x' => fire.fetch('x'), 'y' => fire.fetch('y'),
                                        'cooking' => fire.fetch('cooking') }, fire.fetch('x')]
+    end
+    state.fetch('chests', []).each do |chest|
+      entities << [chest.fetch('y'), { 'kind' => 'chest',
+                                       'x' => chest.fetch('x'), 'y' => chest.fetch('y') }, chest.fetch('x')]
     end
     state.fetch('boats', []).each do |boat|
       next if state['in_boat'] && boat['x'] == state['x'] && boat['y'] == state['y']
@@ -1064,29 +1182,63 @@ class WorldsMenu
       kind = entity.fetch('kind')
       if kind == 'tree'
         if time
-          draw_seasonal_tree(x, y, tile, time, entity.fetch('autumn_color'))
+          if gpu
+            gpu_draw_seasonal_tree(gpu_atlas, x, y, tile, time, entity.fetch('autumn_color'))
+          else
+            draw_seasonal_tree(x, y, tile, time, entity.fetch('autumn_color'))
+          end
+        elsif gpu
+          gpu_emit_sprite(gpu_atlas, kind, x - tile * 0.2, y - tile * 0.65, tile * 1.4, tile * 1.7)
         else
           draw_game_sprite(kind, x - tile * 0.2, y - tile * 0.65, tile * 1.4, tile * 1.7)
         end
       elsif kind == 'player'
         phase = @movement_animation && (now - @movement_animation.fetch(:started_at)) / @movement_animation.fetch(:duration)
         bob = phase ? Math.sin(Math::PI * phase.clamp(0, 1)) * tile * 0.04 : 0
-        draw_game_sprite('boat', x - tile * 0.15, y + tile * 0.2, tile * 1.3, tile * 0.8) if state['in_boat']
-        sprite = player_sprite(now)
-        if sprite == 'player_dead'
-          draw_game_sprite(sprite, x - tile * 0.18, y + tile * 0.12, tile * 1.36, tile * 0.85)
+        if gpu
+          gpu_emit_sprite(gpu_atlas, 'boat', x - tile * 0.15, y + tile * 0.2, tile * 1.3, tile * 0.8) if state['in_boat']
+          sprite = player_sprite(now)
+          if sprite == 'player_dead'
+            gpu_emit_sprite(gpu_atlas, sprite, x - tile * 0.18, y + tile * 0.12, tile * 1.36, tile * 0.85)
+          else
+            gpu_emit_sprite(gpu_atlas, sprite, x - tile * 0.05, y - tile * 0.36 - bob, tile * 1.1, tile * 1.35)
+          end
         else
-          draw_game_sprite(sprite, x - tile * 0.05, y - tile * 0.36 - bob, tile * 1.1, tile * 1.35)
+          draw_game_sprite('boat', x - tile * 0.15, y + tile * 0.2, tile * 1.3, tile * 0.8) if state['in_boat']
+          sprite = player_sprite(now)
+          if sprite == 'player_dead'
+            draw_game_sprite(sprite, x - tile * 0.18, y + tile * 0.12, tile * 1.36, tile * 0.85)
+          else
+            draw_game_sprite(sprite, x - tile * 0.05, y - tile * 0.36 - bob, tile * 1.1, tile * 1.35)
+          end
         end
       elsif moving_mob?(entity)
-        draw_game_sprite(mob_sprite(entity, now), x - tile * 0.1, y - tile * 0.05, tile * 1.2, tile * 1.05)
+        sprite = mob_sprite(entity, now)
+        if gpu
+          gpu_emit_sprite(gpu_atlas, sprite, x - tile * 0.1, y - tile * 0.05, tile * 1.2, tile * 1.05)
+        else
+          draw_game_sprite(sprite, x - tile * 0.1, y - tile * 0.05, tile * 1.2, tile * 1.05)
+        end
       elsif kind == 'hostile_death'
-        draw_game_sprite(entity.fetch('sprite'), x - tile * 0.1, y - tile * 0.05, tile * 1.2, tile * 1.05)
+        sprite = entity.fetch('sprite')
+        if gpu
+          gpu_emit_sprite(gpu_atlas, sprite, x - tile * 0.1, y - tile * 0.05, tile * 1.2, tile * 1.05)
+        else
+          draw_game_sprite(sprite, x - tile * 0.1, y - tile * 0.05, tile * 1.2, tile * 1.05)
+        end
       else
-        draw_game_sprite(kind, x - tile * 0.1, y - tile * 0.05, tile * 1.2, tile * 1.05)
+        if gpu
+          gpu_emit_sprite(gpu_atlas, kind, x - tile * 0.1, y - tile * 0.05, tile * 1.2, tile * 1.05)
+        else
+          draw_game_sprite(kind, x - tile * 0.1, y - tile * 0.05, tile * 1.2, tile * 1.05)
+        end
         if %w[campfire campfire_lit].include?(kind) && !entity['cooking'].nil?
           meat = entity['cooking'].zero? ? 'cooked_meat' : 'raw_meat'
-          draw_game_sprite(meat, x + tile * 0.25, y - tile * 0.1, tile * 0.5, tile * 0.5)
+          if gpu
+            gpu_emit_sprite(gpu_atlas, meat, x + tile * 0.25, y - tile * 0.1, tile * 0.5, tile * 0.5)
+          else
+            draw_game_sprite(meat, x + tile * 0.25, y - tile * 0.1, tile * 0.5, tile * 0.5)
+          end
         end
       end
     end
@@ -1096,13 +1248,291 @@ class WorldsMenu
       item = InventoryLayout::ITEMS.find { |name| drop.fetch('items').fetch(name).positive? }
       next unless item
 
-      draw_disk(x + tile * 0.5, y + tile * 0.7, tile * 0.24, :background_deep, 0.85)
-      draw_game_sprite(item, x + tile * 0.25, y + tile * 0.42, tile * 0.5, tile * 0.5)
+      if gpu
+        gpu_emit_disk(gpu_atlas, x + tile * 0.5, y + tile * 0.7, tile * 0.24, :background_deep, 0.85)
+        gpu_emit_sprite(gpu_atlas, item, x + tile * 0.25, y + tile * 0.42, tile * 0.5, tile * 0.5)
+      else
+        draw_disk(x + tile * 0.5, y + tile * 0.7, tile * 0.24, :background_deep, 0.85)
+        draw_game_sprite(item, x + tile * 0.25, y + tile * 0.42, tile * 0.5, tile * 0.5)
+      end
     end
+    if gpu && !gpu_blit(gpu_ground, gpu_atlas, static_count, static_packed)
+      unless @gpu_retry
+        @gpu_retry = true
+        return draw_game_screen
+      end
+    end
+    @gpu_retry = false
     draw_world_lighting(state)
     draw_climate_vignette(state)
     draw_game_hud(state)
     draw_world_clocks(state)
+  end
+
+  GPU_INSTANCE_FLOATS = 16
+
+  def climate_at(time, seed = 0)
+    @climate_cache ||= {}
+    key = [time[:season], time[:season_fraction], time[:absolute_day], seed]
+    cached = @climate_cache[key]
+    return cached if cached
+
+    @climate_cache.shift while @climate_cache.length >= 32
+    @climate_cache[key] = Climate.at(time, seed)
+  end
+
+  def cached_for_state(state, key)
+    @state_cache ||= {}
+    entry = @state_cache[state.object_id]
+    unless entry && entry[0].equal?(state)
+      @state_cache.shift while @state_cache.length >= 4
+      entry = [state, {}]
+      @state_cache[state.object_id] = entry
+    end
+    entry[1][key] ||= yield
+  end
+
+  # Статический слой кадра (сезонные тона, листва, вода, лёд) зависит только от
+  # состояния мира и вьюпорта, поэтому кэшируется между кадрами.
+  def gpu_static_layer(state, time, min_row, max_row, min_column, max_column, map_x, map_y, tile)
+    viewport = [@width, @height, map_x, map_y, tile]
+    cache = @gpu_static_cache
+    if cache && cache[0].equal?(state) && cache[1] == viewport
+      return [cache[2], cache[3]]
+    end
+
+    list = []
+    climate = time ? climate_at(time, state.fetch('seed')) : nil
+    if time
+      snow, autumn, drought, bloom = SeasonPalette.for(time)
+      gpu_emit_rect(list, 0, 0, @width, @height, [230, 239, 244], snow * 0.68) if snow.positive?
+      gpu_emit_rect(list, 0, 0, @width, @height, [171, 126, 48], drought * 0.42 + autumn * 0.2) if drought + autumn > 0
+      gpu_emit_rect(list, 0, 0, @width, @height, [115, 200, 104], bloom * 0.09) if bloom.positive?
+      draw_seasonal_ground_gpu(list, min_row..max_row, min_column..max_column, map_x, map_y, tile, time,
+                               climate.fetch(:ground_leaves), snow)
+    end
+    ice = climate ? climate.fetch(:ice) : 0
+    shoreline = state.fetch('shoreline', [])
+    shore_cells = cached_for_state(state, :shore_cells) do
+      shoreline.to_h { |wx, wy, _, _| [[wx, wy], true] }
+    end
+    water_shapes = Hash.new { |hash, kind| hash[kind] = [] }
+    state.fetch('water', []).each do |wx, wy, kind|
+      next if wx < min_column || wx > max_column || wy < min_row || wy > max_row
+      next if shore_cells[[wx, wy]]
+
+      water_shapes[kind] << [map_x + wx * tile, map_y + wy * tile, tile + 1, tile + 1]
+    end
+    shoreline.each do |wx, wy, kind, mask|
+      next if kind.zero? || wx < min_column || wx > max_column || wy < min_row || wy > max_row
+
+      16.times do |index|
+        next if (mask & (1 << index)).zero?
+
+        water_shapes[kind] << [map_x + (wx + index % 4 / 4.0) * tile,
+                               map_y + (wy + index / 4 / 4.0) * tile,
+                               tile / 4.0 + 0.5, tile / 4.0 + 0.5]
+      end
+    end
+    water_colors = { 1 => [57, 141, 159], 2 => [36, 104, 151], 3 => [23, 71, 126] }
+    water_shapes.each do |kind, shapes|
+      color = gpu_rgba(water_colors.fetch(kind))
+      shapes.each { |sx, sy, sw, sh| gpu_emit_quad(list, sx, sy, sw, sh, color) }
+    end
+    if ice.positive? && !water_shapes.empty?
+      color = gpu_rgba([190, 225, 238], ice * 0.85)
+      water_shapes.each_value do |shapes|
+        shapes.each { |sx, sy, sw, sh| gpu_emit_quad(list, sx, sy, sw, sh, color) }
+      end
+    end
+    count = list.length / GPU_INSTANCE_FLOATS
+    packed = list.pack('f*')
+    @gpu_static_cache = [state, viewport, count, packed]
+    [count, packed]
+  end
+
+  def gpu_renderer_ready?
+    return false if @gpu_failed || !@draw_context || !RUBY_PLATFORM.include?('linux')
+    return false unless SurviveEngine.respond_to?(:renderer_available?) && SurviveEngine.renderer_available?
+
+    if @gpu_width != @width || @gpu_height != @height
+      if @gpu_uvs
+        return false unless SurviveEngine.renderer_resize(@width, @height)
+      else
+        sprites = SPRITE_PATHS.flat_map { |name, path| [name, path] }
+        return false unless SurviveEngine.renderer_init(@width, @height, GROUND_TEXTURE_PATH, sprites)
+      end
+      @gpu_uvs = JSON.parse(SurviveEngine.renderer_atlas_uvs)
+      @gpu_width = @width
+      @gpu_height = @height
+    end
+    true
+  rescue StandardError => error
+    warn "Vulkan renderer disabled: #{error.message}"
+    @gpu_failed = true
+    false
+  end
+
+  def gpu_rgba(shade, alpha = 1.0)
+    color = rgb(shade, alpha)
+    [color[:r] / 255.0, color[:g] / 255.0, color[:b] / 255.0, alpha.to_f]
+  end
+
+  def gpu_emit_quad(list, x, y, width, height, color)
+    list.push(x.to_f, y.to_f, width.to_f, height.to_f, 0.0, 0.0, 0.0, 0.0,
+              color[0], color[1], color[2], color[3], 0.0, 0.0, 0.0, 0.0)
+  end
+
+  def gpu_emit_rect(list, x, y, width, height, shade, alpha = 1.0)
+    gpu_emit_quad(list, x, y, width, height, gpu_rgba(shade, alpha))
+  end
+
+  def gpu_emit_sprite(list, sprite, x, y, width, height, opacity = 1.0, rotation = 0.0)
+    uv = @gpu_uvs && @gpu_uvs[sprite]
+    return unless uv
+
+    list.push(x.to_f, y.to_f, width.to_f, height.to_f,
+              uv[0], uv[1], uv[2], uv[3],
+              1.0, 1.0, 1.0, opacity.to_f, rotation.to_f, 0.0, 0.0, 0.0)
+  end
+
+  def gpu_emit_disk(list, center_x, center_y, radius, shade, alpha = 1.0)
+    uv = @gpu_uvs && @gpu_uvs['__disk']
+    return unless uv
+
+    color = gpu_rgba(shade, alpha)
+    list.push((center_x - radius).to_f, (center_y - radius).to_f, (radius * 2).to_f, (radius * 2).to_f,
+              uv[0], uv[1], uv[2], uv[3],
+              color[0], color[1], color[2], color[3], 0.0, 0.0, 0.0, 0.0)
+  end
+
+  def gpu_blit(ground_instances, dynamic_instances, static_count = 0, static_packed = ''.b)
+    dynamic_count = dynamic_instances.length / GPU_INSTANCE_FLOATS
+    ground_count = ground_instances.length / GPU_INSTANCE_FLOATS
+    scene = [ground_count, static_count + dynamic_count].pack('V2') +
+            ground_instances.pack('f*') + static_packed + dynamic_instances.pack('f*')
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    if SurviveEngine.respond_to?(:renderer_frame_ptr)
+      address = SurviveEngine.renderer_frame_ptr(scene)
+      return false unless address
+
+      CairoDraw.paint_rgba_ptr(@draw_context, address, @width, @height)
+    else
+      frame = SurviveEngine.renderer_frame(scene)
+      return false unless frame
+
+      CairoDraw.paint_rgba(@draw_context, frame, @width, @height)
+    end
+    record_gpu_render(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started,
+                      ground_count + static_count + dynamic_count)
+    true
+  rescue StandardError => error
+    warn "Vulkan renderer error: #{error.message}"
+    @gpu_failed = true
+    false
+  end
+
+  # Сглаженная оценка стоимости кадра целиком (мс) для отображения FPS рендера.
+  def record_frame_cost(seconds)
+    ms = seconds * 1000.0
+    @frame_cost_ms = @frame_cost_ms ? (@frame_cost_ms * 0.9 + ms * 0.1) : ms
+    @frame_cost_ms
+  end
+
+  # Сглаженная стоимость GPU-этапа (рендер текстур/чанков + блит в Cairo).
+  def record_gpu_render(seconds, quad_count)
+    ms = seconds * 1000.0
+    @gpu_render_ms = @gpu_render_ms ? (@gpu_render_ms * 0.85 + ms * 0.15) : ms
+    @gpu_render_quads = quad_count
+    @gpu_render_ms
+  end
+
+  # Стоимость прежнего CPU/Cairo-пути для того же количества квадов (мс).
+  # Измеряется один раз на сочетание (размер окна, число квадов) через offscreen
+  # Cairo-поверхность и затем переиспользуется.
+  def cairo_render_baseline_ms(quad_count)
+    bucket = [((quad_count / 100.0).ceil * 100), 100].max
+    key = [@width, @height, bucket]
+    return @cairo_baseline_ms if @cairo_baseline_key == key && @cairo_baseline_ms
+
+    @cairo_baseline_ground ||= GroundTexture.new(GROUND_TEXTURE_PATH)
+    @cairo_baseline_sprite ||= GroundTexture.new(SPRITE_PATHS.fetch('tree'))
+    sample = 0.0
+    2.times do
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      CairoDraw.with_offscreen_surface(@width, @height) do |ui_context|
+        @cairo_baseline_ground.draw(ui_context, 0.0, 0.0, 35.0)
+        bucket.times do |index|
+          @cairo_baseline_sprite.draw_object(ui_context, (index % 20) * 60.0, (index / 20) * 60.0, 60.0, 70.0)
+        end
+      end
+      sample = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - started) * 1000.0
+    end
+    @cairo_baseline_key = key
+    @cairo_baseline_ms = sample
+  rescue StandardError => error
+    warn "Frame baseline measurement failed: #{error.message}"
+    @cairo_baseline_ms = nil
+    nil
+  end
+
+  # Строка HUD: фактический FPS (частота перерисовок), стоимость кадра и
+  # прирост FPS рендера текстур/чанков относительно прежнего CPU/Cairo пути.
+  def fps_label
+    actual = @current_fps || SurviveEngine.frame_rate
+    return format('FPS: %.0f', actual) unless @frame_cost_ms && @frame_cost_ms.positive?
+
+    frame_fps = 1000.0 / @frame_cost_ms
+    label = format('FPS: %.0f  кадр: %.2f мс (~%.0f FPS)', actual, @frame_cost_ms, frame_fps)
+    return label unless @gpu_render_ms && @gpu_render_ms.positive? && @gpu_render_quads && @gpu_uvs
+
+    gpu_ms = @gpu_render_ms
+    gpu_fps = 1000.0 / gpu_ms
+    baseline_ms = cairo_render_baseline_ms(@gpu_render_quads)
+    label += format('  GPU: %.2f мс (~%.0f FPS)', gpu_ms, gpu_fps)
+    if baseline_ms && baseline_ms.positive?
+      base_fps = 1000.0 / baseline_ms
+      gain = (gpu_fps - base_fps) / base_fps * 100.0
+      label += format(', %+.0f%% FPS к CPU (~%.0f FPS, %.2f мс)', gain, base_fps, baseline_ms)
+    end
+    label
+  end
+
+  def draw_seasonal_ground_gpu(list, rows, columns, map_x, map_y, tile, time, fallen, snow)
+    return unless fallen.positive? || snow > 0.4
+
+    rows.each do |row|
+      columns.each do |column|
+        if fallen.positive? && ((column * 73 + row * 127) & 15) < (fallen * 8).ceil
+          hash = (column * 73_856_093 ^ row * 19_349_663) & 0x7fffffff
+          sprite = time[:month] == 'Декабрь' ? 'leaf_brown' : LEAF_SPRITES[hash % LEAF_SPRITES.length]
+          x = map_x + (column + 0.1 + (hash % 47) / 100.0) * tile
+          y = map_y + (row + 0.48 + ((hash / 47) % 31) / 100.0) * tile
+          gpu_emit_sprite(list, sprite, x, y, tile * 0.17, tile * 0.12, fallen, 0.0)
+        end
+        if snow > 0.4 && ((column * 41 + row * 67) & 7).zero?
+          gpu_emit_disk(list, map_x + (column + 0.5) * tile, map_y + (row + 0.65) * tile,
+                        tile * 0.22, [245, 249, 253], (snow - 0.4) * 0.7)
+        end
+      end
+    end
+  end
+
+  def gpu_draw_seasonal_tree(list, x, y, tile, time, autumn_color)
+    climate = climate_at(time)
+    gpu_emit_sprite(list, 'tree_bare', x - tile * 0.2, y - tile * 0.65, tile * 1.4, tile * 1.7)
+    [['tree', (1 - climate[:autumn]) * climate[:leaves]],
+     ["tree_autumn_#{autumn_color}", climate[:autumn] * climate[:leaves]],
+     ['tree_spring', climate[:buds] * climate[:leaves] * 0.45]].each do |sprite, strength|
+      next unless strength >= 0.5
+
+      gpu_emit_sprite(list, sprite, x - tile * 0.2, y - tile * 0.65, tile * 1.4, tile * 1.7, strength)
+    end
+    return unless climate[:buds].positive?
+
+    [[0.35, -0.15], [0.55, -0.4], [0.72, -0.12]].each do |dx, dy|
+      gpu_emit_disk(list, x + tile * dx, y + tile * dy, tile * 0.035, [149, 193, 85], climate[:buds])
+    end
   end
 
   def cull_occluded_objects(entities, drops, tile, map_x, map_y, time, now)
@@ -1173,12 +1603,12 @@ class WorldsMenu
 
     rows.each do |row|
       columns.each do |column|
-        if fallen.positive? && ((column * 73 + row * 127) & 7) < (fallen * 7).ceil
+        if fallen.positive? && ((column * 73 + row * 127) & 15) < (fallen * 8).ceil
           hash = (column * 73_856_093 ^ row * 19_349_663) & 0x7fffffff
           sprite = time[:month] == 'Декабрь' ? 'leaf_brown' : LEAF_SPRITES[hash % LEAF_SPRITES.length]
           x = map_x + (column + 0.1 + (hash % 47) / 100.0) * tile
           y = map_y + (row + 0.48 + ((hash / 47) % 31) / 100.0) * tile
-          draw_leaf_sprite(sprite, x, y, tile * 0.17, tile * 0.12, fallen, (hash % 16) * Math::PI / 8)
+          draw_leaf_sprite(sprite, x, y, tile * 0.17, tile * 0.12, fallen, 0.0)
         end
         if snow > 0.4 && ((column * 41 + row * 67) & 7).zero?
           draw_disk(map_x + (column + 0.5) * tile, map_y + (row + 0.65) * tile,
@@ -1198,7 +1628,7 @@ class WorldsMenu
     time = clock_data(state)
     return unless time
 
-    climate = Climate.at(time, state.fetch('seed'))
+    climate = climate_at(time, state.fetch('seed'))
     levels = [0.60, 0.0, 0.0, 0.96, 0.60]
     i = time.fetch(:part_index)
     p = time.fetch(:part_fraction)
@@ -1208,7 +1638,7 @@ class WorldsMenu
                  levels[i] * (1 - p) + levels[i + 1] * p
                end
     if darkness.positive?
-      rectangle(0, 0, @width, @height) { fill rgb([3, 6, 14], darkness) }
+      fill_rectangle(0, 0, @width, @height, [3, 6, 14], darkness)
       draw_campfire_lights(state, darkness)
     end
     phase = Process.clock_gettime(Process::CLOCK_MONOTONIC)
@@ -1220,7 +1650,7 @@ class WorldsMenu
         x = (index * 97 + phase * (index % 3 + 2) * 5) % @width
         y = (index * 67 + phase * (weather == :rain ? 200 : 32) * (index % 3 + 1)) % @height
         if weather == :rain
-          rectangle(x, y, 1.5, 9) { fill rgb([173, 202, 229], 0.55) }
+          fill_rectangle(x, y, 1.5, 9, [173, 202, 229], 0.55)
         else
           draw_disk(x, y, 1.8, [245, 249, 255], 0.85)
         end
@@ -1283,13 +1713,15 @@ class WorldsMenu
   end
 
   def draw_seasonal_tree(x, y, tile, time, autumn_color)
-    climate = Climate.at(time)
+    climate = climate_at(time)
     draw_game_sprite('tree_bare', x - tile * 0.2, y - tile * 0.65, tile * 1.4, tile * 1.7)
     [['tree', (1 - climate[:autumn]) * climate[:leaves]], ["tree_autumn_#{autumn_color}", climate[:autumn] * climate[:leaves]],
      ['tree_spring', climate[:buds] * climate[:leaves] * 0.45]].each do |sprite, strength|
       next unless strength.positive?
 
       if RUBY_PLATFORM.include?('linux') && @draw_context
+        next if strength < 0.5
+
         @game_sprites ||= {}
         @game_sprites[sprite] ||= GroundTexture.new(SPRITE_PATHS.fetch(sprite))
         @game_sprites[sprite].draw_object(@draw_context, x - tile * 0.2, y - tile * 0.65,
@@ -1358,18 +1790,43 @@ class WorldsMenu
     colors_year = [[50, 151, 66], [235, 201, 49], [185, 49, 40], [46, 99, 185]]
     day_position = time.fetch(:day_fraction)
     year_position = (%w[Весна Лето Осень Зима].index(time.fetch(:season)) + time.fetch(:season_fraction)) / 4.0
-    draw_clock_face(48, 47, colors_day, day_position, time.fetch(:part_weights))
-    draw_clock_face(160, 47, colors_year, year_position)
+    if RUBY_PLATFORM.include?('linux') && @draw_context
+      draw_clock_face_native(48, 47, colors_day, day_position, time.fetch(:part_weights))
+      draw_clock_face_native(160, 47, colors_year, year_position)
+    else
+      draw_clock_face(48, 47, colors_day, day_position, time.fetch(:part_weights))
+      draw_clock_face(160, 47, colors_year, year_position)
+    end
     draw_text(time.fetch(:part), 0, 86, 96, size: 10, shade: :text, align: :center)
     label = "#{@locale.translate(time.fetch(:season))}, #{@locale.translate(time.fetch(:month))} #{time.fetch(:day)}, #{time.fetch(:year)} #{@locale.translate('год')}"
     draw_text(label, 98, 86, 180, size: 10, shade: :text, align: :center)
   end
 
-  def draw_clock_face(cx, cy, colors, fraction, weights = [0.25, 0.25, 0.25, 0.25])
+  def draw_clock_face_native(cx, cy, colors, fraction, weights = [0.25, 0.25, 0.25, 0.25])
     start = -Math::PI / 2
     colors.each_with_index do |color, quadrant|
       sweep = weights.fetch(quadrant) * 2 * Math::PI
-      steps = [(weights.fetch(quadrant) * 128).ceil, 1].max
+      CairoDraw.sector(@draw_context, cx, cy, 35.0, start, sweep, rgb(color, 1.0))
+      start += sweep
+    end
+    angle = fraction * 2 * Math::PI
+    dx = Math.sin(angle) * 28.0
+    dy = -Math.cos(angle) * 28.0
+    length = Math.hypot(dx, dy)
+    px = -dy / length * 1.3
+    py = dx / length * 1.3
+    CairoDraw.polygon(@draw_context,
+                      [[cx + px, cy + py], [cx - px, cy - py],
+                       [cx + dx - px, cy + dy - py], [cx + dx + px, cy + dy + py]],
+                      rgb([245, 244, 224], 1.0))
+  end
+
+  def draw_clock_face(cx, cy, colors, fraction, weights = [0.25, 0.25, 0.25, 0.25],
+                      detail: 128, fast_hand: false)
+    start = -Math::PI / 2
+    colors.each_with_index do |color, quadrant|
+      sweep = weights.fetch(quadrant) * 2 * Math::PI
+      steps = [(weights.fetch(quadrant) * detail).ceil, 1].max
       path do
         figure(cx, cy) do
           (0..steps).each do |step|
@@ -1383,8 +1840,25 @@ class WorldsMenu
       start += sweep
     end
     angle = fraction * 2 * Math::PI
-    28.times do |distance|
-      draw_disk(cx + Math.sin(angle) * distance, cy - Math.cos(angle) * distance, 1.3, [245, 244, 224])
+    if fast_hand
+      dx = Math.sin(angle) * 28.0
+      dy = -Math.cos(angle) * 28.0
+      length = Math.hypot(dx, dy)
+      px = -dy / length * 1.3
+      py = dx / length * 1.3
+      path do
+        figure(cx + px, cy + py) do
+          line(cx - px, cy - py)
+          line(cx + dx - px, cy + dy - py)
+          line(cx + dx + px, cy + dy + py)
+          closed true
+        end
+        fill rgb([245, 244, 224])
+      end
+    else
+      28.times do |distance|
+        draw_disk(cx + Math.sin(angle) * distance, cy - Math.cos(angle) * distance, 1.3, [245, 244, 224])
+      end
     end
   end
 
@@ -1714,6 +2188,10 @@ class WorldsMenu
 
   def draw_text(content, x, y, width, size:, shade:, weight: :normal, align: :left)
     content = @locale.translate(content.to_s)
+    if RUBY_PLATFORM.include?('linux') && @draw_context
+      draw_text_native(content, x, y, width, size, shade, weight, align)
+      return
+    end
     text(x.round, y.round, width.round) {
       align align
       string {
@@ -1724,11 +2202,51 @@ class WorldsMenu
     }
   end
 
+  def draw_text_native(content, x, y, width, size, shade, weight, align)
+    @text_fonts ||= {}
+    font = @text_fonts[[size, weight]] ||= begin
+      descriptor = ::LibUI::FFI::FontDescriptor.malloc
+      descriptor.Family = 'Sans'
+      descriptor.Size = size.to_f
+      descriptor.Weight = Glimmer::LibUI.enum_symbol_to_value(:text_weight, weight, default_symbol: :normal)
+      descriptor.Italic = Glimmer::LibUI.enum_symbol_to_value(:text_italic, :normal)
+      descriptor.Stretch = Glimmer::LibUI.enum_symbol_to_value(:text_stretch, :normal)
+      descriptor
+    end
+    string = ::LibUI.new_attributed_string('')
+    ::LibUI.attributed_string_append_unattributed(string, content)
+    color = rgb(shade)
+    color_attribute = ::LibUI.new_color_attribute(color[:r].to_f / 255.0, color[:g].to_f / 255.0,
+                                                  color[:b].to_f / 255.0, color[:a].to_f)
+    ::LibUI.attributed_string_set_attribute(string, color_attribute, 0, content.bytesize)
+    @text_params ||= ::LibUI::FFI::DrawTextLayoutParams.malloc
+    @text_params.String = string
+    @text_params.DefaultFont = font
+    @text_params.Width = width
+    @text_params.Align = Glimmer::LibUI.enum_symbol_to_value(:draw_text_align, align, default_symbol: :left)
+    layout = ::LibUI.draw_new_text_layout(@text_params)
+    ::LibUI.draw_text(@draw_context, layout, x, y)
+    ::LibUI.draw_free_text_layout(layout)
+    ::LibUI.free_attributed_string(string)
+  end
+
   def draw_disk(center_x, center_y, radius, shade, alpha = 1.0)
-    path {
-      circle(center_x - radius, center_y - radius, radius * 2)
-      fill rgb(shade, alpha)
-    }
+    if RUBY_PLATFORM.include?('linux') && @draw_context
+      CairoDraw.circle(@draw_context, center_x, center_y, radius, rgb(shade, alpha))
+    else
+      path {
+        circle(center_x - radius, center_y - radius, radius * 2)
+        fill rgb(shade, alpha)
+      }
+    end
+  end
+
+  def fill_rectangle(x, y, width, height, shade, alpha = 1.0)
+    if RUBY_PLATFORM.include?('linux') && @draw_context
+      CairoDraw.rectangle(@draw_context, x, y, width, height, rgb(shade, alpha))
+    else
+      rectangle(x, y, width, height) { fill rgb(shade, alpha) }
+    end
   end
 
   def draw_small_icon(center_x, center_y, icon)
@@ -1787,6 +2305,7 @@ class WorldsMenu
     world = @world_manager.worlds.find { |item| item.fetch('id') == @selected_world_id }
     raise 'Selected world no longer exists' unless world
 
+    dispose_game_textures
     @game_session = GameSession.new(world)
     stop_movement
     @world_tick_at = nil
@@ -1805,9 +2324,12 @@ class WorldsMenu
     @player_facing = 'down'
     @player_action_at = nil
     @player_hurt_until = nil
+    @chest_open = nil
+    @chest_drag = nil
     @game_overlay = @game_session.state.fetch('health').zero? ? :death : nil
     @binding_action = nil
     @drag_origin = nil
+    SurviveEngine.reset_frame_rate if SurviveEngine.respond_to?(:reset_frame_rate)
     @screen = :game
   rescue StandardError => error
     msg_box(@locale.translate('Ошибка открытия мира'), error.message)
@@ -1892,6 +2414,8 @@ class WorldsMenu
     @mob_deaths = []
     @mob_paused_at = nil
     @player_hurt_until = nil
+    @chest_open = nil
+    @chest_drag = nil
     @game_overlay = nil
   rescue StandardError => error
     msg_box(@locale.translate('Ошибка возрождения'), error.message)
@@ -1903,11 +2427,49 @@ class WorldsMenu
     stop_ambient_sound
     @game_session.close
     stop_movement
+    @chest_open = nil
+    @chest_drag = nil
     @game_session = nil
     @game_overlay = nil
+    dispose_game_textures
     @screen = :worlds
   rescue StandardError => error
     msg_box(@locale.translate('Ошибка сохранения игры'), error.message)
+  end
+
+  # Освобождает Cairo-текстуры игрового экрана (спрайты, фон, ChunkyPNG-кэш),
+  # чтобы смена миров не накапливала нативные ресурсы.
+  def dispose_game_textures
+    (@game_sprites || {}).each_value do |texture|
+      texture.dispose if texture.respond_to?(:dispose)
+    end
+    @game_sprites = {}
+    if @native_ground.respond_to?(:dispose)
+      @native_ground.dispose
+    end
+    @native_ground = nil
+    @resource_hit_images = {}
+    if defined?(SurviveEngine) && SurviveEngine.respond_to?(:renderer_dispose)
+      SurviveEngine.renderer_dispose
+    end
+    @gpu_uvs = nil
+    @gpu_width = nil
+    @gpu_height = nil
+    @gpu_failed = false
+    @gpu_static_cache = nil
+    @state_cache = nil
+    @climate_cache = nil
+    @frame_cost_ms = nil
+    @gpu_render_ms = nil
+    @gpu_render_quads = nil
+    @cairo_baseline_ms = nil
+    @cairo_baseline_key = nil
+    [@cairo_baseline_ground, @cairo_baseline_sprite].each do |texture|
+      texture.dispose if texture.respond_to?(:dispose)
+    end
+    @cairo_baseline_ground = nil
+    @cairo_baseline_sprite = nil
+    true
   end
 
   def reset_balance

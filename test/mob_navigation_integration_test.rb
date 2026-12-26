@@ -37,7 +37,7 @@ class MobNavigationIntegrationTest < Minitest::Test
                                      chdir: File.expand_path('..', __dir__))
     assert status.success?, err
     result = JSON.parse(out)
-    assert_equal 6, result.fetch('weights')
+    assert_equal 8, result.fetch('weights')
     assert result.fetch('digest_matches')
     assert_equal [true, true], result.fetch('invalid')
     assert_equal 2, result.fetch('ticks')

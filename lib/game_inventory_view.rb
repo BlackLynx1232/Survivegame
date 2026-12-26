@@ -7,7 +7,7 @@ module GameInventoryView
     'planks' => 'Доски', 'campfire' => 'Костёр', 'lighter' => 'Зажигалка',
     'raw_meat' => 'Сырое мясо', 'cooked_meat' => 'Жареное мясо',
     'oar' => 'Весло', 'boat' => 'Лодка', 'iron' => 'Железо',
-    'iron_axe' => 'Железный топор', 'iron_pickaxe' => 'Железная кирка'
+    'iron_axe' => 'Железный топор', 'iron_pickaxe' => 'Железная кирка', 'chest' => 'Сундук'
   }.freeze
 
   def draw_game_hud(state)
@@ -67,12 +67,12 @@ module GameInventoryView
   end
 
   def draw_status_bar(label, value, x, y, width, color)
-    rectangle(x - 6, y - 5, width + 12, 38) { fill rgb([28, 29, 22], 0.88) }
+    fill_rectangle(x - 6, y - 5, width + 12, 38, [28, 29, 22], 0.88)
     draw_text(label, x, y - 1, width * 0.55, size: 10, shade: :text)
     draw_text("#{value} / 100", x + width * 0.5, y - 1, width * 0.5, size: 10, shade: :text, align: :right)
-    rectangle(x, y + 17, width, 11) { fill rgb([15, 17, 15]) }
+    fill_rectangle(x, y + 17, width, 11, [15, 17, 15])
     fill_width = (width - 4) * value.clamp(0, 100) / 100.0
-    rectangle(x + 2, y + 19, fill_width, 7) { fill rgb(color) } if fill_width.positive?
+    fill_rectangle(x + 2, y + 19, fill_width, 7, color) if fill_width.positive?
   end
 
   def draw_inventory_overlay
@@ -159,6 +159,77 @@ module GameInventoryView
     draw_inventory_stack(@mouse_x - size * 0.35, @mouse_y - size * 0.35, size * 0.7, cursor) if cursor
   end
 
+  def draw_chest_overlay
+    chest = @game_session.state.fetch('chests', []).find do |entry|
+      entry['x'] == @chest_open&.first && entry['y'] == @chest_open&.last
+    end
+    unless chest
+      @game_overlay = nil
+      @chest_open = nil
+      @chest_drag = nil
+      return
+    end
+
+    layout = @game_session.inventory_layout
+    rectangle(0, 0, @width, @height) { fill rgb([12, 15, 12], 0.72) }
+    size = [[(@width - 100) / 11.0, (@height - 160) / 9.8, 54].min, 15].max
+    width = size * 9 + 32
+    height = size * 7.18 + 136
+    x = (@width - width) / 2.0
+    y = (@height - height) / 2.0
+    rectangle(x + 5, y + 6, width, height) { fill rgb([10, 10, 8], 0.65) }
+    rectangle(x, y, width, height) { fill rgb([187, 180, 161]) }
+    rectangle(x + 4, y + 4, width - 8, height - 8) { fill rgb([93, 92, 80]) }
+    draw_text('СУНДУК', x + 16, y + 10, width - 32, size: 13, weight: :bold, shade: :text)
+    button('Закрыть', x + width - 100, y + 5, 90, 26, compact: true) do
+      if @mouse_button == 1
+        @chest_drag = nil
+        @chest_open = nil
+        @game_overlay = nil
+      end
+    end
+    draw_text('Содержимое сундука', x + 16, y + 36, width - 32, size: 10, shade: :muted)
+    chest_items = InventoryLayout::ITEMS.filter_map do |item|
+      count = chest.fetch('items', {}).fetch(item, 0)
+      { 'item' => item, 'count' => count } if count.positive?
+    end
+    chest_x = x + 16
+    chest_y = y + 54
+    27.times do |index|
+      stack = chest_items[index]
+      slot_x = chest_x + (index % 9) * size
+      slot_y = chest_y + (index / 9) * size
+      dragging = @chest_drag && stack && @chest_drag[:item] == stack['item']
+      draw_inventory_slot(slot_x, slot_y, size, stack, selected: dragging)
+      register_target(slot_x, slot_y, size, size, -> {})
+      @hit_targets.last[:chest_slot] = stack && stack['item']
+    end
+
+    inv_y = chest_y + size * 3 + 26
+    draw_text('ИНВЕНТАРЬ', x + 16, inv_y - 18, width - 32, size: 12, weight: :bold, shade: :text)
+    27.times do |offset|
+      index = offset + 9
+      slot_x = x + 16 + (offset % 9) * size
+      slot_y = inv_y + (offset / 9) * size
+      draw_inventory_slot(slot_x, slot_y, size, layout.fetch('slots')[index])
+    end
+    hotbar_y = inv_y + size * 3 + size * 0.18
+    9.times do |index|
+      draw_inventory_slot(x + 16 + index * size, hotbar_y, size, layout.fetch('slots')[index],
+                          selected: layout.fetch('selected_hotbar') == index)
+    end
+    @chest_drop_bounds = [x + 16, inv_y, width - 32, size * 4 + size * 0.18]
+    draw_text('Перетащите предмет из сундука в инвентарь', x + 16, y + height - 30, width - 32,
+              size: 10, shade: :muted, align: :center)
+    if @chest_drag
+      count = chest.fetch('items', {}).fetch(@chest_drag[:item], 0)
+      if count.positive?
+        draw_inventory_stack(@mouse_x - size * 0.35, @mouse_y - size * 0.35, size * 0.7,
+                             { 'item' => @chest_drag[:item], 'count' => count })
+      end
+    end
+  end
+
   def inventory_grid_slot(area, index, x, y, size, stack, selected: false)
     draw_inventory_slot(x, y, size, stack, selected: selected)
     register_target(x, y, size, size, lambda {
@@ -168,9 +239,9 @@ module GameInventoryView
   end
 
   def draw_inventory_slot(x, y, size, stack, selected: false)
-    rectangle(x, y, size - 2, size - 2) { fill rgb(selected ? [231, 211, 146] : [45, 44, 37]) }
-    rectangle(x + 3, y + 3, size - 8, size - 8) { fill rgb([110, 109, 96]) }
-    rectangle(x + 5, y + 5, size - 12, size - 12) { fill rgb([78, 79, 69]) }
+    fill_rectangle(x, y, size - 2, size - 2, selected ? [231, 211, 146] : [45, 44, 37])
+    fill_rectangle(x + 3, y + 3, size - 8, size - 8, [110, 109, 96])
+    fill_rectangle(x + 5, y + 5, size - 12, size - 12, [78, 79, 69])
     draw_inventory_stack(x + 5, y + 5, size - 12, stack) if stack
   end
 
@@ -184,7 +255,7 @@ module GameInventoryView
 
   def inventory_operation
     yield
-  rescue StandardError => error
-    msg_box(@locale.translate('Ошибка инвентаря'), error.message)
+  rescue StandardError
+    false
   end
 end

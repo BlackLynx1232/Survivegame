@@ -40,7 +40,7 @@ int32_t survive_hostile_decide(int32_t dx_player, int32_t dy_player,
  * 9x9 row-major local vision centered on the mob: 0 blocked, 1 normal,
  * 2 costly terrain. Dijkstra explores at most 81 tiles and selects the
  * reachable tile closest to the goal (on the boundary for distant goals),
- * then the least-cost route; the six
+ * then the least-cost route; the eight
  * trained weights rank equal-cost first steps. The passable mask applies to
  * the first step, allowing callers to enforce additional flee constraints.
  * The goal is a signed displacement and may be outside the vision window.

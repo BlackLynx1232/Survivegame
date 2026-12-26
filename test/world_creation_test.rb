@@ -57,11 +57,18 @@ class WorldCreationTest < Minitest::Test
       settings = base_settings(world_type: 'Плоский', bonus_chest: true, structures: true)
       session, world = create_and_open(dir, settings)
       inventory = session.state.fetch('inventory')
-      assert_equal 6, inventory.fetch('wood')
-      assert_equal 4, inventory.fetch('planks')
-      assert_equal 1, inventory.fetch('campfire')
-      assert_equal 1, inventory.fetch('lighter')
+      assert_equal 0, inventory.fetch('wood')
+      chest = session.state.fetch('chests').first
+      refute_nil chest
+      assert_equal 6, chest.fetch('items').fetch('wood')
+      assert_equal 4, chest.fetch('items').fetch('planks')
+      assert_equal 1, chest.fetch('items').fetch('campfire')
+      assert_equal 1, chest.fetch('items').fetch('lighter')
       refute_empty session.state.fetch('fires')
+
+      session.chest_take_item(chest.fetch('x'), chest.fetch('y'), 'wood')
+      assert_equal 6, session.state.fetch('inventory').fetch('wood')
+      assert_nil session.state.fetch('chests').first.fetch('items')['wood']
       assert_equal session.state, GameSession.new(world).state
     end
   end

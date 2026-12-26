@@ -236,20 +236,31 @@ class SoundPlayer
   end
 
   def spawn_command(command, duration)
-    if duration && system_available?('timeout')
-      Process.spawn(ENV.to_h, 'timeout', duration.to_s, *command,
-                    out: '/dev/null', err: '/dev/null')
-    else
-      Process.spawn(ENV.to_h, *command, out: '/dev/null', err: '/dev/null')
-    end
+    pid = if duration && system_available?('timeout')
+            Process.spawn(ENV.to_h, 'timeout', duration.to_s, *command,
+                          out: '/dev/null', err: '/dev/null')
+          else
+            Process.spawn(ENV.to_h, *command, out: '/dev/null', err: '/dev/null')
+          end
+    # Одноразовые звуки иначе остаются зомби-процессами до конца работы игры.
+    Process.detach(pid) if pid
+    pid
+  rescue StandardError
+    nil
   end
 
   def spawn_ambient(path, volume)
     return unless system_available?('paplay')
 
     vol = ((volume * 65_536).to_i).clamp(0, 16_777_216)
-    script = "while true; do paplay --volume #{vol} \"$1\"; done"
-    Process.spawn(ENV.to_h, '/bin/sh', '-c', script, 'survive-ambient', path,
+    # Цикл сам завершается, когда родительский процесс игры пропал, иначе звук
+    # остался бы играть после аварийного завершения приложения.
+    script = 'while kill -0 "$2" 2>/dev/null; do ' \
+             "paplay --volume #{vol} \"$1\" & child=\$!; " \
+             'while kill -0 "$2" 2>/dev/null && kill -0 "$child" 2>/dev/null; do sleep 0.5; done; ' \
+             'if kill -0 "$2" 2>/dev/null; then wait "$child" 2>/dev/null; ' \
+             'else kill "$child" 2>/dev/null; wait "$child" 2>/dev/null; exit 0; fi; done'
+    Process.spawn(ENV.to_h, '/bin/sh', '-c', script, 'survive-ambient', path, Process.pid.to_s,
                   pgroup: true, out: '/dev/null', err: '/dev/null')
   rescue StandardError
     nil

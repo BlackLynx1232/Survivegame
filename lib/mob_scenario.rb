@@ -7,8 +7,9 @@ module MobScenario
   MOB_SOUND_KINDS = %w[animal zombie skeleton spider vampire].freeze
   MOB_SOUND_VOLUME = { 'walk' => 0.45, 'attack' => 0.75, 'hurt' => 0.85, 'death' => 0.85 }.freeze
   MOB_SOUND_DURATION = { 'walk' => 1.2, 'attack' => 1.5, 'hurt' => 0.9, 'death' => 2.0 }.freeze
-  MOB_SOUND_COOLDOWN = { 'walk' => 2.0, 'attack' => 0.9, 'hurt' => 0.3, 'death' => 0.3 }.freeze
-  MOB_SOUND_RANGE = 10
+  MOB_SOUND_COOLDOWN = { 'walk' => 8.0, 'attack' => 3.0, 'hurt' => 1.0, 'death' => 1.0 }.freeze
+  MOB_SOUND_GLOBAL_COOLDOWN = 1.1
+  MOB_SOUND_RANGE = 8
 
   def record_mob_movements(before, after, now)
     previous = (before.fetch('entities') + before.fetch('hostiles', []))
@@ -117,11 +118,13 @@ module MobScenario
 
     @mob_sound_at ||= {}
     key = [kind, action]
-    cooldown = MOB_SOUND_COOLDOWN.fetch(action, 1.0)
+    cooldown = MOB_SOUND_COOLDOWN.fetch(action, 3.0)
     last = @mob_sound_at[key]
     return if last && now - last < cooldown
+    return if action == 'walk' && @last_mob_sound_at && now - @last_mob_sound_at < MOB_SOUND_GLOBAL_COOLDOWN
 
     @mob_sound_at[key] = now
+    @last_mob_sound_at = now
     SoundPlayer.play("mob_#{kind}_#{action}",
                      volume: MOB_SOUND_VOLUME.fetch(action, 0.7),
                      duration: MOB_SOUND_DURATION.fetch(action, 1.0))

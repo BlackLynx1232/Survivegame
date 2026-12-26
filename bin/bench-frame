@@ -1,0 +1,121 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# Сравнивает стоимость кадра рендера текстур/чанков:
+#  - Vulkan offscreen (текстуры земли, квады клеток и спрайты на GPU + один блит)
+#  - прежний Cairo CPU-путь (ground texture + N масштабируемых спрайтов)
+# Запуск: ruby bin/bench-frame [frames] [width] [height]
+
+require 'json'
+require_relative '../lib/survive_engine'
+
+if RUBY_PLATFORM.include?('linux')
+  require 'fiddle'
+  require 'fiddle/import'
+  require_relative '../lib/ground_texture'
+end
+
+frames = (ARGV[0] || '20').to_i.clamp(1, 200)
+width = (ARGV[1] || '1300').to_i
+height = (ARGV[2] || '900').to_i
+root = File.expand_path('..', __dir__)
+ground = File.join(root, 'assets/textures/aerial-grass-rock.png')
+sprite_names = %w[player tree bush stone animal campfire chest boat apples wood]
+sprites = sprite_names.flat_map { |name| [name, File.join(root, "assets/sprites/#{name}.png")] }
+sprite_count = 300
+water_count = 80
+
+unless RUBY_PLATFORM.include?('linux') && SurviveEngine.renderer_available?
+  warn 'Vulkan renderer is unavailable, skipping frame benchmark'
+  exit 0
+end
+
+SurviveEngine.renderer_init(width, height, ground, sprites)
+uvs = JSON.parse(SurviveEngine.renderer_atlas_uvs)
+
+instance = lambda do |x, y, w, h, uv, color, rotation = 0.0|
+  [x, y, w, h, *uv, *color, rotation, 0.0, 0.0, 0.0].pack('f*')
+end
+span = 35.0 * 8
+ground_quad = instance.call(0, 0, width, height, [-300.0 / span, -200.0 / span, (width - 300.0) / span, (height - 200.0) / span], [1.0, 1.0, 1.0, 1.0]) # rubocop:disable Layout/LineLength
+atlas = +''.b
+water_count.times do |index|
+  atlas << instance.call((index % 10) * 130.0, (index / 10) * 100.0, 35.0, 35.0, [0, 0, 0, 0], [0.14, 0.55, 0.62, 1.0])
+end
+sprite_count.times do |index|
+  name = sprite_names[index % sprite_names.length]
+  uv = uvs.fetch(name)
+  x = (index % 20) * 65.0
+  y = (index / 20) * 55.0
+  atlas << instance.call(x, y, 60.0, 72.0, uv, [1.0, 1.0, 1.0, 1.0], (index % 5) * 0.3)
+end
+total_instances = 1 + water_count + sprite_count
+scene = [1, water_count + sprite_count].pack('V2') + ground_quad + atlas
+
+# Прогрев
+2.times { SurviveEngine.renderer_frame_ptr(scene) }
+started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+frames.times { SurviveEngine.renderer_frame_ptr(scene) }
+gpu_seconds = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+gpu_stats = JSON.parse(SurviveEngine.renderer_stats)
+puts format('Vulkan frame: %.3f ms/frame (zero-copy ptr), renderer=%.3f ms, instances=%d, %dx%d, device=%s',
+            gpu_seconds * 1000.0 / frames, gpu_stats.fetch('frame_ms'), total_instances, width, height,
+            gpu_stats['device'])
+
+if RUBY_PLATFORM.include?('linux')
+  module FrameBenchCairo
+    extend Fiddle::Importer
+    dlload 'libcairo.so.2'
+    extern 'void* cairo_image_surface_create(int, int, int)'
+    extern 'void* cairo_create(void*)'
+    extern 'void cairo_destroy(void*)'
+    extern 'void cairo_surface_destroy(void*)'
+  end
+
+  surface = FrameBenchCairo.cairo_image_surface_create(0, width, height)
+  context = FrameBenchCairo.cairo_create(surface)
+  begin
+    ui_context = Fiddle::Pointer.malloc(Fiddle::SIZEOF_VOIDP)
+    ui_context[0, Fiddle::SIZEOF_VOIDP] = [context.to_i].pack('J')
+    address =
+      if SurviveEngine.respond_to?(:renderer_frame_ptr)
+        SurviveEngine.renderer_frame_ptr(scene)
+      end
+    if address
+      CairoDraw.paint_rgba_ptr(ui_context, address, width, height)
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      frames.times do
+        address = SurviveEngine.renderer_frame_ptr(scene)
+        CairoDraw.paint_rgba_ptr(ui_context, address, width, height)
+      end
+      blit_seconds = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+      puts format('Vulkan frame + Cairo blit: %.3f ms/frame', blit_seconds * 1000.0 / frames)
+    end
+    ground_texture = GroundTexture.new(ground)
+    textures = sprite_names.to_h { |name| [name, GroundTexture.new(File.join(root, "assets/sprites/#{name}.png"))] }
+
+    draw_frame = lambda do
+      ground_texture.draw(ui_context, -300.0, -200.0, 35.0)
+      water_count.times do |index|
+        textures.fetch('bush').draw_object(ui_context, (index % 10) * 130.0, (index / 10) * 100.0, 35.0, 35.0)
+      end
+      sprite_count.times do |index|
+        name = sprite_names[index % sprite_names.length]
+        textures.fetch(name).draw_object(ui_context, (index % 20) * 65.0, (index / 20) * 55.0, 60.0, 72.0)
+      end
+    end
+    draw_frame.call
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    frames.times { draw_frame.call }
+    cairo_seconds = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+    puts format('Cairo CPU frame: %.3f ms/frame (ground + %d scaled quads)', cairo_seconds * 1000.0 / frames,
+                water_count + sprite_count)
+    puts format('Frame speedup (GPU+blit vs Cairo): %.2fx', cairo_seconds / blit_seconds) if blit_seconds
+    ground_texture.dispose
+    textures.each_value(&:dispose)
+  ensure
+    SurviveEngine.renderer_dispose
+    FrameBenchCairo.cairo_destroy(context)
+    FrameBenchCairo.cairo_surface_destroy(surface)
+  end
+end

@@ -6,10 +6,25 @@ require 'fiddle/import'
 class PngEmojiIcons
   G_CONNECT_AFTER = 1
   SUCCESS = 0
+  MAP_SURFACE_CACHE_LIMIT = 12
 
   def initialize(menu)
     @menu = menu
     @icon_surfaces = {}
+    @map_surfaces = {}
+  end
+
+  def dispose
+    return false if @disposed
+
+    @disposed = true
+    (@icon_surfaces || {}).each_value { |surface| destroy_surface(surface) }
+    destroy_surface(@logo_surface) if @logo_surface
+    (@map_surfaces || {}).each_value { |surface| destroy_surface(surface) }
+    @icon_surfaces = {}
+    @map_surfaces = {}
+    @logo_surface = nil
+    true
   end
 
   def install(area)
@@ -41,7 +56,7 @@ class PngEmojiIcons
       surface = if position[:kind] == :logo
                   @logo_surface
                 elsif position[:kind] == :world_map
-                  load_surface(position[:path])
+                  map_surface(position[:path])
                 else
                   @icon_surfaces.fetch(position[:icon])
                 end
@@ -61,6 +76,28 @@ class PngEmojiIcons
         cairo.cairo_paint(context)
       end
     end
+  end
+
+  # Превью миров переиспользуют поверхность по пути; иначе PNG-сурфейс
+  # создавался заново каждый кадр и никогда не освобождался.
+  def map_surface(path)
+    @map_surfaces ||= {}
+    cached = @map_surfaces.delete(path)
+    surface = cached || load_surface(path)
+    @map_surfaces[path] = surface
+    while @map_surfaces.length > MAP_SURFACE_CACHE_LIMIT
+      _old_path, old_surface = @map_surfaces.shift
+      destroy_surface(old_surface)
+    end
+    surface
+  end
+
+  def destroy_surface(surface)
+    return unless surface
+
+    cairo.cairo_surface_destroy(surface)
+  rescue StandardError
+    nil
   end
 
   def load_surface(path)

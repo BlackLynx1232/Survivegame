@@ -49,7 +49,7 @@ static void test_flee(void)
 static void test_navigation(void)
 {
     uint8_t tiles[SURVIVE_NAV_CELLS];
-    double weights[6] = {4, 1, -1, 0, 0, -3};
+    double weights[8] = {4, 1, -1, 0, 0, -3, 0, 0};
     unsigned i;
     for (i = 0; i < SURVIVE_NAV_CELLS; ++i) tiles[i] = 1;
     assert(survive_navigation_decide(tiles, 2, 0, weights, 1U << 2, 0) == 2);
@@ -72,7 +72,7 @@ static void test_navigation_around_u_wall(void)
 {
     static const int dx[] = {0, -1, 1, 0, 0, -1, 1, -1, 1};
     static const int dy[] = {0, 0, 0, -1, 1, -1, -1, 1, 1};
-    double weights[6] = {3.89, 1.53, -0.52, -0.07, 0.29, -3.34};
+    double weights[8] = {5.83, 4.40, -0.40, -0.79, -0.43, -13.12, 0.83, -0.63};
     int x = 0, y = 0, step;
     for (step = 0; step < 20 && !(x == 3 && y == 0); ++step) {
         uint8_t tiles[SURVIVE_NAV_CELLS];
@@ -91,7 +91,7 @@ static void test_navigation_around_u_wall(void)
 static void test_navigation_cost_and_model_tiebreak(void)
 {
     uint8_t tiles[SURVIVE_NAV_CELLS];
-    double weights[6] = {0, 0, 0, 1, 0, 0};
+    double weights[8] = {0, 0, 0, 1, 0, 0, 0, 0};
     int d;
     unsigned i;
     for (i = 0; i < SURVIVE_NAV_CELLS; ++i) tiles[i] = 1;

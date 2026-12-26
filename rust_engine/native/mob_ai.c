@@ -22,11 +22,19 @@ static double nav_score(const uint8_t *tiles, int goal_x, int goal_y,
     int front = tiles[(4 + 2*y)*9 + 4 + 2*x] != 0;
     int side1 = tiles[(4 + x)*9 + 4 - y] != 0;
     int side2 = tiles[(4 - x)*9 + 4 + y] != 0;
+    int front3 = tiles[(4 + 3*y)*9 + 4 + 3*x] != 0;
+    int openness = 0, dy, dx;
+    for (dy = -1; dy <= 1; ++dy) {
+        for (dx = -1; dx <= 1; ++dx) {
+            if ((dx || dy) && tiles[(4 + y + dy)*9 + 4 + x + dx] != 0) openness++;
+        }
+    }
     return weights[0] * ((ax > ay ? ax : ay) - (bx > by ? bx : by))
          + weights[1] * (ax + ay - bx - by)
          + weights[2] * (x != 0 && y != 0)
          + weights[3] * front + weights[4] * (side1 + side2)
-         + weights[5] * (tiles[(4+y)*9+4+x] - 1);
+         + weights[5] * (tiles[(4+y)*9+4+x] - 1)
+         + weights[6] * openness + weights[7] * front3;
 }
 
 int32_t survive_navigation_decide(const uint8_t *tiles, int32_t goal_x,
@@ -38,7 +46,7 @@ int32_t survive_navigation_decide(const uint8_t *tiles, int32_t goal_x,
     int center = SURVIVE_NAV_CELLS / 2, best = center, edge = -1;
     unsigned i, iteration;
     if (!tiles || !weights || (goal_x == 0 && goal_y == 0)) return 0;
-    for (i = 0; i < 6; ++i) if (!isfinite(weights[i]) || fabs(weights[i]) > 10000.0) return 0;
+    for (i = 0; i < 8; ++i) if (!isfinite(weights[i]) || fabs(weights[i]) > 10000.0) return 0;
     for (i = 0; i < SURVIVE_NAV_CELLS; ++i) {
         if (tiles[i] > 2) return 0;
         cost[i] = INT32_MAX;

@@ -80,6 +80,27 @@ class GameViewTest < Minitest::Test
     assert_equal original, state
   end
 
+  def test_f3_toggles_fps_debug_overlay
+    menu = WorldsMenu.new
+    menu.instance_variable_set(:@screen, :game)
+    menu.instance_variable_set(:@game_overlay, :pause)
+    canvas = Struct.new(:redraws) do
+      def queue_redraw_all
+        self.redraws += 1
+      end
+    end.new(0)
+    menu.canvas = canvas
+    refute menu.instance_variable_get(:@show_fps_overlay)
+
+    event = { ext_key: 'f3', key: '', modifiers: [] }
+    assert menu.handle_key(event)
+    assert menu.instance_variable_get(:@show_fps_overlay)
+    assert_equal 1, canvas.redraws
+    assert menu.handle_key({ key: 'F3', modifiers: [] })
+    refute menu.instance_variable_get(:@show_fps_overlay)
+    assert_equal 2, canvas.redraws
+  end
+
   def test_snow_drifts_are_drawn_once_and_disappear_after_thaw
     menu = WorldsMenu.new
     disks = []
