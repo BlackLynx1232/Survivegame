@@ -1,0 +1,167 @@
+#!/usr/bin/env bash
+# Собирает переносимую папку с игрой, движком и Ruby-гемами:
+#   dist/SurviveGame-<os>-<arch>/            — готовая папка для скачивания
+#   dist/SurviveGame-<os>-<arch>.tar.gz      — архив той же папки
+# Внутри нет служебных папок IDE/инструментов и путей домашнего каталога
+# разработчика: приложение работает из любого места после распаковки.
+set -euo pipefail
+
+project_root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$project_root"
+
+output_root="${1:-$project_root/dist}"
+os_tag="$(uname -s | tr '[:upper:]' '[:lower:]')"
+case "$os_tag" in
+  darwin) os_tag="macos" ;;
+  linux*) os_tag="linux" ;;
+  freebsd*|openbsd*|netbsd*|dragonfly*) os_tag="bsd" ;;
+esac
+machine="$(uname -m)"
+case "$machine" in
+  x86_64|amd64|x64) arch="x86_64" ;;
+  aarch64|arm64) arch="arm64" ;;
+  *) arch="$machine" ;;
+esac
+app_name="SurviveGame-${os_tag}-${arch}"
+stage="$output_root/$app_name"
+
+find_cruby() {
+  local candidate
+  for candidate in \
+    "${RUBY:-}" \
+    "$(command -v ruby3.3 2>/dev/null || true)" \
+    /usr/bin/ruby /usr/local/bin/ruby \
+    "$(command -v ruby 2>/dev/null || true)"; do
+    [[ -n "$candidate" && -x "$candidate" ]] || continue
+    if [[ "$("$candidate" -e 'print RUBY_ENGINE' 2>/dev/null || true)" == "ruby" ]]; then
+      printf '%s' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+ruby_bin="${RUBY:-}"
+if [[ -z "$ruby_bin" ]]; then
+  ruby_bin="$(find_cruby || true)"
+fi
+[[ -n "$ruby_bin" ]] || { echo "CRuby (MRI) not found" >&2; exit 1; }
+ruby_abi="$("$ruby_bin" -rrbconfig -e 'print RbConfig::CONFIG["ruby_version"]')"
+
+case "$os_tag" in
+  macos) engine_name="survive_engine.dylib" ;;
+  windows) engine_name="survive_engine.dll" ;;
+  *) engine_name="survive_engine.so" ;;
+esac
+
+engine_source=""
+for candidate in \
+  "$project_root/vendor/${os_tag}-${arch}/$engine_name" \
+  "$project_root/rust_engine/target/release/$engine_name"; do
+  if [[ -f "$candidate" ]]; then
+    engine_source="$candidate"
+  fi
+done
+if [[ -z "$engine_source" ]]; then
+  engine_source="$project_root/rust_engine/target/release/$engine_name"
+fi
+if [[ ! -f "$engine_source" ]]; then
+  echo "Rust engine not found: build it first (bash bin/build-rust-engine)." >&2
+  exit 1
+fi
+
+# Ищем готовый переносимый комплект гемов: сначала в проекте, затем в Bundler.
+gems_source=""
+for candidate in \
+  "${BUNDLE_PATH:-}" \
+  "$project_root/vendor/gems" \
+  "$HOME/.local/share/gem/bundle/cruby/$ruby_abi" \
+  "$HOME/.local/share/gem/bundle/ruby/$ruby_abi"; do
+  if [[ -n "$candidate" && -d "$candidate/gems" && -d "$candidate/specifications" ]]; then
+    gems_source="$candidate"
+    break
+  fi
+done
+
+rm -rf "$stage"
+mkdir -p "$stage"
+
+# Только нужные для работы приложения файлы (без .git, .idea, .dsh, .vscode,
+# .gigacode, .run, .github, Survive-game.iml, dist и target).
+for item in lib assets locales test bin README.md Gemfile Gemfile.lock \
+            Game.png Survive.png Survive-menu.png Survive-small.png; do
+  [[ -e "$item" ]] || continue
+  cp -a "$item" "$stage/"
+done
+rm -f "$stage/bin/package-release"
+chmod 755 "$stage/bin/run" "$stage/bin/build-rust-engine" 2>/dev/null || true
+
+# Исходники Rust-движка без target (чтобы движок можно было пересобрать).
+mkdir -p "$stage/rust_engine"
+for item in Cargo.toml Cargo.lock build.rs src native shaders; do
+  [[ -e "rust_engine/$item" ]] || continue
+  cp -a "rust_engine/$item" "$stage/rust_engine/"
+done
+
+# Предарительно собранный движок для текущей платформы.
+mkdir -p "$stage/vendor/${os_tag}-${arch}"
+cp -a "$engine_source" "$stage/vendor/${os_tag}-${arch}/$engine_name"
+chmod 755 "$stage/vendor/${os_tag}-${arch}/$engine_name"
+
+# Переносимый комплект Ruby-гемов.
+mkdir -p "$stage/vendor/gems"
+if [[ -n "$gems_source" ]]; then
+  cp -a "$gems_source/." "$stage/vendor/gems/"
+else
+  echo "Ruby gems bundle not found; installing into package with Bundler..." >&2
+  bundle_bin=""
+  if [[ -x /usr/bin/bundle3.3 ]]; then
+    bundle_bin="/usr/bin/bundle3.3"
+  elif command -v bundle >/dev/null 2>&1; then
+    bundle_bin="$(command -v bundle)"
+  fi
+  [[ -n "$bundle_bin" ]] || { echo "Bundler not found; install gem dependencies first." >&2; exit 1; }
+  BUNDLE_PATH="$stage/vendor/gems" "$bundle_bin" install
+fi
+
+# Чистим кэш/документацию/логи сборки, где могут оставаться абсолютные пути,
+# и убираем debug-пути из нативных расширений.
+rm -rf "$stage/vendor/gems/cache" "$stage/vendor/gems/doc" "$stage/vendor/gems/build_info"
+find "$stage/vendor/gems" \( -name 'mkmf.log' -o -name 'gem_make.out' \) -delete 2>/dev/null || true
+find "$stage/vendor/gems" -name '*.so' -print0 2>/dev/null |
+  xargs -0 -r strip --strip-debug 2>/dev/null || true
+find "$stage/vendor/gems" -name '*.dylib' -print0 2>/dev/null |
+  xargs -0 -r strip -x 2>/dev/null || true
+
+# Подчищаем случайные упоминания домашнего каталога в текстовых файлах.
+if [[ -n "${HOME:-}" && "$HOME" != "/" ]]; then
+  {
+    grep -rIlF --exclude='*.so' --exclude='*.dylib' --exclude='*.dll' --exclude='*.o' "$HOME" "$stage" 2>/dev/null || true
+  } | while IFS= read -r file; do
+    sed -i "s|$HOME|/portable|g" "$file"
+  done
+fi
+
+if [[ -n "${HOME:-}" && "$HOME" != "/" ]]; then
+  leftovers="$(grep -rlaF --exclude='*.png' --exclude='*.jpg' --exclude='*.wav' --exclude='*.mp3' \
+    "$HOME" "$stage" 2>/dev/null || true)"
+  if [[ -n "$leftovers" ]]; then
+    echo "В пакете остались пути домашнего каталога:" >&2
+    echo "$leftovers" | sed "s|$stage/||" >&2
+    exit 1
+  fi
+fi
+
+archive="$output_root/${app_name}.tar.gz"
+rm -f "$archive"
+tar -czf "$archive" -C "$output_root" "$app_name"
+if command -v zip >/dev/null 2>&1; then
+  rm -f "$output_root/${app_name}.zip"
+  (cd "$output_root" && zip -qr "${app_name}.zip" "$app_name")
+fi
+
+echo "Portable package ready:"
+echo "  folder: $stage"
+echo "  archive: $archive"
+[[ -f "$output_root/${app_name}.zip" ]] && echo "  zip: $output_root/${app_name}.zip"
+du -sh "$stage" "$archive"

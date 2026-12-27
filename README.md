@@ -20,15 +20,22 @@ the extension once after cloning or changing Rust sources:
 bash bin/build-rust-engine
 ```
 
-On Windows use `bin\build-rust-engine.bat` instead. The normal launcher does
-not compile Rust, so opening the app does not incur a
-build step. A Rust toolchain and CRuby development headers are required to
-build the extension, along with `libclang` for Magnus/rb-sys binding generation.
-The build script explicitly selects `/usr/bin/ruby` and checks common LLVM
+On Windows use `bin\build-rust-engine.bat` instead. For Linux x86_64 a
+prebuilt engine is bundled at `vendor/linux-x86_64/survive_engine.so`, so a
+fresh copy can run on another PC without Rust or a C compiler: `bin/run` copies
+it into `rust_engine/target/release` automatically. If no prebuilt library
+matches the current platform and the engine is not built yet, `bin/run` tries
+to build it automatically (when `cargo` is available); otherwise it prints
+what is missing. Building from source requires a Rust toolchain, a C
+compiler/linker (`build-essential` on Ubuntu/Debian, Xcode CLI tools on macOS,
+Visual Studio C++ tools on Windows), CRuby development headers and `libclang`
+for Magnus/rb-sys binding generation. The build script explicitly selects
+`/usr/bin/ruby` and checks common LLVM
 locations for `libclang`, so another Ruby on `PATH` cannot accidentally build
 the extension against an incompatible ABI. If `libclang` is elsewhere, set
 `LIBCLANG_PATH` when building; Debian-based systems can install it with the
-`libclang-dev` package.
+`libclang-dev` package. If the C compiler is missing, the build script stops
+early with package installation hints instead of a linker error.
 
 Run the tests and benchmarks after building:
 
@@ -481,8 +488,30 @@ Run from the project directory:
 bash bin/run
 ```
 
+To prepare a self-contained folder for another PC (for example, to send to a
+reviewer), build the portable package:
+
+```sh
+bash bin/package-release
+```
+
+It creates `dist/SurviveGame-<os>-<arch>/` together with `.tar.gz` and `.zip`
+archives. The package contains only the application (`lib`, `assets`,
+`locales`, `bin`, tests, README, Gemfile), Rust engine sources, a prebuilt
+engine for the current platform (`vendor/<os>-<arch>/`) and the Ruby gems
+bundle (`vendor/gems/`). IDE/workspace folders (`.idea`, `.dsh`, `.vscode`,
+`.gigacode`, `.run`) and `rust_engine/target` are not included, and the
+packaging script verifies that no paths from the developer's home directory
+remain in the package (the engine is built with path remapping and native gem
+extensions are stripped). After unpacking, `bash bin/run` (or `bin\run.bat` on
+Windows if packaged there) uses the bundled gems and prebuilt engine directly,
+so it does not depend on `~/.local/share/gem`, Bundler, Rust or a C compiler on
+the target PC with the same OS/architecture and Ruby ABI.
+
 The launcher (`bin/run` for Linux/macOS, `bin/run.bat` for Windows) finds a
-CRuby interpreter and checks that the Rust engine was built. It uses the
+CRuby interpreter, uses the built engine or a matching prebuilt one from
+`vendor/<os>-<arch>/` (building automatically when missing and possible), and
+runs Bundler if gems are missing (`bundle check` / `bundle install`). It uses the
 system CRuby (`/usr/bin/ruby`, Ruby 3.3) and installs
 the Bundler-managed gems in the user's directory
 (`~/.local/share/gem/bundle/cruby/3.3.0`; the directory name follows the Ruby

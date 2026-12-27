@@ -2,6 +2,9 @@
 
 require 'minitest/autorun'
 require 'tmpdir'
+require 'fileutils'
+require 'open3'
+require 'rbconfig'
 require_relative '../lib/platform'
 
 class PlatformTest < Minitest::Test
@@ -30,6 +33,104 @@ class PlatformTest < Minitest::Test
     assert Platform.engine_library_candidates('/app', :windows).all? { |path| path.end_with?('.dll') }
     assert Platform.engine_library_candidates('/app', :macos).any? { |path| path.end_with?('.bundle') }
     assert Platform.engine_library_candidates('/app', :macos).any? { |path| path.end_with?('.dylib') }
+  end
+
+  def test_prebuilt_vendor_engine_is_used_when_target_is_missing
+    Dir.mktmpdir do |dir|
+      vendor_dir = File.join(dir, 'vendor', Platform.engine_vendor_tag)
+      FileUtils.mkdir_p(vendor_dir)
+      engine_name = Platform.os == :macos ? 'survive_engine.dylib' : 'survive_engine.so'
+      prebuilt = File.join(vendor_dir, engine_name)
+      File.write(prebuilt, 'prebuilt')
+      assert_equal prebuilt, Platform.prebuilt_engine_library(dir)
+      assert_equal prebuilt, Platform.engine_library_path(dir)
+      candidates = Platform.engine_library_candidates(dir, Platform.os)
+      assert_includes candidates, prebuilt
+      assert_operator candidates.index { |path| path.include?(File::SEPARATOR + 'vendor' + File::SEPARATOR) }, :>, 0
+    end
+  end
+
+  def test_launcher_uses_prebuilt_engine_without_build_tools
+    skip 'bash launcher is Unix-only' if Platform.windows?
+
+    Dir.mktmpdir do |dir|
+      FileUtils.mkdir_p(File.join(dir, 'bin'))
+      FileUtils.mkdir_p(File.join(dir, 'lib'))
+      vendor_dir = File.join(dir, 'vendor', Platform.engine_vendor_tag)
+      FileUtils.mkdir_p(vendor_dir)
+      launcher = File.join(dir, 'bin', 'run')
+      FileUtils.cp(File.expand_path('../bin/run', __dir__), launcher)
+      File.chmod(0o755, launcher)
+      engine_name = Platform.os == :macos ? 'survive_engine.dylib' : 'survive_engine.so'
+      File.write(File.join(vendor_dir, engine_name), 'prebuilt')
+      File.write(File.join(dir, 'lib', 'main.rb'), 'puts "LAUNCHED_OK"')
+      env = { 'RUBY' => RbConfig.ruby, 'HOME' => dir, 'PATH' => ENV.fetch('PATH', '/usr/bin:/bin') }
+      out, status = Open3.capture2e(env, 'bash', launcher)
+      assert status.success?, out
+      assert_includes out, 'Using prebuilt Rust engine'
+      assert_includes out, 'LAUNCHED_OK'
+      assert File.file?(File.join(dir, 'rust_engine', 'target', 'release', engine_name))
+    end
+  end
+
+  def test_build_script_explains_missing_c_compiler
+    skip 'bash build script is Unix-only' if Platform.windows?
+
+    Dir.mktmpdir do |dir|
+      FileUtils.mkdir_p(File.join(dir, 'bin'))
+      fakebin = File.join(dir, 'fakebin')
+      FileUtils.mkdir_p(fakebin)
+      script = File.join(dir, 'bin', 'build-rust-engine')
+      FileUtils.cp(File.expand_path('../bin/build-rust-engine', __dir__), script)
+      File.chmod(0o755, script)
+      File.write(File.join(fakebin, 'cargo'), "#!/bin/sh\nexit 0\n")
+      File.chmod(0o755, File.join(fakebin, 'cargo'))
+      dirname = ENV.fetch('PATH', '/usr/bin:/bin').split(File::PATH_SEPARATOR)
+                     .map { |entry| File.join(entry, 'dirname') }.find { |path| File.executable?(path) }
+      File.symlink(dirname, File.join(fakebin, 'dirname')) if dirname
+      env = { 'RUBY' => RbConfig.ruby, 'PATH' => fakebin }
+      shell = File.executable?('/bin/bash') ? '/bin/bash' : 'bash'
+      out, status = Open3.capture2e(env, shell, script)
+      refute status.success?
+      assert_includes out, 'build-essential'
+      assert_includes out, 'prebuilt'
+    end
+  end
+
+  def test_launcher_prefers_portable_vendor_gems_and_engine
+    skip 'bash launcher is Unix-only' if Platform.windows?
+
+    Dir.mktmpdir do |dir|
+      FileUtils.mkdir_p(File.join(dir, 'bin'))
+      FileUtils.mkdir_p(File.join(dir, 'lib'))
+      FileUtils.mkdir_p(File.join(dir, 'vendor', 'gems'))
+      vendor_dir = File.join(dir, 'vendor', Platform.engine_vendor_tag)
+      FileUtils.mkdir_p(vendor_dir)
+      launcher = File.join(dir, 'bin', 'run')
+      FileUtils.cp(File.expand_path('../bin/run', __dir__), launcher)
+      File.chmod(0o755, launcher)
+      engine_name = Platform.os == :macos ? 'survive_engine.dylib' : 'survive_engine.so'
+      File.write(File.join(vendor_dir, engine_name), 'prebuilt')
+      fakebin = File.join(dir, 'fakebin')
+      FileUtils.mkdir_p(fakebin)
+      fake_ruby = File.join(fakebin, 'fake-ruby')
+      File.write(fake_ruby, "#!/bin/sh\nprintf '%s|%s|%s\\n' \"$GEM_HOME\" \"$GEM_PATH\" \"$*\"\n")
+      File.chmod(0o755, fake_ruby)
+      env = { 'RUBY' => fake_ruby, 'HOME' => dir, 'PATH' => ENV.fetch('PATH', '/usr/bin:/bin') }
+      out, status = Open3.capture2e(env, 'bash', launcher)
+      assert status.success?, out
+      expected_gems = File.join(dir, 'vendor', 'gems')
+      assert_includes out, expected_gems
+      assert_includes out, 'lib/main.rb'
+    end
+  end
+
+  def test_platform_test_helpers_do_not_leak_developer_paths
+    script = File.expand_path('../bin/package-release', __dir__)
+    assert File.file?(script), 'bin/package-release должен существовать'
+    assert File.executable?(script), 'bin/package-release должен быть исполняемым'
+    source = File.read(script)
+    refute_includes source, '/home/blacklynx'
   end
 
   def test_executable_lookup_without_external_commands

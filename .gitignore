@@ -2,6 +2,10 @@
 /.idea/
 /*.iml
 /.bundle/
+/.dsh/
+/.vscode/
+/dist/
+/vendor/gems/
 .env
 .env.*
 *.sqlite3

@@ -49,6 +49,20 @@ module Platform
     { windows: 'Windows', macos: 'macOS', linux: 'Linux', bsd: 'BSD', unix: 'Unix' }.fetch(os, 'Unix')
   end
 
+  # Короткое имя архитектуры для каталога предарительно собранных библиотек.
+  def arch(host_cpu = RbConfig::CONFIG['host_cpu'])
+    value = host_cpu.to_s.downcase
+    return 'x86_64' if value.match?(/x86_64|amd64|x64/)
+    return 'arm64' if value.match?(/arm64|aarch64/)
+
+    value.empty? ? 'unknown' : value
+  end
+
+  # Тег каталога vendor/ с готовым движком для текущей ОС и архитектуры.
+  def engine_vendor_tag(os_name = os)
+    "#{os_name}-#{arch}"
+  end
+
   def library_suffixes(os_name = os)
     case os_name
     when :windows then %w[dll]
@@ -165,19 +179,29 @@ module Platform
   end
 
   # Путь к собранному Rust-расширению для текущей ОС.
+  # Сначала ищем свежую сборку в target/release, затем предарительно
+  # собранный движок в vendor/<os>-<arch> (чтобы игра запускалась на другом ПК
+  # без Rust-тулчейна и C-компилятора).
   def engine_library_candidates(root, os_name = os)
     base = File.join(root, 'rust_engine', 'target', 'release')
+    vendor = File.join(root, 'vendor', engine_vendor_tag(os_name))
     names = case os_name
             when :windows then ['survive_engine.dll', 'libsurvive_engine.dll']
             when :macos then ['survive_engine.bundle', 'survive_engine.dylib', 'libsurvive_engine.dylib']
             else ['survive_engine.so', 'libsurvive_engine.so']
             end
-    names.map { |name| File.join(base, name) }
+    names.map { |name| File.join(base, name) } + names.map { |name| File.join(vendor, name) }
   end
 
   def engine_library_path(root)
     engine_library_candidates(root).find { |path| File.file?(path) } ||
       engine_library_candidates(root).first
+  end
+
+  # Путь к предарительно собранному движку для текущей платформы (или nil).
+  def prebuilt_engine_library(root)
+    vendor = File.join(root, 'vendor', engine_vendor_tag)
+    engine_library_candidates(root).find { |path| path.start_with?(vendor) && File.file?(path) }
   end
 
   def executable_extension(env = ENV)

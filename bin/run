@@ -26,9 +26,58 @@ if [[ -z "${RUBY:-}" ]]; then
   [[ -n "$RUBY" ]] || { echo "CRuby (MRI) not found" >&2; exit 1; }
 fi
 
-if ! ls rust_engine/target/release/survive_engine.* >/dev/null 2>&1; then
-  echo "Rust engine is not built. Run: bash bin/build-rust-engine" >&2
-  exit 1
+engine_dir="rust_engine/target/release"
+case "$(uname -s)" in
+  Darwin) engine_name="survive_engine.dylib" ;;
+  *) engine_name="survive_engine.so" ;;
+esac
+
+# На другом ПК движок может быть не собран: берём предарительно собранный
+# из vendor/<os>-<arch>, иначе пробуем собрать автоматически.
+if [[ ! -f "$engine_dir/$engine_name" ]]; then
+  os_tag="$(uname -s | tr '[:upper:]' '[:lower:]')"
+  case "$os_tag" in
+    darwin) os_tag="macos" ;;
+    linux*) os_tag="linux" ;;
+    freebsd*|openbsd*|netbsd*|dragonfly*) os_tag="bsd" ;;
+  esac
+  machine="$(uname -m)"
+  case "$machine" in
+    x86_64|amd64|x64) arch="x86_64" ;;
+    aarch64|arm64) arch="arm64" ;;
+    *) arch="$machine" ;;
+  esac
+  vendor_dir="vendor/${os_tag}-${arch}"
+  if [[ -f "$vendor_dir/$engine_name" ]]; then
+    mkdir -p "$engine_dir"
+    cp "$vendor_dir/$engine_name" "$engine_dir/$engine_name"
+    chmod 755 "$engine_dir/$engine_name"
+    echo "Using prebuilt Rust engine: $vendor_dir/$engine_name"
+  elif command -v "${CARGO:-cargo}" >/dev/null 2>&1; then
+    echo "Rust engine is not built, building automatically..." >&2
+    if ! bash "$project_root/bin/build-rust-engine"; then
+      echo "Не удалось собрать Rust-движок." >&2
+      echo "Установите инструменты сборки: sudo apt install build-essential (Ubuntu/Debian)," >&2
+      echo "sudo dnf groupinstall 'Development Tools' (Fedora), xcode-select --install (macOS)," >&2
+      echo "или положите готовый движок в $vendor_dir/." >&2
+      exit 1
+    fi
+  else
+    echo "Rust engine is not built and no prebuilt engine found for ${os_tag}-${arch}." >&2
+    echo "Run: bash bin/build-rust-engine (requires Rust, CRuby headers, libclang and a C compiler)," >&2
+    echo "or put a prebuilt library into $vendor_dir/." >&2
+    exit 1
+  fi
+fi
+
+BUNDLE_CMD=""
+if [[ -d "$project_root/vendor/gems" ]]; then
+  # Переносимая папка: используем Ruby-гемы из комплекта и не зависим от
+  # ~/.local/share/gem и установленного Bundler.
+  export GEM_HOME="$project_root/vendor/gems"
+  export GEM_PATH="$project_root/vendor/gems${GEM_PATH:+:$GEM_PATH}"
+  export BUNDLE_PATH="$project_root/vendor/gems"
+  exec "$RUBY" lib/main.rb
 fi
 
 if [[ -z "${BUNDLE_PATH:-}" ]]; then
@@ -44,10 +93,22 @@ if [[ -z "${BUNDLE_PATH:-}" ]]; then
   done
 fi
 
+bundle_bin=""
 if [[ -x /usr/bin/bundle3.3 ]]; then
-  exec /usr/bin/bundle3.3 exec "$RUBY" lib/main.rb
-elif command -v bundle >/dev/null 2>&1 && [[ -f Gemfile ]]; then
-  exec bundle exec "$RUBY" lib/main.rb
-else
-  exec "$RUBY" lib/main.rb
+  bundle_bin="/usr/bin/bundle3.3"
+elif command -v bundle >/dev/null 2>&1; then
+  bundle_bin="$(command -v bundle)"
 fi
+
+if [[ -n "$bundle_bin" && -f Gemfile ]]; then
+  if ! "$bundle_bin" check >/dev/null 2>&1; then
+    echo "Ruby gems are missing, installing with Bundler..." >&2
+    if ! "$bundle_bin" install; then
+      echo "Could not install Ruby gems. Run manually: $bundle_bin install" >&2
+      exit 1
+    fi
+  fi
+  exec "$bundle_bin" exec "$RUBY" lib/main.rb
+fi
+
+exec "$RUBY" lib/main.rb

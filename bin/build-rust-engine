@@ -7,9 +7,40 @@ export PATH="${PATH:-/usr/bin:/bin}"
 
 cargo_bin="${CARGO:-cargo}"
 if ! command -v "$cargo_bin" >/dev/null 2>&1; then
-  echo "cargo not found: install Rust toolchain (https://rustup.rs)" >&2
+  echo "cargo not found: install Rust toolchain (https://rustup.rs) or use a prebuilt engine in vendor/" >&2
+  echo "(bin/run picks up vendor/<os>-<arch> automatically)." >&2
   exit 1
 fi
+
+linker=""
+for candidate in cc gcc clang; do
+  if command -v "$candidate" >/dev/null 2>&1; then
+    linker="$candidate"
+    break
+  fi
+done
+if [[ -z "$linker" ]]; then
+  echo "C compiler/linker (cc) not found; Rust engine cannot be built." >&2
+  echo "Ubuntu/Debian: sudo apt install build-essential" >&2
+  echo "Fedora/RHEL: sudo dnf install gcc gcc-c++ make" >&2
+  echo "macOS: xcode-select --install" >&2
+  echo "Alternatively place a prebuilt engine into vendor/<os>-<arch>/ (bin/run will use it)." >&2
+  exit 1
+fi
+if [[ "$linker" != "cc" ]]; then
+  export CC="$linker"
+  export CXX="${CXX:-$linker}"
+  export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C linker=$linker"
+fi
+
+# Не оставляем в бинарнике личные пути разработчика: пути исходников
+# заменяются на нейтральный префикс /build.
+remap_flags=""
+if [[ -n "${HOME:-}" ]]; then
+  remap_flags="--remap-path-prefix=$HOME=/build"
+fi
+remap_flags="$remap_flags --remap-path-prefix=$project_root=/build/Survive-game"
+export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }$remap_flags"
 
 find_cruby() {
   local candidate
@@ -48,7 +79,11 @@ if [[ -z "${LIBCLANG_PATH:-}" ]]; then
   done
 fi
 
-"$cargo_bin" build --release --manifest-path "$project_root/rust_engine/Cargo.toml"
+"$cargo_bin" build --release --manifest-path "$project_root/rust_engine/Cargo.toml" || {
+  echo "Rust engine build failed." >&2
+  echo "Make sure a C compiler/linker is installed (build-essential on Ubuntu/Debian, Xcode CLI tools on macOS)." >&2
+  exit 1
+}
 
 target_dir="$project_root/rust_engine/target/release"
 case "$(uname -s)" in
