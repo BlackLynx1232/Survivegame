@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative 'platform'
 require_relative 'sound_config'
 
 # Воспроизведение звуков из файлов WAV/MP3 в assets/sounds/.
@@ -8,7 +9,22 @@ require_relative 'sound_config'
 # Воспроизведение синхронное, без Thread.new.
 
 class SoundPlayer
-  SOUNDS_DIR = '/home/blacklynx/IdeaProjects/Survive-game/assets/sounds'
+  SOUNDS_DIR = File.expand_path('../assets/sounds', __dir__).freeze
+
+  # После завершения процесса (игры или тестов) фоновый звук и его дочерние
+  # процессы должны останавливаться сразу, а не доигрывать в фоне.
+  sound_cleanup = proc do
+    begin
+      SoundPlayer.stop_ambient
+      SoundPlayer.stop_one_shot_sounds
+    rescue StandardError
+      nil
+    end
+  end
+  at_exit(&sound_cleanup)
+  if defined?(Minitest) && Minitest.respond_to?(:after_run)
+    Minitest.after_run(&sound_cleanup)
+  end
 
   def initialize
     @master_volume = 1.0
@@ -20,6 +36,7 @@ class SoundPlayer
     @ambient_applied_volume = nil
     @command_available = {}
     @listener = nil
+    @one_shot_pids = []
   end
 
   attr_accessor :listener
@@ -72,7 +89,11 @@ class SoundPlayer
     return unless pid
 
     begin
-      Process.kill('TERM', -pid)
+      if Platform.process_groups?
+        Process.kill('TERM', -pid)
+      else
+        Process.kill('TERM', pid)
+      end
     rescue Errno::ESRCH, Errno::EPERM
       begin
         Process.kill('TERM', pid)
@@ -161,6 +182,10 @@ class SoundPlayer
       instance.stop_ambient
     end
 
+    def stop_one_shot_sounds
+      instance.send(:stop_one_shot_sounds)
+    end
+
     def ambient_playing?(sound_key = nil)
       instance.ambient_playing?(sound_key)
     end
@@ -222,46 +247,66 @@ class SoundPlayer
   def spawn_play(path, volume, duration = nil)
     return unless File.exist?(path)
 
-    if system_available?('paplay')
-      # paplay --volume принимает линейную громкость 0..N (65536 = 100%)
-      vol = ((volume * 65_536).to_i).clamp(0, 16_777_216)
-      spawn_command(['paplay', '--volume', vol.to_s, path], duration)
-    elsif system_available?('aplay')
-      spawn_command(['aplay', '-q', path], duration)
-    elsif system_available?('play')
-      spawn_command(['play', '-v', volume.to_s, '-q', path], duration)
+    command = Platform.audio_command(path, volume: volume)
+    return unless command
+
+    if duration && Platform.unix? && Platform.executable?('timeout')
+      command = ['timeout', duration.to_s, *command]
     end
+    spawn_command(command, duration)
   rescue StandardError => e
     warn "SoundPlayer: failed to play #{path}: #{e.message}"
   end
 
-  def spawn_command(command, duration)
-    pid = if duration && system_available?('timeout')
-            Process.spawn(ENV.to_h, 'timeout', duration.to_s, *command,
-                          out: '/dev/null', err: '/dev/null')
-          else
-            Process.spawn(ENV.to_h, *command, out: '/dev/null', err: '/dev/null')
-          end
-    # Одноразовые звуки иначе остаются зомби-процессами до конца работы игры.
-    Process.detach(pid) if pid
+  def spawn_command(command, _duration = nil)
+    pid = Process.spawn(ENV.to_h, *command,
+                        out: Platform.null_device, err: Platform.null_device)
+    if pid
+      reap_finished_one_shots
+      @one_shot_pids << pid
+      # Одноразовые звуки иначе остаются зомби-процессами до конца работы игры.
+      Process.detach(pid)
+    end
     pid
   rescue StandardError
     nil
   end
 
-  def spawn_ambient(path, volume)
-    return unless system_available?('paplay')
+  def reap_finished_one_shots
+    @one_shot_pids ||= []
+    @one_shot_pids.reject! do |pid|
+      begin
+        Process.kill(0, pid)
+        false
+      rescue StandardError
+        true
+      end
+    end
+    stop_one_shot_sounds if @one_shot_pids.length > 16
+  end
 
-    vol = ((volume * 65_536).to_i).clamp(0, 16_777_216)
-    # Цикл сам завершается, когда родительский процесс игры пропал, иначе звук
-    # остался бы играть после аварийного завершения приложения.
-    script = 'while kill -0 "$2" 2>/dev/null; do ' \
-             "paplay --volume #{vol} \"$1\" & child=\$!; " \
-             'while kill -0 "$2" 2>/dev/null && kill -0 "$child" 2>/dev/null; do sleep 0.5; done; ' \
-             'if kill -0 "$2" 2>/dev/null; then wait "$child" 2>/dev/null; ' \
-             'else kill "$child" 2>/dev/null; wait "$child" 2>/dev/null; exit 0; fi; done'
-    Process.spawn(ENV.to_h, '/bin/sh', '-c', script, 'survive-ambient', path, Process.pid.to_s,
-                  pgroup: true, out: '/dev/null', err: '/dev/null')
+  # Принудительно завершает короткие звуки (при выходе из игры/тестов),
+  # чтобы дочерние процессы не оставались в фоне после завершения сессии.
+  def stop_one_shot_sounds
+    (@one_shot_pids || []).each do |pid|
+      begin
+        Process.kill(Platform.windows? ? 'KILL' : 'TERM', pid)
+      rescue StandardError
+        nil
+      end
+    end
+    @one_shot_pids = []
+  rescue StandardError
+    nil
+  end
+
+  def spawn_ambient(path, volume)
+    command = Platform.ambient_command(path, volume: volume, parent_pid: Process.pid)
+    return nil unless command
+
+    options = { out: Platform.null_device, err: Platform.null_device }
+    options[:pgroup] = true if Platform.process_groups?
+    Process.spawn(ENV.to_h, *command, **options)
   rescue StandardError
     nil
   end
@@ -287,6 +332,6 @@ class SoundPlayer
     @command_available ||= {}
     return @command_available[cmd] if @command_available.key?(cmd)
 
-    @command_available[cmd] = IO.popen("which #{cmd} 2>/dev/null", &:read).to_s.strip.length.positive?
+    @command_available[cmd] = Platform.executable?(cmd)
   end
 end

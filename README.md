@@ -1,11 +1,15 @@
-# Survive
+# Survive (Beta)
 
-Desktop game menu built with CRuby and Glimmer DSL for LibUI. Its custom-drawn
-interface uses a dark emerald theme, gray buttons, and styled world/settings
-panels.
+Desktop survival game built with CRuby and Glimmer DSL for LibUI. Its
+custom-drawn interface uses a dark emerald theme, gray buttons, and styled
+world/settings panels. Game worlds render on the GPU through a Vulkan renderer
+implemented in the Rust engine, with an automatic CPU/Cairo fallback when
+Vulkan or the platform's native Cairo bridge is unavailable. The HUD, menus
+and overlays are drawn with Cairo/Glimmer.
 
-The Rust engine is a Magnus native extension. It owns season/month metadata,
-option cycling, duration bounds, and logo image preparation. Rayon generates
+The Rust engine is a Magnus native extension. It owns the world simulation,
+season/month metadata, option cycling, duration bounds, and logo image
+preparation. Rayon generates
 the four logo quadrants in separate parallel tasks; the quadrants are cached
 under `~/.cache/survive/images` (or `$XDG_CACHE_HOME`) and stitched back into
 the original image. The GTK/Cairo renderer displays the cached logo and PNG
@@ -16,7 +20,8 @@ the extension once after cloning or changing Rust sources:
 bash bin/build-rust-engine
 ```
 
-The normal launcher does not compile Rust, so opening the app does not incur a
+On Windows use `bin\build-rust-engine.bat` instead. The normal launcher does
+not compile Rust, so opening the app does not incur a
 build step. A Rust toolchain and CRuby development headers are required to
 build the extension, along with `libclang` for Magnus/rb-sys binding generation.
 The build script explicitly selects `/usr/bin/ruby` and checks common LLVM
@@ -25,13 +30,22 @@ the extension against an incompatible ABI. If `libclang` is elsewhere, set
 `LIBCLANG_PATH` when building; Debian-based systems can install it with the
 `libclang-dev` package.
 
-Run the engine tests after building:
+Run the tests and benchmarks after building:
 
 ```sh
-/usr/bin/ruby test/survive_engine_test.rb
-/usr/bin/ruby test/worlds_menu_icons_test.rb
-PATH="/usr/bin:/bin:$PATH" RUBY=/usr/bin/ruby cargo test --manifest-path rust_engine/Cargo.toml
+bash bin/check-locales
+/usr/bin/ruby test/shearing_armor_test.rb   # any test/*_test.rb runs the same way
+PATH="/usr/bin:/bin:$PATH" RUBY=/usr/bin/ruby cargo test --release --manifest-path rust_engine/Cargo.toml
+/usr/bin/ruby bin/bench-cpu
+/usr/bin/ruby bin/bench-frame
+python3 test/mob_navigation_test.py
 ```
+
+Every `test/*_test.rb` file is a standalone Minitest suite. When gems live in
+the user's bundle directory, pass it in `GEM_PATH` (for example
+`GEM_PATH="$HOME/.local/share/gem/ruby/3.3.0:$HOME/.local/share/gem/bundle/ruby/3.3.0"`).
+On a CRuby built without YJIT/RJIT the JIT helpers degrade to the interpreter
+and all tests still pass.
 
 The **Играть** button opens the worlds screen. Season, month, time-of-day,
 duration, resource, and gameplay options are interactive. World saving and
@@ -54,9 +68,13 @@ a tree five times for wood and an apple, or a stone five times for stone.
 A pickaxe selected in the hotbar reduces stone mining to two clicks. Mining
 progress is hidden and saved. I gathers the nearest bush or mines the nearest
 stone using the same rules; C crafts an axe directly from available resources.
-Trees, bushes, stones, animals, and campfires block movement. Peaceful animals move independently once
+Trees, bushes, stones, animals, and campfires block movement; collision and
+clicks use the sprite silhouettes rather than whole tiles, so the player can
+pass behind overhanging tree crowns and through transparent sprite corners.
+Peaceful animals move independently once
 per second and flee after being attacked; left-click an adjacent animal three
-times to obtain raw meat. Animals occasionally stop to graze; being attacked
+times to obtain raw meat, or shear it with iron shears (see below). Animals
+occasionally stop to graze; being attacked or sheared
 interrupts grazing. Hunger decreases with actions, and starvation reduces
 health.
 
@@ -93,7 +111,8 @@ The Rust simulation generates deterministic 8×8 chunks in parallel using
 Rayon as the player travels, including in negative coordinates. Already
 generated chunks and their changes remain in the world save, so harvested
 trees do not reappear after revisiting or restarting. The engine retains a
-5×5 active area around the player; other visited chunks are packed as
+5×5 active area around the player and bounds its cached chunk records
+(256 entries), while other visited chunks are packed as
 type-and-local-coordinate records and compressed in the save, including
 partial tree harvesting. Older saves migrate when opened. Coordinates are
 limited to ±1,000,000,000 tiles. The compressed cache is still held in the
@@ -110,8 +129,8 @@ character interpolate between tiles; holding a movement key continues walking.
 Before sorting world objects for drawing, Ruby sends the current viewport and
 interpolated positions to Rust. Rust returns a conservative set of visible
 entity and dropped-item indices, including a margin for sprite overhang and
-rasterization. On Linux, a second conservative Rust pass can also skip objects
-fully covered by later-drawn opaque sprite pixels. It caches PNG alpha coverage,
+rasterization. On GTK/Cairo platforms, a second conservative Rust pass can also
+skip objects fully covered by later-drawn opaque sprite pixels. It caches PNG alpha coverage,
 accounts for sprite filtering, animation and draw order, and retains the player.
 Seasonal trees use only their opaque bare-tree layer as an occluder; the full
 tree remains the target when testing whether it is hidden. Drops are drawn
@@ -122,9 +141,35 @@ unchanged. Weather and terrain retain their existing render paths.
 The character, animals, objects and inventory items are original illustrated
 2D sprites, not 3D models. The ground uses the resized
 [Aerial Grass Rock](https://polyhaven.com/a/aerial_grass_rock) texture from
-Poly Haven ([CC0](https://polyhaven.com/license)). On Linux the images use
-Cairo via the bundled libui-ng GTK context; non-Linux platforms use a
-simplified ground rendering.
+Poly Haven ([CC0](https://polyhaven.com/license)).
+
+On platforms where libui uses GTK (Linux/BSD) and Cairo is available, the game
+renders worlds through a Vulkan offscreen renderer implemented in the Rust
+engine: the ground texture, water/shore/ice cells and alpha-blended sprites
+are submitted as instanced quads, rendered into an RGBA image and blitted to
+the window with a single Cairo paint. The sprite atlas is uploaded once, atlas
+UVs are cached, the static ground layer is reused until the viewport or season
+changes, and frame buffers/memory are reused across frames, so resizing and
+window moves do not leak GPU or host resources. When no Vulkan loader/adapter
+is available, or on platforms without the native Cairo bridge, the game falls
+back to Cairo/Glimmer rendering without changing gameplay. The GPU path is
+about **2.5× faster per frame** than the previous Cairo sprite path on the
+reference machine (`bin/bench-frame`).
+
+The Rust engine also avoids unnecessary work: `game_action` parses the state
+directly, chunk generation has a fast path when the active chunk window is
+unchanged, and the static ground layer is rebuilt only when it changes.
+Measured CPU throughput of the JSON action API is about **5× the original
+baseline** (`bin/bench-cpu`). Generated trees, bushes, ground textures and
+Cairo surfaces are released when leaving a world, and spawned sound processes
+are detached and stopped when the game process exits.
+
+Sun shadows follow the game clock: the Sun rises in the east, arcs through the
+south and sets in the west, with midday elevation peaking near 60° in July and
+dropping to about 30° in January (45° in April and October). Shadows stretch
+toward the opposite side near sunrise/sunset, stay subtle (about 40% of the
+original opacity), are drawn as a separate layer under all objects, skip
+overlapping ellipses and disappear at night.
 
 New worlds use the chosen seed for deterministic terrain and resource
 generation; separate worlds with the same seed have different IDs. World type
@@ -151,8 +196,16 @@ New trees receive a stable color derived from the world seed and coordinates;
 older saves are assigned colors on loading. Colors are stored with trees in
 active and cached chunks and remain unchanged when revisiting or reopening a world.
 Precipitation is deterministic per world seed and game day: rain is common in
-March and April, and snow falls in December and January but not February.
-Snow and ice persist through February and melt in March. Frozen water prevents
+March and April, and snowfall happens in December and January but not
+February. The snow cover follows the calendar: in December snow falls but does
+not settle on the ground; in January and February a dense snow layer lies on
+the ground; in March and April it actively melts; in May it is gone. Falling
+snow also accumulates on the ground during January snowfalls (the depth is
+saved with the world) up to the full dense cover. Snow is rendered as a
+separate geometric model layer (light-blue tile tones, soft drift mounds with
+shadows) rather than a ground texture, and the player as well as moving
+animals and hostiles leave dark footprint trails in dense snow; footprints
+fade over time and disappear as the snow melts. Frozen water prevents
 drowning and slows walking by 80%; boats retain their normal controls. Air and
 player temperatures are identical, varying smoothly from -35 °C in mid-January
 to 45 °C in mid-July. Mid-month temperatures match in December/February,
@@ -160,15 +213,25 @@ November/March, October/April, September/May and August/June; temperatures
 mirror around the January and July peaks rather than being constant all month.
 After 15 seconds below 0 °C or above 35 °C, the player
 takes two damage every five seconds; exposure is saved and resets in safe
-temperatures or on respawn. Creative mode is immune. Clothing and shelter
-do not yet affect temperature. On Linux tree foliage layers blend gradually;
+temperatures or on respawn. Creative mode is immune. Worn wool armor pieces keep
+the player warm and combine with campfire warmth: each piece always raises the
+body temperature target by its own bonus (helmet +5 °C, chestplate +10 °C,
+leggings +7 °C, boots +3 °C), the full set gives +25 °C and a +5 °C comfort
+floor, and the heating rate grows proportionally to the worn set. Because this
+bonus applies at any air temperature, wearing wool armor outside freezing
+weather heats the player above +35 °C and causes overheating damage — armor is
+useful in cold seasons and risky in warm weather; removing it lets the body cool
+back down. Shelter is not implemented.
+On Linux tree foliage layers blend gradually;
 on other platforms they switch when the effect reaches half strength. Falling
 and ground leaves use original textured sprites, with wind-driven movement and
 rotation on Linux. Regenerate those sprites with `ruby bin/build-leaf-sprites`
 (requires ImageMagick). Regenerate tree sprites with `ruby bin/build-season-sprites` (requires ChunkyPNG and
 ImageMagick). Adventure mode
-disables resource gathering and hunting but permits self-defence. Structures
-and bonus chests are not implemented.
+disables resource gathering and hunting but permits self-defence. The world
+creation screen can enable starting structures (unlit campfires placed near the
+spawn) and a bonus chest with starter resources; these options are applied when
+a new world is created.
 
 Zombies, skeletons, spiders and vampires appear at night, pursue the player
 and attack at close range. Vampires have the most health and deal the most
@@ -195,7 +258,13 @@ their SQLite subchunks. The enemy sprites can be regenerated with
 The camera keeps the character centered. Health and hunger are shown as bars
 and numbers. Hunger decreases by one point per 40 successful actions, including
 walking or moving through water; standing still does not consume hunger.
-Press E to open the inventory. Left-click to pick up, place,
+Press E to open the inventory. The overlay has three panels: the recipe book
+on the left, the crafting grid and inventory in the middle, and the character
+panel on the right. The character panel shows the player sprite, the off-hand
+slot ("ВТОРАЯ РУКА") and four armor slots ("БРОНЯ": helmet, chestplate, leggings,
+boots in reading order); each armor slot accepts only its own piece, and only
+one copy of each unique item (tools, lighter, shears, wool armor pieces) can be
+owned. Left-click to pick up, place,
 merge or swap stacks; right-click to pick up half a stack or place one item.
 Click once to attach a stack to the cursor and click another slot to place it,
 or drag it while holding the left button. The crafting result can be moved
@@ -205,6 +274,8 @@ additional storage; when the selected hotbar item is not food, food in the
 off hand can be eaten. Hold right-click on the character for one second to
 eat from the selected food stack or off hand. Holding continues eating until
 released or full. F consumes the selected hotbar food immediately.
+Older layouts without armor or off-hand slots are migrated when loaded; a
+legacy single wool armor item becomes a wool chestplate.
 When carrying a stack on the cursor, hold right-click and move across inventory
 or crafting slots to place one item in each eligible slot. Recipes can be
 shifted within the grid and mirrored horizontally.
@@ -235,17 +306,69 @@ Iron-bearing rocks appear in newly generated areas. Mining one gives two stone
 and one iron. An iron axe uses the same pattern as the stone axe, replacing
 stone with iron; an iron pickaxe uses the stone pickaxe pattern with iron.
 Iron pickaxes mine rocks in one hit. Holding an axe or pickaxe also increases
-damage against animals. The small FPS counter in the upper-left corner counts
-actual rendered game frames using Rust's monotonic clock.
+damage against animals. Statistics are hidden by default and toggled with F3:
+the overlay shows actual redraw FPS, smoothed frame cost in milliseconds, GPU
+stage cost and FPS gain versus the CPU/Cairo path when Vulkan is active, the
+JIT status (YJIT/RJIT or interpreter) and the engine frame rate.
 The animation timer runs at up to 30 Hz; static or paused screens are not
 redrawn continuously. Rain, snowfall and falling leaves refresh at up to
-15 Hz when the world is running. Snowfall ends after January, while settled
-snow persists through February and gradually melts in spring.
+15 Hz when the world is running. Rain is drawn as dense multi-layer diagonal
+streaks with varied length, thickness, fall speed and opacity, and snow has
+layered flakes of different sizes, drift, sway and brightness (close flakes
+get a bright core). Particle counts scale with the window area and the
+«Частицы» setting (minimum/reduced/all) and are batched into a few Cairo path
+fills per frame. Snowfall ends after January, while the accumulated snow layer
+stays dense through February and melts away during March and April; by May the
+ground is free of snow.
 
-Each marked cell consumes one item. Only one axe and one pickaxe can be
-owned at a time. The 3×3 crafting grid is available directly in the inventory;
-there is no separate crafting table or armor yet. The world simulation
-remains a prototype, not a full Minecraft-style survival system.
+Each marked cell consumes one item. Only one axe, pickaxe, pair of shears and
+each wool armor piece can be owned at a time. The 3×3 crafting grid is available
+directly in the inventory; there is no separate crafting table yet. The world
+simulation remains a prototype, not a full Minecraft-style survival system.
+
+Iron shears use two iron ingots on the diagonal, Minecraft style:
+
+```text
+. . iron
+. iron .
+. . .
+```
+
+Select the shears in the hotbar and left-click an adjacent sheep to shear it:
+this yields 1–3 wool, scares the animal without killing it, marks it as sheared
+and switches it to a shorn sheep sprite (pink skin, thinner body, no wool
+fluff). A sheared sheep cannot be sheared again until its wool regrows one
+minute (60 game ticks) after shearing. The regrowth timer is saved with the
+animal and its cached chunk, and after regrowth the sheep can be sheared again.
+
+Warm wool armor is a full four-piece set with Minecraft armor recipes using
+wool. Each piece goes into its own slot of the character panel and only fits
+its matching slot:
+
+```text
+Wool helmet (5 wool):
+wool wool wool
+wool .    wool
+.    .    .
+
+Wool chestplate (8 wool):
+wool .    wool
+wool wool wool
+wool wool wool
+
+Wool leggings (7 wool):
+wool wool wool
+wool .    wool
+wool .    wool
+
+Wool boots (4 wool):
+wool .    wool
+wool .    wool
+.    .    .
+```
+
+The full set costs 24 wool; each piece is a unique item and is saved with the
+inventory.
 
 The recipe book also contains planks (one wood yields four planks), a campfire
 (three planks and two stones), and a lighter (one plank and one stone).
@@ -294,7 +417,12 @@ stops unexpectedly before the write completes. Each 8×8 game chunk is stored
 as four independent 4×4 subchunk rows;
 only changed rows are written, together with global player state in one
 transaction. This includes unloaded chunks, terrain, mining, animals, boats,
-campfires and dropped items. Loading or unloading a chunk may rewrite its
+campfires, dropped items and snow footprints. The Rust engine owns the snow
+layer itself: the `snow` depth and active `snow_tracks` live in the engine
+state, and when a chunk leaves the active window its footprints move into the
+compressed cached chunk (like mining records) and are split into the same 4×4
+subchunk rows (cached snow records); the global row keeps only small scalars
+such as the snow depth. Loading or unloading a chunk may rewrite its
 subchunks because the engine uses different active and cached representations.
 The background writer still processes complete snapshots in atomic transactions;
 it only writes changed rows and coalesces queued updates. The Ruby/Rust interface
@@ -304,7 +432,8 @@ Player and animal sprites animate walking and other actions; animal positions
 are interpolated independently between world ticks. Collision and interaction
 rules still use the authoritative grid positions. Animation frames can be
 regenerated from the SVG artwork with `ruby bin/build-animation-frames`
-(requires ImageMagick).
+(requires ImageMagick); this also produces the shorn `animal_sheared_*` sheep
+frames used for animals whose wool was cut.
 If saving fails, the window stays open. Older `world.json` and
 `game-state.json` saves are imported into SQLite and retained as backups;
 subsequent updates are stored only in SQLite. On death, use **Возродиться**
@@ -320,9 +449,14 @@ World generation settings cannot be changed after creation.
 
 The settings screen is implemented in `lib/settings_window.rb` as a separate
 Ruby component with Minecraft-inspired General, Graphics, Audio, Controls,
-Language, and Accessibility sections. Its controls are an interactive UI
-scaffold; game-wide settings persistence and applying video/audio/gameplay
-options are not connected yet. The Language section opens a scrollable,
+Language, and Accessibility sections. Changes are stored by
+`lib/settings_manager.rb` in `$XDG_CONFIG_HOME/survive/settings.json` (or the
+platform config directory on Windows/macOS) and applied immediately:
+fullscreen, tooltips, pause-on-focus-loss, render distance, particles, smooth
+lighting, master/music/ambience volume, mouse sensitivity, invert mouse, auto
+jump, subtitles, high contrast, screen shake and interface language. Unknown
+or invalid stored values fall back to defaults. The Language section opens a
+scrollable,
 single-column language list with a vertical scrollbar; scrolling the mouse
 wheel moves the list up or down. It supports 41
 languages: Russian, English, Spanish, French, German, Chinese, Italian,
@@ -331,10 +465,15 @@ Hungarian, Swedish, Norwegian, Danish, Finnish, Icelandic, Vietnamese, Thai,
 Indonesian, Malay, Filipino, Khmer, Lao, Burmese, Bulgarian, Serbian, Dutch,
 Irish, Uzbek, Kyrgyz, Tajik, Turkmen, Armenian, Georgian, Azerbaijani, and
 Persian. Language names stay in their own spelling regardless of the selected
-interface language. Each language has a JSON file in `locales/`; files load on
-demand and are cached in memory. Translations not yet present in a language
-file fall back to English. The **Главное меню** button returns to the main
-screen without closing the application.
+interface language. Russian is the default interface language and the game
+never switches to Spanish (or another language) on its own.
+Each language has a JSON file in `locales/` containing only native
+translations (no mixed-in English); files load on demand and are cached in
+memory. `ruby bin/check-locales` validates their cleanliness. When a
+translation is missing, `LocaleCatalog` falls back to the Russian source
+dictionary (English uses its own complete dictionary), so English never leaks
+into other languages. The **Главное меню** button commits changes and returns
+to the main screen without closing the application.
 
 Run from the project directory:
 
@@ -342,9 +481,12 @@ Run from the project directory:
 bash bin/run
 ```
 
-The launcher uses the system CRuby (`/usr/bin/ruby`, Ruby 3.3) and installs
+The launcher (`bin/run` for Linux/macOS, `bin/run.bat` for Windows) finds a
+CRuby interpreter and checks that the Rust engine was built. It uses the
+system CRuby (`/usr/bin/ruby`, Ruby 3.3) and installs
 the Bundler-managed gems in the user's directory
-(`~/.local/share/gem/bundle/cruby/3.3.0`). Install dependencies after cloning
+(`~/.local/share/gem/bundle/cruby/3.3.0`; the directory name follows the Ruby
+ABI version, e.g. 3.3.0 rather than 3.3.14). Install dependencies after cloning
 or changing the Gemfile with:
 
 ```sh
@@ -360,9 +502,23 @@ Button and setting icons are transparent PNG emoji sprites. On Linux they are
 painted on the GTK/Cairo canvas using native Cairo calls; other platforms use
 Glimmer's `image` control (backed by ChunkyPNG).
 
-On Linux, `Game.png` is applied to the GTK window. In Wayland sessions the app
-also registers a desktop entry under `$XDG_DATA_HOME/applications` so KDE and
-other desktop environments can resolve its taskbar icon.
+Platform differences are isolated in `lib/platform.rb`: OS detection, native
+library lookup (Cairo/GTK/GObject with `.so`/`.dylib`/`.dll` names and Homebrew
+paths), XDG/APPDATA/Library config, data and cache directories, executable
+search without `which`, audio backends (paplay/aplay/play, afplay,
+PowerShell) and the Rust engine library name. Native Cairo calls are enabled
+only when the platform is GTK-based and Cairo loads; on macOS/Windows the game
+uses the Glimmer/LibUI path instead. On GTK platforms, `Game.png` is applied to
+the window; in Wayland sessions the app also registers a desktop entry under
+`$XDG_DATA_HOME/applications` so KDE and other desktop environments can resolve
+its taskbar icon.
+
+Sound effects and ambient loops are played by `lib/sound_player.rb` through the
+platform audio backend found by `Platform`. Optional sound subtitles are shown
+in the HUD when enabled in settings; the background loop and any one-shot
+players are stopped when the game process exits. JIT compilation is enabled
+lazily after a world is opened rather than at startup; set `SURVIVE_JIT=0` to
+keep using the interpreter only.
 
 To print timestamps for Ruby loading, window creation, and the first rendered
 frame:

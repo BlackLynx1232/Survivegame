@@ -2,6 +2,7 @@
 
 require 'fiddle'
 require 'fiddle/import'
+require_relative 'platform'
 
 # Быстрая отрисовка простых фигур напрямую через Cairo-контекст libui.
 # Используется в горячих путях отрисовки игры вместо тяжёлых DSL-объектов.
@@ -21,12 +22,17 @@ module CairoDraw
   end
 
   def cairo
-    @cairo ||= Module.new do
-      extend Fiddle::Importer
-      dlload 'libcairo.so.2'
+    @cairo ||= begin
+      library = Platform.cairo_library
+      raise 'Cairo library not found (install cairo for your OS)' unless library
+
+      Module.new do
+        extend Fiddle::Importer
+        dlload library
       extern 'void* cairo_create(void*)'
       extern 'void cairo_destroy(void*)'
       extern 'void cairo_new_path(void*)'
+      extern 'void cairo_new_sub_path(void*)'
       extern 'void cairo_move_to(void*, double, double)'
       extern 'void cairo_line_to(void*, double, double)'
       extern 'void cairo_close_path(void*)'
@@ -40,8 +46,12 @@ module CairoDraw
       extern 'void cairo_surface_destroy(void*)'
       extern 'void cairo_save(void*)'
       extern 'void cairo_restore(void*)'
+      extern 'void cairo_translate(void*, double, double)'
+      extern 'void cairo_rotate(void*, double)'
+      extern 'void cairo_scale(void*, double, double)'
       extern 'void cairo_set_source_surface(void*, void*, double, double)'
-      extern 'void cairo_paint(void*)'
+        extern 'void cairo_paint(void*)'
+      end
     end
   end
 
@@ -83,6 +93,20 @@ module CairoDraw
     cairo.cairo_fill(cr)
   end
 
+  # Пакетная отрисовка окружностей одним заполнением пути.
+  def circles(context, circles, color)
+    return if circles.empty?
+
+    cr = context_pointer(context)
+    cairo.cairo_new_path(cr)
+    circles.each do |center_x, center_y, radius|
+      cairo.cairo_new_sub_path(cr)
+      cairo.cairo_arc(cr, center_x.to_f, center_y.to_f, radius.to_f, 0.0, Math::PI * 2.0)
+    end
+    set_color(cr, color)
+    cairo.cairo_fill(cr)
+  end
+
   def sector(context, center_x, center_y, radius, start_angle, sweep, color)
     cr = context_pointer(context)
     cairo.cairo_new_path(cr)
@@ -90,6 +114,20 @@ module CairoDraw
     cairo.cairo_arc(cr, center_x.to_f, center_y.to_f, radius.to_f,
                     start_angle.to_f, (start_angle + sweep).to_f)
     cairo.cairo_close_path(cr)
+    set_color(cr, color)
+    cairo.cairo_fill(cr)
+  end
+
+  # Эллипс с поворотом (используется для теней от солнца).
+  def ellipse(context, center_x, center_y, radius_x, radius_y, rotation, color)
+    cr = context_pointer(context)
+    cairo.cairo_new_path(cr)
+    cairo.cairo_save(cr)
+    cairo.cairo_translate(cr, center_x.to_f, center_y.to_f)
+    cairo.cairo_rotate(cr, rotation.to_f)
+    cairo.cairo_scale(cr, radius_x.to_f, radius_y.to_f)
+    cairo.cairo_arc(cr, 0.0, 0.0, 1.0, 0.0, Math::PI * 2.0)
+    cairo.cairo_restore(cr)
     set_color(cr, color)
     cairo.cairo_fill(cr)
   end

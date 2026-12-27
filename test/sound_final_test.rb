@@ -5,7 +5,7 @@
 require_relative '../lib/sound_config'
 require_relative '../lib/sound_player'
 
-path = '/home/blacklynx/IdeaProjects/Survive-game/assets/sounds/506054__mellau__button-click-1.wav'
+path = File.expand_path('../assets/sounds/506054__mellau__button-click-1.wav', __dir__)
 
 puts "=" * 70
 puts "FINAL SOUND TEST — After All Fixes"

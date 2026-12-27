@@ -3,6 +3,7 @@
 require 'json'
 require 'fileutils'
 require 'tempfile'
+require_relative 'platform'
 
 class KeyBindings
   DEFAULTS = {
@@ -13,7 +14,7 @@ class KeyBindings
 
   attr_reader :bindings
 
-  def initialize(path: File.join(ENV.fetch('XDG_CONFIG_HOME', File.join(Dir.home, '.config')), 'survive', 'controls.json'))
+  def initialize(path: File.join(Platform.app_config_dir, 'controls.json'))
     @path = path
     @bindings = File.exist?(path) ? JSON.parse(File.read(path)) : DEFAULTS.dup
     if @bindings.is_a?(Hash) && @bindings.keys.sort == (DEFAULTS.keys - ['inventory']).sort

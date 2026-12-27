@@ -3,15 +3,16 @@
 require 'minitest/autorun'
 require 'tmpdir'
 require 'chunky_png'
+require_relative '../lib/platform'
 require_relative '../lib/survive_engine'
 
-if RUBY_PLATFORM.include?('linux')
+if Platform.native_cairo?
   require 'fiddle/import'
   require_relative '../lib/ground_texture'
 
   module CairoTextureTest
     extend Fiddle::Importer
-    dlload 'libcairo.so.2'
+    dlload Platform.cairo_library
     extern 'void* cairo_image_surface_create(int, int, int)'
     extern 'void* cairo_create(void*)'
     extern 'void cairo_destroy(void*)'
@@ -24,7 +25,7 @@ end
 
 class GroundTextureTest < Minitest::Test
   def test_occlusion_matches_actual_cairo_pixels
-    skip 'Cairo renderer is Linux-specific' unless RUBY_PLATFORM.include?('linux')
+    skip 'Cairo renderer is unavailable' unless Platform.native_cairo?
 
     Dir.mktmpdir do |dir|
       front_path = File.join(dir, 'front.png')
@@ -60,7 +61,7 @@ class GroundTextureTest < Minitest::Test
   end
 
   def test_real_sprites_remain_pixel_identical_when_hidden_at_viewport_edge
-    skip 'Cairo renderer is Linux-specific' unless RUBY_PLATFORM.include?('linux')
+    skip 'Cairo renderer is unavailable' unless Platform.native_cairo?
 
     back_path = File.expand_path('../assets/sprites/campfire.png', __dir__)
     front_path = File.expand_path('../assets/sprites/tree.png', __dir__)
@@ -93,7 +94,7 @@ class GroundTextureTest < Minitest::Test
   end
 
   def test_leaf_rotation_keeps_position_and_changes_pixels
-    skip 'Cairo renderer is Linux-specific' unless RUBY_PLATFORM.include?('linux')
+    skip 'Cairo renderer is unavailable' unless Platform.native_cairo?
 
     texture = GroundTexture.new(File.expand_path('../assets/sprites/leaf_gold.png', __dir__))
     surface = CairoTextureTest.cairo_image_surface_create(0, 100, 100)
@@ -122,7 +123,7 @@ class GroundTextureTest < Minitest::Test
   end
 
   def test_scaled_sprite_preserves_transparency_and_bounds_cache
-    skip 'Cairo renderer is Linux-specific' unless RUBY_PLATFORM.include?('linux')
+    skip 'Cairo renderer is unavailable' unless Platform.native_cairo?
 
     image = File.expand_path('../assets/sprites/player.png', __dir__)
     texture = GroundTexture.new(image)

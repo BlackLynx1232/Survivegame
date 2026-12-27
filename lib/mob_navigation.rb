@@ -2,6 +2,7 @@
 
 require 'digest'
 require 'json'
+require_relative 'platform'
 
 # The trainer is started only when a world opens, never from a game tick.
 module MobNavigation
@@ -34,13 +35,14 @@ module MobNavigation
 
       @model_sink.call('')
       @installed_digest = nil
-      root = @cache_root || ENV['XDG_CACHE_HOME']
-      root = File.join(Dir.home, '.cache') if !root || !root.start_with?('/')
+      root = @cache_root || Platform.cache_home
+      root = Platform.cache_home if !root || root.empty? || (Platform.unix? && !root.start_with?('/'))
       cache = File.join(root, 'survive', 'navigation')
       pid = @mutex.synchronize do
         return if @stopping
 
-        @pid = Process.spawn('python3', '-I', @script, cache, in: File::NULL, close_others: true)
+        python = Platform.windows? ? (%w[python python3].find { |cmd| Platform.executable?(cmd) } || 'python') : 'python3'
+        @pid = Process.spawn(python, '-I', @script, cache, in: File::NULL, close_others: true)
       end
       deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 120
       status = nil

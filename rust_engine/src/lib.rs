@@ -187,7 +187,7 @@ fn generate_bottom_right(image: &RgbaImage) -> RgbaImage {
 
 fn generate_four_quadrants(image: &RgbaImage) -> Result<[RgbaImage; 4], String> {
     let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(4)
+        .num_threads(worker_threads())
         .build()
         .map_err(|error| format!("failed to create four-worker image pool: {error}"))?;
 
@@ -290,6 +290,21 @@ struct GeneratedWorld {
     chunk_paths: Vec<String>,
     map_path: String,
     character_path: String,
+}
+
+// Адаптивное число потоков под любой CPU: доступные ядра без переподписки
+// (учитывает RAYON_NUM_THREADS и ограничения cgroups/контейнеров).
+fn worker_threads() -> usize {
+    if let Ok(value) = std::env::var("RAYON_NUM_THREADS") {
+        if let Ok(threads) = value.parse::<usize>() {
+            if threads > 0 {
+                return threads.min(64);
+            }
+        }
+    }
+    std::thread::available_parallelism()
+        .map(|threads| threads.get().clamp(1, 32))
+        .unwrap_or(4)
 }
 
 fn stable_seed(seed: &str) -> u64 {
@@ -427,7 +442,7 @@ fn generate_world(
     })?;
 
     let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(8)
+        .num_threads(worker_threads())
         .build()
         .map_err(|error| Error::new(ruby.exception_runtime_error(), format!("failed to create world pool: {error}")))?;
     let chunks: Vec<RgbaImage> = pool.install(|| {

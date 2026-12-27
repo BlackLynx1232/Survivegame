@@ -15,6 +15,7 @@ StartupTiming.mark('Ruby entrypoint loaded')
 StartupTiming.mark('loading Glimmer')
 require 'glimmer-dsl-libui'
 StartupTiming.mark('Glimmer loaded')
+require_relative 'platform'
 require_relative 'worlds_menu'
 require_relative 'png_emoji_icons'
 require_relative 'window_icon'
@@ -29,8 +30,7 @@ class SurviveGame
   def launch
     StartupTiming.mark('creating menu')
     @menu = WorldsMenu.new
-    cache_home = ENV.fetch('XDG_CACHE_HOME', File.join(Dir.home, '.cache'))
-    image_cache = File.join(cache_home, 'survive', 'images')
+    image_cache = File.join(Platform.app_cache_dir, 'images')
     StartupTiming.mark('preparing cached logo')
     @menu.logo_path = SurviveEngine.prepare_image(WorldsMenu::LOGO_SOURCE_PATH, image_cache)
     StartupTiming.mark('cached logo ready')

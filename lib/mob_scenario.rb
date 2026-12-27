@@ -76,7 +76,8 @@ module MobScenario
            else
              'idle'
            end
-    "#{kind}_#{direction}_#{pose}"
+    prefix = kind == 'animal' && entity['sheared'] ? 'animal_sheared' : kind
+    "#{prefix}_#{direction}_#{pose}"
   end
 
   def record_hostile_attacks(before, after, now)

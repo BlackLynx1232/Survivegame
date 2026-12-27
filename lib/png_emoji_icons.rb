@@ -2,6 +2,7 @@
 
 require 'fiddle'
 require 'fiddle/import'
+require_relative 'platform'
 
 class PngEmojiIcons
   G_CONNECT_AFTER = 1
@@ -28,7 +29,7 @@ class PngEmojiIcons
   end
 
   def install(area)
-    return false unless RUBY_PLATFORM.include?('linux')
+    return false unless Platform.gtk_backend?
 
     @icon_surfaces = WorldsMenu::ICON_PATHS.to_h do |icon, path|
       [icon, load_surface(path)]
@@ -111,13 +112,13 @@ class PngEmojiIcons
   end
 
   def gobject
-    @gobject ||= native_api('libgobject-2.0.so.0').tap do |api|
+    @gobject ||= native_api(Platform.gobject_library).tap do |api|
       api.extern('unsigned long g_signal_connect_data(void*, const char*, void*, void*, void*, int)')
     end
   end
 
   def cairo
-    @cairo ||= native_api('libcairo.so.2').tap do |api|
+    @cairo ||= native_api(Platform.cairo_library).tap do |api|
       api.extern('void* cairo_image_surface_create_from_png(const char*)')
       api.extern('int cairo_surface_status(void*)')
       api.extern('const char* cairo_status_to_string(int)')

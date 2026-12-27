@@ -1,6 +1,9 @@
 # frozen_string_literal: true
 
+require_relative 'platform'
 require_relative 'survive_engine'
+require_relative 'jit'
+require_relative 'sun_shadow'
 require 'json'
 require_relative 'locale_catalog'
 require_relative 'settings_window'
@@ -16,7 +19,7 @@ require_relative 'game_motion'
 require_relative 'mob_scenario'
 require_relative 'sound_player'
 require_relative 'cairo_draw'
-require_relative 'ground_texture' if RUBY_PLATFORM.include?('linux')
+require_relative 'ground_texture' if Platform.native_cairo?
 require 'chunky_png'
 
 class WorldsMenu
@@ -59,14 +62,24 @@ class WorldsMenu
   LEAF_SPRITES = %w[leaf_gold leaf_red leaf_yellow].freeze
   # Covers the largest sprite offsets below, including tree crowns and campfire contents.
   ENTITY_CULL_BOUNDS = [-0.2, -0.65, 1.2, 1.05].freeze
+  # Геометрия спрайтов (в долях тайла) — те же прямоугольники, что при отрисовке.
+  OBJECT_SPRITE_RECT = [-0.1, -0.05, 1.2, 1.05].freeze
+  TREE_SPRITE_RECT = [-0.2, -0.65, 1.4, 1.7].freeze
+  PLAYER_SPRITE_RECT = [-0.05, -0.36, 1.1, 1.35].freeze
+  PLAYER_DEAD_SPRITE_RECT = [-0.18, 0.12, 1.36, 0.85].freeze
+  DROP_SPRITE_RECT = [0.25, 0.42, 0.5, 0.5].freeze
+  HIT_TOLERANCE_PIXELS = 2
   ANIMATED_SPRITES = (%w[down up left right].product(%w[idle walk1 walk2 action hurt])
     .map { |direction, pose| "player_#{direction}_#{pose}" } +
     %w[left right].product(%w[idle walk1 walk2 graze1 graze2 hurt])
     .map { |direction, pose| "animal_#{direction}_#{pose}" } +
+    %w[left right].product(%w[idle walk1 walk2 graze1 graze2 hurt])
+    .map { |direction, pose| "animal_sheared_#{direction}_#{pose}" } +
     %w[zombie skeleton spider vampire].product(%w[left right], %w[idle walk1 walk2 attack hurt death])
     .map { |kind, direction, pose| "#{kind}_#{direction}_#{pose}" } + ['player_dead']).freeze
   SPRITE_PATHS = (%w[player animal tree bush stone wood apples berries axe pickaxe planks campfire chest
                      campfire_lit lighter raw_meat cooked_meat oar boat iron_ore iron iron_axe iron_pickaxe
+                     shears wool wool_helmet wool_chestplate wool_leggings wool_boots
                      tree_autumn tree_autumn_yellow tree_autumn_orange tree_autumn_red
                      tree_winter tree_spring tree_bare zombie skeleton spider vampire
                      leaf_gold leaf_red leaf_yellow leaf_brown] +
@@ -155,7 +168,8 @@ class WorldsMenu
     @screen = :main
     @settings_manager = settings_manager
     saved_settings = @settings_manager.to_h
-    language = LocaleCatalog::LANGUAGE_FILES.key?(saved_settings[:language]) ? saved_settings[:language] : 'Русский'
+    language = LocaleCatalog::LANGUAGE_FILES.key?(saved_settings[:language]) ? saved_settings[:language] : LocaleCatalog::DEFAULT_LANGUAGE
+    language = LocaleCatalog::DEFAULT_LANGUAGE unless LocaleCatalog::LANGUAGE_FILES.key?(language)
     @locale = LocaleCatalog.new(language: language)
     @logo_path = nil
     @season = 'Осень'
@@ -435,8 +449,8 @@ class WorldsMenu
   def handle_mouse_wheel(x, y, steps)
     return unless @screen == :settings
 
+    # Прокрутка списка языков колесом мыши без звука нажатия.
     @settings_window.handle_mouse_wheel(x, y, steps)
-    SoundPlayer.play(:button_click)
     @canvas&.queue_redraw_all
   end
 
@@ -721,25 +735,37 @@ class WorldsMenu
     return unless @game_viewport
 
     tile, map_x, map_y = @game_viewport
-    world_x = ((x - map_x) / tile).floor
-    world_y = ((y - map_y) / tile).floor
     state = @game_session.state
-    return unless (world_x - state.fetch('x')).abs + (world_y - state.fetch('y')).abs == 1
     return if state.fetch('health').zero?
 
-    fire = state.fetch('fires', []).find { |entry| entry['x'] == world_x && entry['y'] == world_y }
-    boat = state.fetch('boats', []).find { |entry| entry['x'] == world_x && entry['y'] == world_y }
-    chest = state.fetch('chests', []).find { |entry| entry['x'] == world_x && entry['y'] == world_y }
+    player_x = state.fetch('x')
+    player_y = state.fetch('y')
+    world_x = ((x - map_x) / tile).floor
+    world_y = ((y - map_y) / tile).floor
+
+    fires = state.fetch('fires', [])
+    boats = state.fetch('boats', []).reject do |entry|
+      state['in_boat'] && entry['x'] == player_x && entry['y'] == player_y
+    end
+    chests = state.fetch('chests', [])
+    # Выбираем объект строго по геометрии спрайта под курсором.
+    fire = fires.find { |entry| state_object_hit?(:fire, entry, x, y, tile, map_x, map_y) }
+    boat = boats.find { |entry| state_object_hit?(:boat, entry, x, y, tile, map_x, map_y) }
+    chest = chests.find { |entry| state_object_hit?(:chest, entry, x, y, tile, map_x, map_y) }
+    if chest || boat || fire
+      target = chest || boat || fire
+      return unless (target.fetch('x') - player_x).abs + (target.fetch('y') - player_y).abs == 1
+    end
     if chest
-      open_chest(world_x, world_y)
+      open_chest(chest.fetch('x'), chest.fetch('y'))
       return
     end
     layout = @game_session.inventory_layout
     selected = layout.fetch('slots')[layout.fetch('selected_hotbar')]
     item = selected && selected.fetch('item')
     if boat && !state['in_boat']
-      perform_game_action("board_boat:#{world_x}:#{world_y}")
-    elsif !boat && !fire && item == 'chest'
+      perform_game_action("board_boat:#{boat.fetch('x')}:#{boat.fetch('y')}")
+    elsif !boat && !fire && item == 'chest' && (world_x - player_x).abs + (world_y - player_y).abs == 1
       occupied = state.fetch('water', []).any? { |wx, wy, _| wx == world_x && wy == world_y } ||
                  (state.fetch('entities') + state.fetch('hostiles', []) +
                   state.fetch('fires', []) + state.fetch('boats', []) +
@@ -749,30 +775,30 @@ class WorldsMenu
       else
         perform_selected_action("place_chest:#{world_x}:#{world_y}", item)
       end
-    elsif !boat && !fire && item == 'boat' && state.fetch('water', []).any? { |wx, wy, _| wx == world_x && wy == world_y } &&
+    elsif !boat && !fire && item == 'boat' && (world_x - player_x).abs + (world_y - player_y).abs == 1 &&
+          state.fetch('water', []).any? { |wx, wy, _| wx == world_x && wy == world_y } &&
           !state.fetch('entities').any? { |entity| entity['x'] == world_x && entity['y'] == world_y } && !state['in_boat']
       perform_selected_action("place_boat:#{world_x}:#{world_y}", item)
     elsif fire && fire['cooking'] == 0
-      perform_game_action("take_fire:#{world_x}:#{world_y}")
-    elsif !fire && item == 'campfire'
+      perform_game_action("take_fire:#{fire.fetch('x')}:#{fire.fetch('y')}")
+    elsif !fire && item == 'campfire' && (world_x - player_x).abs + (world_y - player_y).abs == 1
       if boat || state.fetch('water', []).any? { |wx, wy, _| wx == world_x && wy == world_y } ||
          state.fetch('entities').any? { |entity| entity['x'] == world_x && entity['y'] == world_y }
         warn 'Campfire action unavailable: position occupied'
       else
         perform_selected_action("place_fire:#{world_x}:#{world_y}", item)
       end
-
     elsif fire && item == 'lighter'
       if fire['lit']
         warn 'Campfire action unavailable: already lit'
       else
-        perform_game_action("light_fire:#{world_x}:#{world_y}")
+        perform_game_action("light_fire:#{fire.fetch('x')}:#{fire.fetch('y')}")
       end
     elsif fire && item == 'raw_meat'
       if !fire['lit'] || !fire['cooking'].nil?
         warn 'Campfire action unavailable: not ready to cook'
       else
-        perform_selected_action("cook_fire:#{world_x}:#{world_y}", item)
+        perform_selected_action("cook_fire:#{fire.fetch('x')}:#{fire.fetch('y')}", item)
       end
     elsif fire && item.nil?
       warn 'Campfire action unavailable: no cooked meat'
@@ -819,12 +845,69 @@ class WorldsMenu
     @canvas&.queue_redraw_all
   end
 
+  def hit_pixels?(image, image_x, image_y, tolerance = HIT_TOLERANCE_PIXELS)
+    return false unless image_x.between?(-tolerance, image.width - 1 + tolerance) &&
+                        image_y.between?(-tolerance, image.height - 1 + tolerance)
+
+    (image_x - tolerance..image_x + tolerance).any? do |ix|
+      next false unless ix.between?(0, image.width - 1)
+
+      (image_y - tolerance..image_y + tolerance).any? do |iy|
+        iy.between?(0, image.height - 1) && ChunkyPNG::Color.a(image[ix, iy]) > 8
+      end
+    end
+  end
+
+  def cached_hit_image(sprite)
+    @resource_hit_images ||= {}
+    @resource_hit_images[sprite] ||= ChunkyPNG::Image.from_file(SPRITE_PATHS.fetch(sprite))
+  end
+
+  def sprite_geometry_rect(sprite, kind = nil)
+    return TREE_SPRITE_RECT if kind == 'tree' || sprite == 'tree'
+    return PLAYER_DEAD_SPRITE_RECT if sprite == 'player_dead'
+    return PLAYER_SPRITE_RECT if sprite.to_s.start_with?('player_')
+
+    OBJECT_SPRITE_RECT
+  end
+
+  # Коллизия клика считается строго по геометрии спрайта (альфа-канал),
+  # а не по квадрату тайла: промах мимо предмета не должен его задевать.
+  def sprite_geometry_hit?(sprite, tile_x, tile_y, screen_x, screen_y, tile, map_x, map_y,
+                           rect: nil, kind: nil)
+    image = cached_hit_image(sprite)
+    offset_x, offset_y, width, height = rect || sprite_geometry_rect(sprite, kind)
+    left = map_x + (tile_x + offset_x) * tile
+    top = map_y + (tile_y + offset_y) * tile
+    image_x = ((screen_x - left) * image.width / (tile * width)).floor
+    image_y = ((screen_y - top) * image.height / (tile * height)).floor
+    hit_pixels?(image, image_x, image_y)
+  end
+
+  def state_object_hit?(kind, entry, screen_x, screen_y, tile, map_x, map_y)
+    sprite = case kind
+             when :fire then entry['lit'] ? 'campfire_lit' : 'campfire'
+             when :chest then 'chest'
+             when :boat then 'boat'
+             else kind.to_s
+             end
+    sprite_geometry_hit?(sprite, entry.fetch('x'), entry.fetch('y'), screen_x, screen_y,
+                         tile, map_x, map_y, kind: kind.to_s)
+  end
+
   def player_hit?(x, y)
-    return false unless @game_viewport
+    return false unless @game_viewport && @game_session
 
     tile = @game_viewport.first
-    x.between?(@width / 2.0 - tile * 0.55, @width / 2.0 + tile * 0.55) &&
-      y.between?(@height / 2.0 - tile * 0.86, @height / 2.0 + tile * 0.49)
+    sprite = player_sprite
+    rect = sprite == 'player_dead' ? PLAYER_DEAD_SPRITE_RECT : PLAYER_SPRITE_RECT
+    image = cached_hit_image(sprite)
+    # Камера держит визуальную позицию игрока в центре экрана.
+    left = @width / 2.0 + (rect[0] - 0.5) * tile
+    top = @height / 2.0 + (rect[1] - 0.5) * tile
+    image_x = ((x - left) * image.width / (tile * rect[2])).floor
+    image_y = ((y - top) * image.height / (tile * rect[3])).floor
+    hit_pixels?(image, image_x, image_y)
   end
 
   def harvest_at(x, y)
@@ -834,8 +917,26 @@ class WorldsMenu
     world_x = ((x - map_x) / tile).floor
     world_y = ((y - map_y) / tile).floor
     state = @game_session.state
-    drop_index = state.fetch('drops', []).index { |drop| drop['x'] == world_x && drop['y'] == world_y }
-    if drop_index && (world_x - state.fetch('x')).abs + (world_y - state.fetch('y')).abs <= 1
+    player_x = state.fetch('x')
+    player_y = state.fetch('y')
+    drops = state.fetch('drops', [])
+    drop_index = drops.each_index.find do |index|
+      drop = drops[index]
+      drop_x = drop.fetch('x')
+      drop_y = drop.fetch('y')
+      next false unless (drop_x - player_x).abs + (drop_y - player_y).abs <= 1
+
+      item = InventoryLayout::ITEMS.find { |name| drop.fetch('items').fetch(name).positive? }
+      hit = item && sprite_geometry_hit?(item, drop_x, drop_y, x, y, tile, map_x, map_y,
+                                        rect: DROP_SPRITE_RECT)
+      unless hit
+        center_x = map_x + (drop_x + 0.5) * tile
+        center_y = map_y + (drop_y + 0.7) * tile
+        hit = Math.hypot(x - center_x, y - center_y) <= tile * 0.24 + HIT_TOLERANCE_PIXELS
+      end
+      hit
+    end
+    if drop_index
       begin
         @game_session.collect_drop(drop_index)
       rescue InventoryLayout::FullError
@@ -847,29 +948,26 @@ class WorldsMenu
     end
     resources = (state.fetch('entities') + state.fetch('hostiles', [])).select do |entity|
       %w[tree bush stone iron_ore animal zombie skeleton spider vampire].include?(entity['kind']) &&
-        (entity.fetch('x') - state.fetch('x')).abs + (entity.fetch('y') - state.fetch('y')).abs <= 1
+        (entity.fetch('x') - player_x).abs + (entity.fetch('y') - player_y).abs <= 1
     end
-    @resource_hit_images ||= {}
     now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    resource = resources.sort_by { |entity| moving_mob?(entity) ? mob_visual_position(entity, now)[1] : entity.fetch('y') }.reverse.find do |entity|
+    resource = resources.sort_by do |entity|
+      moving_mob?(entity) ? mob_visual_position(entity, now)[1] : entity.fetch('y')
+    end.reverse.find do |entity|
       kind = entity.fetch('kind')
-      sprite = moving_mob?(entity) ? mob_sprite(entity, now) : kind
-      image = (@resource_hit_images[sprite] ||= ChunkyPNG::Image.from_file(SPRITE_PATHS.fetch(sprite)))
-      offset_x, offset_y, width, height =
-        if kind == 'tree'
-          [-0.2, -0.65, 1.4, 1.7]
-        else
-          [-0.1, -0.05, 1.2, 1.05]
-        end
       visual_x, visual_y = moving_mob?(entity) ? mob_visual_position(entity, now) : entity.values_at('x', 'y')
-      left = map_x + (visual_x + offset_x) * tile
-      top = map_y + (visual_y + offset_y) * tile
-      image_x = ((x - left) * image.width / (tile * width)).floor
-      image_y = ((y - top) * image.height / (tile * height)).floor
-      image_x.between?(0, image.width - 1) && image_y.between?(0, image.height - 1) &&
-        ChunkyPNG::Color.a(image[image_x, image_y]) > 20
+      if moving_mob?(entity)
+        sprite = mob_sprite(entity, now)
+        rect = OBJECT_SPRITE_RECT
+      elsif kind == 'tree'
+        sprite = 'tree'
+        rect = TREE_SPRITE_RECT
+      else
+        sprite = kind
+        rect = OBJECT_SPRITE_RECT
+      end
+      sprite_geometry_hit?(sprite, visual_x, visual_y, x, y, tile, map_x, map_y, rect: rect, kind: kind)
     end
-    resource ||= resources.find { |entity| entity['x'] == world_x && entity['y'] == world_y }
     return unless resource
 
     perform_resource_action(resource)
@@ -880,7 +978,9 @@ class WorldsMenu
     selected = @game_session.inventory_layout
     held = selected.fetch('slots')[selected.fetch('selected_hotbar')]
     item = held && held['item']
-    action = if %w[animal zombie skeleton spider vampire].include?(resource['kind'])
+    action = if resource['kind'] == 'animal' && item == 'shears'
+               'shear'
+             elsif %w[animal zombie skeleton spider vampire].include?(resource['kind'])
                %w[axe pickaxe iron_axe iron_pickaxe].include?(item) ? "attack_#{item}" : 'attack'
              elsif resource['kind'] == 'bush'
                'harvest'
@@ -895,7 +995,8 @@ class WorldsMenu
     dy = world_y - @game_session.state.fetch('y')
     @player_facing = dx.negative? ? 'left' : dx.positive? ? 'right' : dy.negative? ? 'up' : 'down'
     perform_game_action("#{action}:#{world_x}:#{world_y}")
-    if moving_mob?(resource)
+    SoundPlayer.play(:mob_animal_hurt) if action == 'shear'
+    if moving_mob?(resource) && action != 'shear'
       field = resource['kind'] == 'animal' ? 'entities' : 'hostiles'
       current = @game_session.state.fetch(field, []).find { |entity| entity['id'] == resource['id'] }
       record_mob_hit(resource, current, @player_action_at)
@@ -1039,7 +1140,7 @@ class WorldsMenu
                       -map_x / span, -map_y / span,
                       (@width - map_x) / span, (@height - map_y) / span,
                       1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0)
-    elsif RUBY_PLATFORM.include?('linux') && @draw_context
+    elsif Platform.native_cairo? && @draw_context
       @native_ground ||= GroundTexture.new(GROUND_TEXTURE_PATH)
       @native_ground.draw(@draw_context, map_x, map_y, tile)
     else
@@ -1064,6 +1165,8 @@ class WorldsMenu
       end
     end
     time = clock_data(state)
+    @sun_shadow = time ? SunShadow.state(time) : nil
+    @shadow_footprints = []
     static_count = 0
     static_packed = ''.b
     if gpu
@@ -1071,12 +1174,11 @@ class WorldsMenu
                                                       min_column, max_column, map_x, map_y, tile)
     else
       if time
-        snow, autumn, drought, bloom = SeasonPalette.for(time)
-        fill_rectangle(0, 0, @width, @height, [230, 239, 244], snow * 0.68) if snow.positive?
+        _snow, autumn, drought, bloom = SeasonPalette.for(time)
         fill_rectangle(0, 0, @width, @height, [171, 126, 48], drought * 0.42 + autumn * 0.2) if drought + autumn > 0
         fill_rectangle(0, 0, @width, @height, [115, 200, 104], bloom * 0.09) if bloom.positive?
         fallen = climate_at(time, state.fetch('seed')).fetch(:ground_leaves)
-        draw_seasonal_ground(min_row..max_row, min_column..max_column, map_x, map_y, tile, time, fallen, snow)
+        draw_seasonal_ground(min_row..max_row, min_column..max_column, map_x, map_y, tile, time, fallen)
       end
       ice = time ? climate_at(time, state.fetch('seed')).fetch(:ice) : 0
       shoreline = state.fetch('shoreline', [])
@@ -1102,7 +1204,7 @@ class WorldsMenu
         end
       end
       water_colors = { 1 => [57, 141, 159], 2 => [36, 104, 151], 3 => [23, 71, 126] }
-      if RUBY_PLATFORM.include?('linux') && @draw_context
+      if Platform.native_cairo? && @draw_context
         water_shapes.each do |kind, shapes|
           CairoDraw.rectangles(@draw_context, shapes, rgb(water_colors.fetch(kind)))
         end
@@ -1122,6 +1224,14 @@ class WorldsMenu
             fill rgb([190, 225, 238], ice * 0.85)
           end
         end
+      end
+    end
+    if time
+      if gpu
+        draw_snow_model_gpu(gpu_atlas, state, time, tile, map_x, map_y, min_row, max_row,
+                            min_column, max_column)
+      else
+        draw_snow_model(state, time, tile, map_x, map_y, min_row, max_row, min_column, max_column)
       end
     end
     entities = state.fetch('entities').map do |entity|
@@ -1163,7 +1273,7 @@ class WorldsMenu
       end
     end
     visible_entities.sort_by!(&:first)
-    if RUBY_PLATFORM.include?('linux') && @draw_context
+    if Platform.native_cairo? && @draw_context
       visible_entities, visible_drops = cull_occluded_objects(visible_entities, visible_drops, tile, map_x, map_y, time, now)
     end
     if @render_distance && @render_distance < 30 && state['x'] && state['y']
@@ -1175,6 +1285,16 @@ class WorldsMenu
           ((visual_x - px).abs <= rd && (visual_y - py).abs <= rd)
       end
       visible_drops.select! { |drop| (drop['x'] - px).abs <= rd && (drop['y'] - py).abs <= rd }
+    end
+    # Отдельный слой теней под всеми объектами: тени не рисуются поверх
+    # предметов и не накладываются друг на друга.
+    if @sun_shadow
+      visible_entities.reverse_each do |visual_y, entity, visual_x|
+        x = map_x + visual_x * tile
+        y = map_y + visual_y * tile
+        rect = entity_shadow_rect(entity, x, y, tile, now)
+        draw_sprite_shadow(gpu, gpu_atlas, *rect) if rect
+      end
     end
     visible_entities.each do |visual_y, entity, visual_x|
       x = map_x + visual_x * tile
@@ -1195,22 +1315,18 @@ class WorldsMenu
       elsif kind == 'player'
         phase = @movement_animation && (now - @movement_animation.fetch(:started_at)) / @movement_animation.fetch(:duration)
         bob = phase ? Math.sin(Math::PI * phase.clamp(0, 1)) * tile * 0.04 : 0
+        sprite = player_sprite(now)
+        if sprite == 'player_dead'
+          shadow_rect = [x - tile * 0.18, y + tile * 0.12, tile * 1.36, tile * 0.85]
+        else
+          shadow_rect = [x - tile * 0.05, y - tile * 0.36 - bob, tile * 1.1, tile * 1.35]
+        end
         if gpu
           gpu_emit_sprite(gpu_atlas, 'boat', x - tile * 0.15, y + tile * 0.2, tile * 1.3, tile * 0.8) if state['in_boat']
-          sprite = player_sprite(now)
-          if sprite == 'player_dead'
-            gpu_emit_sprite(gpu_atlas, sprite, x - tile * 0.18, y + tile * 0.12, tile * 1.36, tile * 0.85)
-          else
-            gpu_emit_sprite(gpu_atlas, sprite, x - tile * 0.05, y - tile * 0.36 - bob, tile * 1.1, tile * 1.35)
-          end
+          gpu_emit_sprite(gpu_atlas, sprite, *shadow_rect)
         else
           draw_game_sprite('boat', x - tile * 0.15, y + tile * 0.2, tile * 1.3, tile * 0.8) if state['in_boat']
-          sprite = player_sprite(now)
-          if sprite == 'player_dead'
-            draw_game_sprite(sprite, x - tile * 0.18, y + tile * 0.12, tile * 1.36, tile * 0.85)
-          else
-            draw_game_sprite(sprite, x - tile * 0.05, y - tile * 0.36 - bob, tile * 1.1, tile * 1.35)
-          end
+          draw_game_sprite(sprite, *shadow_rect)
         end
       elsif moving_mob?(entity)
         sprite = mob_sprite(entity, now)
@@ -1270,6 +1386,74 @@ class WorldsMenu
   end
 
   GPU_INSTANCE_FLOATS = 16
+  SHADOW_COLOR = [8, 12, 22].freeze
+
+  # Геометрия тени для сущности: прямоугольник спрайта (для расчёта основания).
+  def entity_shadow_rect(entity, x, y, tile, now)
+    kind = entity['kind']
+    if kind == 'tree'
+      [x - tile * 0.2, y - tile * 0.65, tile * 1.4, tile * 1.7]
+    elsif kind == 'player'
+      phase = @movement_animation && (now - @movement_animation.fetch(:started_at)) / @movement_animation.fetch(:duration)
+      bob = phase ? Math.sin(Math::PI * phase.clamp(0, 1)) * tile * 0.04 : 0
+      if player_sprite(now) == 'player_dead'
+        [x - tile * 0.18, y + tile * 0.12, tile * 1.36, tile * 0.85]
+      else
+        [x - tile * 0.05, y - tile * 0.36 - bob, tile * 1.1, tile * 1.35]
+      end
+    else
+      [x - tile * 0.1, y - tile * 0.05, tile * 1.2, tile * 1.05]
+    end
+  end
+
+  # Тень от объекта: эллипс у основания спрайта, смещённый и вытянутый по
+  # направлению от Солнца. У горизонта тени большие, в зените маленькие;
+  # пересекающиеся тени отбрасываются, чтобы не накладываться друг на друга.
+  def draw_sprite_shadow(gpu, list, sx, sy, sw, sh, sun = @sun_shadow)
+    return unless sun
+
+    base_x = sx + sw * 0.5
+    base_y = sy + sh * 0.86
+    offset = sh * (0.04 + 0.22 * sun[:length])
+    cx = base_x + sun[:shadow_dx] * offset
+    cy = base_y + sun[:shadow_dy] * offset
+    rx = sw * 0.30 * (0.85 + 0.55 * sun[:length])
+    ry = sw * 0.15
+    angle = Math.atan2(sun[:shadow_dy], sun[:shadow_dx])
+    alpha = sun[:alpha]
+
+    cos = Math.cos(angle).abs
+    sin = Math.sin(angle).abs
+    half_x = Math.sqrt((rx * cos)**2 + (ry * sin)**2)
+    half_y = Math.sqrt((rx * sin)**2 + (ry * cos)**2)
+    bbox = [cx - half_x, cy - half_y, cx + half_x, cy + half_y]
+    @shadow_footprints ||= []
+    if @shadow_footprints.any? do |x0, y0, x1, y1|
+         bbox[0] < x1 && bbox[2] > x0 && bbox[1] < y1 && bbox[3] > y0
+       end
+      return false
+    end
+    @shadow_footprints << bbox
+
+    if gpu
+      gpu_emit_shadow(list, cx, cy, rx, ry, angle, alpha)
+    elsif Platform.native_cairo? && @draw_context
+      CairoDraw.ellipse(@draw_context, cx, cy, rx, ry, angle, rgb(SHADOW_COLOR, alpha))
+    elsif !Platform.native_cairo?
+      draw_disk(cx, cy, ry, SHADOW_COLOR, alpha)
+    end
+    true
+  end
+
+  def gpu_emit_shadow(list, center_x, center_y, rx, ry, rotation, alpha)
+    uv = @gpu_uvs && @gpu_uvs['__disk']
+    return unless uv
+
+    color = gpu_rgba(SHADOW_COLOR, alpha)
+    list.push((center_x - rx).to_f, (center_y - ry).to_f, (rx * 2).to_f, (ry * 2).to_f,
+              uv[0], uv[1], uv[2], uv[3],
+              color[0], color[1], color[2], color[3], rotation.to_f, 0.0, 0.0, 0.0)
+  end
 
   def climate_at(time, seed = 0)
     @climate_cache ||= {}
@@ -1305,11 +1489,10 @@ class WorldsMenu
     climate = time ? climate_at(time, state.fetch('seed')) : nil
     if time
       snow, autumn, drought, bloom = SeasonPalette.for(time)
-      gpu_emit_rect(list, 0, 0, @width, @height, [230, 239, 244], snow * 0.68) if snow.positive?
       gpu_emit_rect(list, 0, 0, @width, @height, [171, 126, 48], drought * 0.42 + autumn * 0.2) if drought + autumn > 0
       gpu_emit_rect(list, 0, 0, @width, @height, [115, 200, 104], bloom * 0.09) if bloom.positive?
       draw_seasonal_ground_gpu(list, min_row..max_row, min_column..max_column, map_x, map_y, tile, time,
-                               climate.fetch(:ground_leaves), snow)
+                               climate.fetch(:ground_leaves))
     end
     ice = climate ? climate.fetch(:ice) : 0
     shoreline = state.fetch('shoreline', [])
@@ -1352,7 +1535,7 @@ class WorldsMenu
   end
 
   def gpu_renderer_ready?
-    return false if @gpu_failed || !@draw_context || !RUBY_PLATFORM.include?('linux')
+    return false if @gpu_failed || !@draw_context || !Platform.native_cairo?
     return false unless SurviveEngine.respond_to?(:renderer_available?) && SurviveEngine.renderer_available?
 
     if @gpu_width != @width || @gpu_height != @height
@@ -1484,7 +1667,9 @@ class WorldsMenu
 
     frame_fps = 1000.0 / @frame_cost_ms
     label = format('FPS: %.0f  кадр: %.2f мс (~%.0f FPS)', actual, @frame_cost_ms, frame_fps)
-    return label unless @gpu_render_ms && @gpu_render_ms.positive? && @gpu_render_quads && @gpu_uvs
+    unless @gpu_render_ms && @gpu_render_ms.positive? && @gpu_render_quads && @gpu_uvs
+      return "#{label}  #{SurviveJit.label}"
+    end
 
     gpu_ms = @gpu_render_ms
     gpu_fps = 1000.0 / gpu_ms
@@ -1495,25 +1680,22 @@ class WorldsMenu
       gain = (gpu_fps - base_fps) / base_fps * 100.0
       label += format(', %+.0f%% FPS к CPU (~%.0f FPS, %.2f мс)', gain, base_fps, baseline_ms)
     end
+    label += "  #{SurviveJit.label}"
     label
   end
 
-  def draw_seasonal_ground_gpu(list, rows, columns, map_x, map_y, tile, time, fallen, snow)
-    return unless fallen.positive? || snow > 0.4
+  def draw_seasonal_ground_gpu(list, rows, columns, map_x, map_y, tile, time, fallen)
+    return unless fallen.positive?
 
     rows.each do |row|
       columns.each do |column|
-        if fallen.positive? && ((column * 73 + row * 127) & 15) < (fallen * 8).ceil
-          hash = (column * 73_856_093 ^ row * 19_349_663) & 0x7fffffff
-          sprite = time[:month] == 'Декабрь' ? 'leaf_brown' : LEAF_SPRITES[hash % LEAF_SPRITES.length]
-          x = map_x + (column + 0.1 + (hash % 47) / 100.0) * tile
-          y = map_y + (row + 0.48 + ((hash / 47) % 31) / 100.0) * tile
-          gpu_emit_sprite(list, sprite, x, y, tile * 0.17, tile * 0.12, fallen, 0.0)
-        end
-        if snow > 0.4 && ((column * 41 + row * 67) & 7).zero?
-          gpu_emit_disk(list, map_x + (column + 0.5) * tile, map_y + (row + 0.65) * tile,
-                        tile * 0.22, [245, 249, 253], (snow - 0.4) * 0.7)
-        end
+        next unless ((column * 73 + row * 127) & 15) < (fallen * 8).ceil
+
+        hash = (column * 73_856_093 ^ row * 19_349_663) & 0x7fffffff
+        sprite = time[:month] == 'Декабрь' ? 'leaf_brown' : LEAF_SPRITES[hash % LEAF_SPRITES.length]
+        x = map_x + (column + 0.1 + (hash % 47) / 100.0) * tile
+        y = map_y + (row + 0.48 + ((hash / 47) % 31) / 100.0) * tile
+        gpu_emit_sprite(list, sprite, x, y, tile * 0.17, tile * 0.12, fallen, 0.0)
       end
     end
   end
@@ -1598,22 +1780,18 @@ class WorldsMenu
     [visible_entities, visible_drops]
   end
 
-  def draw_seasonal_ground(rows, columns, map_x, map_y, tile, time, fallen, snow)
-    return unless fallen.positive? || snow > 0.4
+  def draw_seasonal_ground(rows, columns, map_x, map_y, tile, time, fallen)
+    return unless fallen.positive?
 
     rows.each do |row|
       columns.each do |column|
-        if fallen.positive? && ((column * 73 + row * 127) & 15) < (fallen * 8).ceil
-          hash = (column * 73_856_093 ^ row * 19_349_663) & 0x7fffffff
-          sprite = time[:month] == 'Декабрь' ? 'leaf_brown' : LEAF_SPRITES[hash % LEAF_SPRITES.length]
-          x = map_x + (column + 0.1 + (hash % 47) / 100.0) * tile
-          y = map_y + (row + 0.48 + ((hash / 47) % 31) / 100.0) * tile
-          draw_leaf_sprite(sprite, x, y, tile * 0.17, tile * 0.12, fallen, 0.0)
-        end
-        if snow > 0.4 && ((column * 41 + row * 67) & 7).zero?
-          draw_disk(map_x + (column + 0.5) * tile, map_y + (row + 0.65) * tile,
-                    tile * 0.22, [245, 249, 253], (snow - 0.4) * 0.7)
-        end
+        next unless ((column * 73 + row * 127) & 15) < (fallen * 8).ceil
+
+        hash = (column * 73_856_093 ^ row * 19_349_663) & 0x7fffffff
+        sprite = time[:month] == 'Декабрь' ? 'leaf_brown' : LEAF_SPRITES[hash % LEAF_SPRITES.length]
+        x = map_x + (column + 0.1 + (hash % 47) / 100.0) * tile
+        y = map_y + (row + 0.48 + ((hash / 47) % 31) / 100.0) * tile
+        draw_leaf_sprite(sprite, x, y, tile * 0.17, tile * 0.12, fallen, 0.0)
       end
     end
   end
@@ -1622,6 +1800,280 @@ class WorldsMenu
     return unless state.key?('world_seconds') && @game_session.respond_to?(:clock)
 
     @game_session.clock.at(state.fetch('world_seconds'))
+  end
+
+  # Снежный слой — отдельная геометрическая модель поверх земли: плитки
+  # разной толщины с кромкой, бликом и сугробами, плюс продавленные следы
+  # игрока и мобов. В декабре покрова нет, в январе–феврале он плотный,
+  # в марте–апреле тает пятнами, в мае исчезает.
+  SNOW_TONES = [[240, 247, 252], [242, 248, 253], [238, 245, 250]].freeze
+  SNOW_EDGE_SHADE = [166, 192, 216].freeze
+  SNOW_HIGHLIGHT = [255, 255, 255].freeze
+  SNOW_MOUND = [248, 252, 255].freeze
+  SNOW_FOOTPRINT = [58, 84, 112].freeze
+  SNOW_MIN_VISIBLE_DEPTH = 0.03
+  SNOW_TRACK_LIFETIME = 180
+  # Коды направлений из движка (game.rs): 0 right, 1 left, 2 down, 3 up,
+  # далее диагонали 4 down_right, 5 down_left, 6 up_right, 7 up_left.
+  SNOW_DIRECTION_VECTORS = [[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0],
+                            [1.0, 1.0], [-1.0, 1.0], [1.0, -1.0], [-1.0, -1.0]].freeze
+  SNOW_DIRECTIONS = {
+    'left' => [-1.0, 0.0], 'right' => [1.0, 0.0],
+    'up' => [0.0, -1.0], 'down' => [0.0, 1.0],
+    'up_left' => [-1.0, -1.0], 'up_right' => [1.0, -1.0],
+    'down_left' => [-1.0, 1.0], 'down_right' => [1.0, 1.0]
+  }.freeze
+
+  def snow_layer_depth(state, time)
+    snow = state['snow']
+    depth = snow.is_a?(Hash) ? snow['depth'] : nil
+    depth = depth.is_a?(Numeric) ? depth.to_f : (time ? Climate.snow_at(time) : 0.0)
+    depth.clamp(0.0, 1.0)
+  end
+
+  # Следы снега хранятся отдельным полем состояния (как дропы), чтобы
+  # SubchunkStorage резал их по чанкам; поддерживаем и старое вложение.
+  def snow_tracks_for(state)
+    tracks = state['snow_tracks']
+    if !tracks.is_a?(Array) && state['snow'].is_a?(Hash)
+      tracks = state['snow']['tracks']
+    end
+    tracks.is_a?(Array) ? tracks : []
+  end
+
+  def snow_tile_noise(x, y, seed)
+    hash = ((x * 73_856_093) ^ (y * 19_349_663) ^ (seed.to_i * 83_492_791)) & 0x7fffffff
+    hash = (hash ^ (hash >> 13)) & 0x7fffffff
+    ((hash >> 4) % 1000) / 1000.0
+  end
+
+  # Локальная толщина снега на клетке: 0 — снега нет (проталина), 1 — плотный слой.
+  def snow_tile_thickness(x, y, depth, seed)
+    return 0.0 if depth <= SNOW_MIN_VISIBLE_DEPTH
+
+    noise = snow_tile_noise(x, y, seed)
+    return 0.0 if noise > depth**0.6
+
+    thickness = ((depth - noise) / [depth, 0.001].max) * 0.6 + 0.4 * depth
+    thickness.clamp(0.12, 1.0)
+  end
+
+  def snow_blocked_cells(state)
+    cached_for_state(state, :snow_blocked) do
+      blocked = {}
+      state.fetch('water', []).each { |wx, wy, _kind| blocked[[wx, wy]] = true }
+      state.fetch('shoreline', []).each do |wx, wy, kind, _mask|
+        blocked[[wx, wy]] = true unless kind.zero?
+      end
+      blocked
+    end
+  end
+
+  def snow_tile_tone(x, y, seed)
+    wave = Math.sin(x * 0.47 + y * 0.29 + seed.to_i * 0.013) +
+           Math.sin(x * 0.17 - y * 0.53 + seed.to_i * 0.007)
+    index = wave > 0.55 ? 1 : (wave < -0.55 ? 2 : 0)
+    SNOW_TONES[index]
+  end
+
+  # Тяжёлый расчёт слоя снега (тона, шум, сугробы, следы) кэшируется
+  # по состоянию и вьюпорту, как статический слой мира.
+  def snow_cache_key(state, time, tile, map_x, map_y, min_row, max_row, min_column, max_column)
+    tracks = snow_tracks_for(state)
+    [@width, @height, map_x, map_y, tile, min_row, max_row, min_column, max_column,
+     snow_layer_depth(state, time), tracks.object_id, tracks.length]
+  end
+
+  def build_snow_ops(state, time, tile, map_x, map_y, min_row, max_row, min_column, max_column)
+    ops = []
+    seed = state.fetch('seed', 0)
+    depth = snow_layer_depth(state, time)
+    blocked = snow_blocked_cells(state)
+    if depth > SNOW_MIN_VISIBLE_DEPTH
+      (min_row..max_row).each do |row|
+        (min_column..max_column).each do |column|
+          next if blocked[[column, row]]
+
+          thickness = snow_tile_thickness(column, row, depth, seed)
+          next if thickness.zero?
+
+          append_snow_tile_ops(ops, column, row, map_x + column * tile, map_y + row * tile,
+                               tile, thickness, seed, depth)
+        end
+      end
+    end
+    each_visible_snow_track(state, tile, map_x, map_y, min_row, max_row, min_column, max_column,
+                           depth, seed, blocked) do |cx, cy, rx, ry, angle, alpha|
+      ops << [:ellipse, cx, cy, rx, ry, angle, alpha]
+    end
+    ops
+  end
+
+  def cached_snow_ops(state, time, tile, map_x, map_y, min_row, max_row, min_column, max_column)
+    key = snow_cache_key(state, time, tile, map_x, map_y, min_row, max_row, min_column, max_column)
+    cache = @snow_ops_cache
+    return cache[2] if cache && cache[0].equal?(state) && cache[1] == key
+
+    ops = build_snow_ops(state, time, tile, map_x, map_y, min_row, max_row, min_column, max_column)
+    @snow_ops_cache = [state, key, ops]
+    ops
+  end
+
+  def draw_snow_model(state, time, tile, map_x, map_y, min_row, max_row, min_column, max_column)
+    cached_snow_ops(state, time, tile, map_x, map_y, min_row, max_row, min_column, max_column)
+      .each do |op|
+      case op.first
+      when :rect
+        fill_rectangle(*op[1..])
+      when :disk
+        draw_disk(*op[1..])
+      else
+        cx, cy, rx, ry, angle, alpha = op[1..]
+        if Platform.native_cairo? && @draw_context
+          CairoDraw.ellipse(@draw_context, cx, cy, rx, ry, angle, rgb(SNOW_FOOTPRINT, alpha))
+        else
+          draw_disk(cx, cy, (rx + ry) * 0.5, SNOW_FOOTPRINT, alpha)
+        end
+      end
+    end
+  end
+
+  def draw_snow_model_gpu(list, state, time, tile, map_x, map_y, min_row, max_row, min_column, max_column)
+    key = snow_cache_key(state, time, tile, map_x, map_y, min_row, max_row, min_column, max_column)
+    key << @gpu_uvs&.object_id
+    cache = @snow_layer_cache
+    layer = if cache && cache[0].equal?(state) && cache[1] == key
+              cache[2]
+            else
+              built = []
+              build_snow_layer_gpu(built, state, time, tile, map_x, map_y, min_row, max_row,
+                                   min_column, max_column)
+              @snow_layer_cache = [state, key, built]
+              built
+            end
+    list.concat(layer)
+  end
+
+  def build_snow_layer_gpu(layer, state, time, tile, map_x, map_y, min_row, max_row,
+                           min_column, max_column)
+    seed = state.fetch('seed', 0)
+    depth = snow_layer_depth(state, time)
+    blocked = snow_blocked_cells(state)
+    if depth > SNOW_MIN_VISIBLE_DEPTH
+      (min_row..max_row).each do |row|
+        (min_column..max_column).each do |column|
+          next if blocked[[column, row]]
+
+          thickness = snow_tile_thickness(column, row, depth, seed)
+          next if thickness.zero?
+
+          emit_snow_tile_gpu(layer, column, row, map_x + column * tile, map_y + row * tile,
+                            tile, thickness, seed, depth)
+        end
+      end
+    end
+    each_visible_snow_track(state, tile, map_x, map_y, min_row, max_row, min_column, max_column,
+                           depth, seed, blocked) do |cx, cy, rx, ry, angle, alpha|
+      gpu_emit_colored_ellipse(layer, cx, cy, rx, ry, angle, SNOW_FOOTPRINT, alpha)
+    end
+  end
+
+  def append_snow_tile_ops(ops, column, row, x, y, tile, thickness, seed, depth)
+    tone = snow_tile_tone(column, row, seed)
+    alpha = (0.68 + 0.32 * depth).clamp(0.0, 1.0)
+    ops << [:rect, x, y, tile + 1, tile + 1, tone, alpha]
+    return unless snow_tile_noise(column, row, seed ^ 0x1234) < 0.24 * depth
+
+    # Сугроб как отдельный элемент модели: мягкая тень и округлый холмик.
+    cx = x + tile * (0.32 + 0.36 * snow_tile_noise(column, row, seed ^ 0x777))
+    cy = y + tile * (0.40 + 0.30 * snow_tile_noise(column, row, seed ^ 0x999))
+    radius = tile * 0.20 * (0.45 + thickness * 0.55)
+    ops << [:disk, cx + radius * 0.18, cy + radius * 0.32, radius * 1.05, SNOW_EDGE_SHADE,
+            0.28 * alpha]
+    ops << [:disk, cx, cy, radius, SNOW_MOUND, 0.60 * alpha]
+  end
+
+  def emit_snow_tile_gpu(list, column, row, x, y, tile, thickness, seed, depth)
+    tone = snow_tile_tone(column, row, seed)
+    alpha = (0.68 + 0.32 * depth).clamp(0.0, 1.0)
+    gpu_emit_rect(list, x, y, tile + 1, tile + 1, tone, alpha)
+    return unless snow_tile_noise(column, row, seed ^ 0x1234) < 0.24 * depth
+
+    cx = x + tile * (0.32 + 0.36 * snow_tile_noise(column, row, seed ^ 0x777))
+    cy = y + tile * (0.40 + 0.30 * snow_tile_noise(column, row, seed ^ 0x999))
+    radius = tile * 0.20 * (0.45 + thickness * 0.55)
+    gpu_emit_disk(list, cx + radius * 0.18, cy + radius * 0.32, radius * 1.05, SNOW_EDGE_SHADE, 0.28 * alpha)
+    gpu_emit_disk(list, cx, cy, radius, SNOW_MOUND, 0.60 * alpha)
+  end
+
+  def snow_track_ellipse(track, tile, map_x, map_y)
+    x = track.fetch('x')
+    y = track.fetch('y')
+    direction = if track['d'].is_a?(Numeric)
+                  SNOW_DIRECTION_VECTORS.fetch(track['d'].to_i, [1.0, 0.0])
+                else
+                  SNOW_DIRECTIONS.fetch(track['d'], [1.0, 0.0])
+                end
+    length = Math.hypot(direction[0], direction[1])
+    length = 1.0 if length.zero?
+    dx = direction[0] / length
+    dy = direction[1] / length
+    offset = (track['o'].to_i.zero? ? -1.0 : 1.0) * tile * 0.09
+    cx = map_x + (x + 0.5) * tile - dy * offset
+    cy = map_y + (y + 0.5) * tile + dx * offset
+    player = if track['k'].is_a?(Numeric)
+               track['k'].to_i.zero?
+             else
+               track['k'] == 'player'
+             end
+    rx = tile * (player ? 0.15 : 0.11)
+    ry = tile * (player ? 0.08 : 0.06)
+    [cx, cy, rx, ry, Math.atan2(dy, dx)]
+  end
+
+  def snow_track_alpha(track, state, local, depth)
+    # Движок пишет время следа в игровых тиках; старые сохранения — в секундах.
+    current = state.key?('ticks') ? state['ticks'].to_i : state.fetch('world_seconds', 0).to_i
+    age = [current - track.fetch('t', current).to_i, 0].max
+    fade = (1.0 - age / SNOW_TRACK_LIFETIME.to_f).clamp(0.0, 1.0)
+    return 0.0 if fade <= 0.05
+
+    ((0.45 + 0.35 * local) * fade * (0.5 + 0.5 * depth)).clamp(0.0, 0.9)
+  end
+
+  def each_visible_snow_track(state, tile, map_x, map_y, min_row, max_row, min_column, max_column,
+                              depth, seed, blocked)
+    return if depth <= SNOW_MIN_VISIBLE_DEPTH
+
+    tracks = snow_tracks_for(state)
+    return if tracks.empty?
+
+    tracks.each do |track|
+      next unless track.is_a?(Hash)
+
+      x = track['x'].to_i
+      y = track['y'].to_i
+      next if x < min_column || x > max_column || y < min_row || y > max_row
+      next if blocked[[x, y]]
+
+      local = snow_tile_thickness(x, y, depth, seed)
+      next if local <= 0.08
+
+      alpha = snow_track_alpha(track, state, local, depth)
+      next if alpha <= 0.02
+
+      yield(*snow_track_ellipse(track, tile, map_x, map_y), alpha)
+    end
+  end
+
+  def gpu_emit_colored_ellipse(list, center_x, center_y, rx, ry, rotation, shade, alpha)
+    uv = @gpu_uvs && @gpu_uvs['__disk']
+    return unless uv
+
+    color = gpu_rgba(shade, alpha)
+    list.push((center_x - rx).to_f, (center_y - ry).to_f, (rx * 2).to_f, (ry * 2).to_f,
+              uv[0], uv[1], uv[2], uv[3], color[0], color[1], color[2], color[3],
+              rotation.to_f, 0.0, 0.0, 0.0)
   end
 
   def draw_world_lighting(state)
@@ -1643,19 +2095,7 @@ class WorldsMenu
     end
     phase = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     particle_scale = { 'Минимум' => 0.3, 'Уменьшено' => 0.6, 'Все' => 1.0 }.fetch(@particles, 1.0)
-    weather = climate.fetch(:weather)
-    if weather != :clear
-      weather_count = [((weather == :rain ? 60 : 35) * particle_scale).ceil, 1].max
-      weather_count.times do |index|
-        x = (index * 97 + phase * (index % 3 + 2) * 5) % @width
-        y = (index * 67 + phase * (weather == :rain ? 200 : 32) * (index % 3 + 1)) % @height
-        if weather == :rain
-          fill_rectangle(x, y, 1.5, 9, [173, 202, 229], 0.55)
-        else
-          draw_disk(x, y, 1.8, [245, 249, 255], 0.85)
-        end
-      end
-    end
+    draw_weather_particles(climate.fetch(:weather), phase, particle_scale)
     if climate[:falling_leaves].positive?
       leaf_count = [(18 * particle_scale).round, 3].max
       leaf_count.times do |index|
@@ -1666,6 +2106,112 @@ class WorldsMenu
         draw_leaf_sprite(LEAF_SPRITES[index % LEAF_SPRITES.length], x, y, size, size,
                          climate[:falling_leaves], Math.sin(phase * 2 + index) * 0.8 + index)
       end
+    end
+  end
+
+  # Плотный снег и дождь: несколько слоёв частиц разного размера, длины,
+  # скорости и прозрачности; количество масштабируется от площади окна
+  # и настройки «Частицы», чтобы не было одиноких капель и снежинок.
+  RAIN_BASE_COUNT = 180
+  SNOW_BASE_COUNT = 110
+  RAIN_DEPTH_STYLES = [
+    { shade: [164, 194, 220], alpha: 0.30, speed: 360.0, wind: 22.0, length: 10.0, width: 1.0 },
+    { shade: [176, 204, 231], alpha: 0.45, speed: 520.0, wind: 34.0, length: 16.0, width: 1.3 },
+    { shade: [202, 224, 244], alpha: 0.60, speed: 700.0, wind: 48.0, length: 23.0, width: 1.6 }
+  ].freeze
+
+  def draw_weather_particles(weather, phase, particle_scale)
+    return if weather == :clear
+
+    area_scale = ((@width * @height) / 480_000.0).clamp(0.6, 1.8)
+    if weather == :rain
+      draw_rain_particles(phase, particle_scale, area_scale)
+    else
+      draw_snow_particles(phase, particle_scale, area_scale)
+    end
+  end
+
+  # Детерминированный псевдослучайный хеш: частицы не мерцают при перерисовке.
+  def weather_seed(index, salt)
+    value = (((index + 1) * 0x9e3779b1) + salt) & 0x7fffffff
+    value ^= value >> 13
+    (value * 0x5bd1e995) & 0x7fffffff
+  end
+
+  def draw_weather_rectangles(rectangles, shade, alpha)
+    return if rectangles.empty?
+
+    if Platform.native_cairo? && @draw_context
+      CairoDraw.rectangles(@draw_context, rectangles, rgb(shade, alpha))
+    else
+      rectangles.each { |x, y, width, height| fill_rectangle(x, y, width, height, shade, alpha) }
+    end
+  end
+
+  def draw_rain_particles(phase, particle_scale, area_scale)
+    count = [(RAIN_BASE_COUNT * particle_scale * area_scale).ceil, 16].max
+    wrap_height = @height + 80
+    wrap_width = @width + 120
+    buckets = Array.new(RAIN_DEPTH_STYLES.length) { [] }
+    count.times do |index|
+      seed = weather_seed(index, 0x7a11)
+      depth = index % RAIN_DEPTH_STYLES.length
+      style = RAIN_DEPTH_STYLES[depth]
+      speed = style[:speed] * (0.85 + (seed % 31) / 100.0)
+      length = style[:length] * (0.75 + ((seed >> 5) % 41) / 100.0)
+      width = style[:width] * (0.85 + ((seed >> 11) % 25) / 100.0)
+      x = ((((seed >> 3) % wrap_width) + phase * style[:wind]) % wrap_width) - 60
+      y = ((((seed >> 9) % wrap_height) + phase * speed) % wrap_height) - 40
+      # Ближние капли — диагональные прерывистые струйки из нескольких сегментов.
+      segments = depth + 1
+      slant = depth.zero? ? 0.0 : 1.5 + depth
+      segment_height = length / segments + 0.6
+      segments.times do |segment|
+        segment_x = x + slant * segment / [segments - 1, 1].max
+        buckets[depth] << [segment_x, y + length * segment / segments, width, segment_height]
+      end
+    end
+    buckets.each_with_index do |rectangles, depth|
+      style = RAIN_DEPTH_STYLES[depth]
+      draw_weather_rectangles(rectangles, style[:shade], style[:alpha])
+    end
+  end
+
+  def draw_snow_particles(phase, particle_scale, area_scale)
+    count = [(SNOW_BASE_COUNT * particle_scale * area_scale).ceil, 12].max
+    wrap_height = @height + 40
+    wrap_width = @width + 40
+    # Снежинки группируются по прозрачности и рисуются пакетами одним путём Cairo.
+    buckets = Hash.new { |hash, key| hash[key] = [] }
+    cores = []
+    count.times do |index|
+      seed = weather_seed(index, 0x5f10)
+      layer = index % 4
+      base_x = (seed >> 2) % wrap_width
+      speed = 20.0 + layer * 14.0 + ((seed >> 7) % 17)
+      drift = 6.0 + layer * 5.0
+      sway = 5.0 + layer * 3.0 + ((seed >> 11) % 7)
+      radius = 0.9 + layer * 0.45 + ((seed >> 15) % 9) * 0.08
+      alpha = (0.55 + ((seed >> 18) % 38) * 0.01).clamp(0.0, 0.95)
+      x = ((base_x + phase * drift + Math.sin(phase * (0.7 + layer * 0.25) + index * 1.7) * sway) % wrap_width) - 20
+      y = ((((seed >> 4) % wrap_height) + phase * speed) % wrap_height) - 20
+      buckets[(alpha * 10).round / 10.0] << [x, y, radius]
+      # У крупных ближних снежинок — светлое ядро для объёма.
+      cores << [x - radius * 0.25, y - radius * 0.25, radius * 0.45] if layer == 3
+    end
+    buckets.each do |alpha, circles|
+      draw_weather_circles(circles, [245, 249, 255], alpha)
+    end
+    draw_weather_circles(cores, [255, 255, 255], 0.9)
+  end
+
+  def draw_weather_circles(circles, shade, alpha)
+    return if circles.empty?
+
+    if Platform.native_cairo? && @draw_context
+      CairoDraw.circles(@draw_context, circles, rgb(shade, alpha))
+    else
+      circles.each { |x, y, radius| draw_disk(x, y, radius, shade, alpha) }
     end
   end
 
@@ -1703,7 +2249,7 @@ class WorldsMenu
   end
 
   def draw_leaf_sprite(sprite, x, y, width, height, opacity, rotation)
-    if RUBY_PLATFORM.include?('linux') && @draw_context
+    if Platform.native_cairo? && @draw_context
       @game_sprites ||= {}
       @game_sprites[sprite] ||= GroundTexture.new(SPRITE_PATHS.fetch(sprite))
       @game_sprites[sprite].draw_object(@draw_context, x, y, width, height, opacity: opacity, rotation: rotation)
@@ -1719,7 +2265,7 @@ class WorldsMenu
      ['tree_spring', climate[:buds] * climate[:leaves] * 0.45]].each do |sprite, strength|
       next unless strength.positive?
 
-      if RUBY_PLATFORM.include?('linux') && @draw_context
+      if Platform.native_cairo? && @draw_context
         next if strength < 0.5
 
         @game_sprites ||= {}
@@ -1790,7 +2336,7 @@ class WorldsMenu
     colors_year = [[50, 151, 66], [235, 201, 49], [185, 49, 40], [46, 99, 185]]
     day_position = time.fetch(:day_fraction)
     year_position = (%w[Весна Лето Осень Зима].index(time.fetch(:season)) + time.fetch(:season_fraction)) / 4.0
-    if RUBY_PLATFORM.include?('linux') && @draw_context
+    if Platform.native_cairo? && @draw_context
       draw_clock_face_native(48, 47, colors_day, day_position, time.fetch(:part_weights))
       draw_clock_face_native(160, 47, colors_year, year_position)
     else
@@ -1864,7 +2410,7 @@ class WorldsMenu
 
   def draw_game_sprite(kind, x, y, width, height)
     path = SPRITE_PATHS.fetch(kind)
-    if RUBY_PLATFORM.include?('linux') && @draw_context
+    if Platform.native_cairo? && @draw_context
       @game_sprites ||= {}
       @game_sprites[kind] ||= GroundTexture.new(path)
       @game_sprites.fetch(kind).draw_object(@draw_context, x, y, width, height)
@@ -2188,7 +2734,7 @@ class WorldsMenu
 
   def draw_text(content, x, y, width, size:, shade:, weight: :normal, align: :left)
     content = @locale.translate(content.to_s)
-    if RUBY_PLATFORM.include?('linux') && @draw_context
+    if Platform.native_cairo? && @draw_context
       draw_text_native(content, x, y, width, size, shade, weight, align)
       return
     end
@@ -2231,7 +2777,7 @@ class WorldsMenu
   end
 
   def draw_disk(center_x, center_y, radius, shade, alpha = 1.0)
-    if RUBY_PLATFORM.include?('linux') && @draw_context
+    if Platform.native_cairo? && @draw_context
       CairoDraw.circle(@draw_context, center_x, center_y, radius, rgb(shade, alpha))
     else
       path {
@@ -2242,7 +2788,7 @@ class WorldsMenu
   end
 
   def fill_rectangle(x, y, width, height, shade, alpha = 1.0)
-    if RUBY_PLATFORM.include?('linux') && @draw_context
+    if Platform.native_cairo? && @draw_context
       CairoDraw.rectangle(@draw_context, x, y, width, height, rgb(shade, alpha))
     else
       rectangle(x, y, width, height) { fill rgb(shade, alpha) }
@@ -2331,6 +2877,8 @@ class WorldsMenu
     @drag_origin = nil
     SurviveEngine.reset_frame_rate if SurviveEngine.respond_to?(:reset_frame_rate)
     @screen = :game
+    # JIT включается только сейчас, после запуска игры, а не на старте приложения.
+    SurviveJit.enable!
   rescue StandardError => error
     msg_box(@locale.translate('Ошибка открытия мира'), error.message)
   end
@@ -2457,6 +3005,8 @@ class WorldsMenu
     @gpu_height = nil
     @gpu_failed = false
     @gpu_static_cache = nil
+    @snow_ops_cache = nil
+    @snow_layer_cache = nil
     @state_cache = nil
     @climate_cache = nil
     @frame_cost_ms = nil

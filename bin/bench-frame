@@ -7,9 +7,10 @@
 # Запуск: ruby bin/bench-frame [frames] [width] [height]
 
 require 'json'
+require_relative '../lib/platform'
 require_relative '../lib/survive_engine'
 
-if RUBY_PLATFORM.include?('linux')
+if Platform.native_cairo?
   require 'fiddle'
   require 'fiddle/import'
   require_relative '../lib/ground_texture'
@@ -25,7 +26,7 @@ sprites = sprite_names.flat_map { |name| [name, File.join(root, "assets/sprites/
 sprite_count = 300
 water_count = 80
 
-unless RUBY_PLATFORM.include?('linux') && SurviveEngine.renderer_available?
+unless SurviveEngine.renderer_available?
   warn 'Vulkan renderer is unavailable, skipping frame benchmark'
   exit 0
 end
@@ -62,10 +63,10 @@ puts format('Vulkan frame: %.3f ms/frame (zero-copy ptr), renderer=%.3f ms, inst
             gpu_seconds * 1000.0 / frames, gpu_stats.fetch('frame_ms'), total_instances, width, height,
             gpu_stats['device'])
 
-if RUBY_PLATFORM.include?('linux')
+if Platform.native_cairo?
   module FrameBenchCairo
     extend Fiddle::Importer
-    dlload 'libcairo.so.2'
+    dlload Platform.cairo_library
     extern 'void* cairo_image_surface_create(int, int, int)'
     extern 'void* cairo_create(void*)'
     extern 'void cairo_destroy(void*)'

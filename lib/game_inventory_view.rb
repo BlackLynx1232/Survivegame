@@ -7,7 +7,10 @@ module GameInventoryView
     'planks' => 'Доски', 'campfire' => 'Костёр', 'lighter' => 'Зажигалка',
     'raw_meat' => 'Сырое мясо', 'cooked_meat' => 'Жареное мясо',
     'oar' => 'Весло', 'boat' => 'Лодка', 'iron' => 'Железо',
-    'iron_axe' => 'Железный топор', 'iron_pickaxe' => 'Железная кирка', 'chest' => 'Сундук'
+    'iron_axe' => 'Железный топор', 'iron_pickaxe' => 'Железная кирка', 'chest' => 'Сундук',
+    'shears' => 'Ножницы', 'wool' => 'Шерсть',
+    'wool_helmet' => 'Шерстяной шлем', 'wool_chestplate' => 'Шерстяной нагрудник',
+    'wool_leggings' => 'Шерстяные штаны', 'wool_boots' => 'Шерстяные ботинки'
   }.freeze
 
   def draw_game_hud(state)
@@ -78,11 +81,13 @@ module GameInventoryView
   def draw_inventory_overlay
     layout = @game_session.inventory_layout
     rectangle(0, 0, @width, @height) { fill rgb([12, 15, 12], 0.72) }
-    size = [[(@width - 100) / 12.0, (@height - 105) / 7.6, 62].min, 15].max
+    size = [[(@width - 100) / 15.2, (@height - 105) / 7.6, 62].min, 15].max
     book_width = 3 * size
     width = size * 9 + 32
+    character_width = size * 3.4
     height = size * 7.6 + 66
-    x = (@width - width - book_width - 8) / 2.0 + book_width + 8
+    total_width = book_width + 8 + width + 8 + character_width
+    x = (@width - total_width) / 2.0 + book_width + 8
     y = (@height - height) / 2.0
     rectangle(x + 5, y + 6, width, height) { fill rgb([10, 10, 8], 0.65) }
     rectangle(x, y, width, height) { fill rgb([187, 180, 161]) }
@@ -115,6 +120,33 @@ module GameInventoryView
       draw_text("#{@recipe_page + 1} / #{recipe_pages}", book_x + 40, y + height - 30,
                 book_width - 80, size: 10, shade: :text, align: :center)
     end
+    character_x = x + width + 8
+    rectangle(character_x + 5, y + 6, character_width, height) { fill rgb([10, 10, 8], 0.65) }
+    rectangle(character_x, y, character_width, height) { fill rgb([187, 180, 161]) }
+    rectangle(character_x + 4, y + 4, character_width - 8, height - 8) { fill rgb([93, 92, 80]) }
+    draw_text('Игрок', character_x + 10, y + 10, character_width - 20, size: 12, weight: :bold, shade: :text)
+    avatar_width = size * 1.7
+    avatar_height = size * 2.1
+    avatar_x = character_x + (character_width - avatar_width) / 2.0
+    avatar_y = y + 34
+    draw_game_sprite(player_sprite, avatar_x, avatar_y, avatar_width, avatar_height)
+    hand_label_y = avatar_y + avatar_height + 6
+    draw_text('ВТОРАЯ РУКА', character_x + 10, hand_label_y, character_width - 20,
+              size: 10, shade: :text, align: :center)
+    hand_size = size
+    inventory_grid_slot('offhand', 0, character_x + (character_width - hand_size) / 2.0,
+                        hand_label_y + 16, hand_size, layout.fetch('offhand')[0])
+    armor_title_y = hand_label_y + 16 + hand_size + 12
+    draw_text('БРОНЯ', character_x + 10, armor_title_y, character_width - 20,
+              size: 11, weight: :bold, shade: :text, align: :center)
+    armor_cell = [((character_width - 28) / 2.0), size * 0.8].min
+    armor_start_x = character_x + (character_width - armor_cell * 2 - 8) / 2.0
+    armor_start_y = armor_title_y + 20
+    4.times do |index|
+      slot_x = armor_start_x + (index % 2) * (armor_cell + 8)
+      slot_y = armor_start_y + (index / 2) * (armor_cell + 8)
+      inventory_grid_slot('armor', index, slot_x, slot_y, armor_cell, layout.fetch('armor')[index])
+    end
     draw_text('СОЗДАНИЕ', x + 16, y + 10, width - 32, size: 12, weight: :bold, shade: :text)
     button('Закрыть', x + width - 100, y + 5, 90, 26, compact: true) do
       if @mouse_button == 1
@@ -139,9 +171,6 @@ module GameInventoryView
     register_target(result_x, grid_y + size, size, size,
                     -> { inventory_operation { @game_session.craft_from_grid } if @mouse_button == 1 })
     @hit_targets.last[:inventory_slot] = ['result', 0]
-    offhand_x = grid_x + 7 * size
-    draw_text('ВТОРАЯ РУКА', offhand_x, grid_y + size * 0.4, size * 2, size: 10, shade: :text)
-    inventory_grid_slot('offhand', 0, offhand_x, grid_y + size, size, layout.fetch('offhand')[0])
 
     items_y = grid_y + size * 3 + 22
     draw_text('ИНВЕНТАРЬ', grid_x, items_y - 19, width - 32, size: 12, weight: :bold, shade: :text)

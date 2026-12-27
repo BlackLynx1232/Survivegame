@@ -3,18 +3,17 @@
 require 'fiddle/import'
 require 'fileutils'
 require 'open3'
+require_relative 'platform'
 
 module WindowIcon
   ICON_PATH = File.expand_path('../Game.png', __dir__).freeze
   APP_ID = 'org.survive.game'.freeze
-  DATA_HOME = ENV.fetch('XDG_DATA_HOME', File.join(Dir.home, '.local', 'share')).freeze
 
   module_function
 
   def install(window, image_path)
-    unless RUBY_PLATFORM.include?('linux')
-      warn 'Survive: setting the window icon is only supported on Linux.'
-      return
+    unless Platform.gtk_backend?
+      return false
     end
     unless File.file?(image_path)
       warn "Survive: window icon image not found: #{image_path}"
@@ -47,7 +46,7 @@ module WindowIcon
 
     @gtk_api = Module.new
     @gtk_api.extend(Fiddle::Importer)
-    @gtk_api.dlload('libgtk-3.so.0')
+    @gtk_api.dlload(Platform.gtk3_library)
     @gtk_api.extern('void* gtk_widget_get_window(void*)')
     @gtk_api.extern('int gtk_window_set_icon_from_file(void*, const char*, void*)')
     @gtk_api
@@ -58,13 +57,13 @@ module WindowIcon
 
     @gdk_api = Module.new
     @gdk_api.extend(Fiddle::Importer)
-    @gdk_api.dlload('libgdk-3.so.0')
+    @gdk_api.dlload(Platform.gdk3_library)
     @gdk_api.extern('void gdk_wayland_window_set_application_id(void*, const char*)')
     @gdk_api
   end
 
   def install_wayland_desktop_entry(image_path)
-    desktop_directory = File.join(DATA_HOME, 'applications')
+    desktop_directory = File.join(Platform.data_home, 'applications')
     desktop_file = File.join(desktop_directory, "#{APP_ID}.desktop")
     launcher = File.expand_path('../bin/run', __dir__)
     escaped_launcher = launcher.gsub('\\', '\\\\').gsub('"', '\\"')

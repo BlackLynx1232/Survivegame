@@ -58,6 +58,22 @@ class ClimateTest < Minitest::Test
     assert_includes (0...100).map { |day| Climate.at(month(10).merge(absolute_day: day))[:weather] }, :snow
   end
 
+  def test_snow_cover_follows_calendar
+    # Декабрь — снег ещё не лежит.
+    assert_equal 0, Climate.at(month(9))[:snow]
+    assert_in_delta 0, Climate.at(month(9, 0.5))[:snow], 0.0001
+    assert_in_delta 0, Climate.at(month(9, 0.9))[:snow], 0.0001
+    # Январь — плотный слой, растёт к февралю.
+    assert_in_delta 0.85, Climate.at(month(10))[:snow], 0.001
+    assert_operator Climate.at(month(10, 0.5))[:snow], :>, 0.9
+    assert_equal 1, Climate.at(month(11))[:snow]
+    # Март и апрель — активное таяние, май — снега нет.
+    assert_in_delta 0.725, Climate.at(month(0, 0.5))[:snow], 0.001
+    assert_in_delta 0.225, Climate.at(month(1, 0.5))[:snow], 0.001
+    assert_in_delta 0, Climate.at(month(1, 0.999))[:snow], 0.001
+    assert_equal 0, Climate.at(month(2))[:snow]
+  end
+
   def test_cold_exposure_and_world_year_survive_reload
     Dir.mktmpdir do |dir|
       settings = { 'season' => 'Зима', 'month' => 'Январь' }

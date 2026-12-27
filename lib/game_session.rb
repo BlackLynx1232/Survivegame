@@ -17,6 +17,11 @@ class GameSession
   CAMPFIRE_WARMTH_RADIUS = 2
   CAMPFIRE_WARMTH_BONUS = 20.0
   CAMPFIRE_COMFORT_TEMPERATURE = 18.0
+  # Тепло каждой части шерстяного сета; полный сет даёт 25 °C (как раньше).
+  WOOL_ARMOR_WARMTH = { 'wool_helmet' => 5.0, 'wool_chestplate' => 10.0,
+                        'wool_leggings' => 7.0, 'wool_boots' => 3.0 }.freeze
+  WOOL_ARMOR_WARMTH_BONUS = WOOL_ARMOR_WARMTH.values.sum
+  WOOL_ARMOR_COMFORT_TEMPERATURE = 5.0
   PLAYER_MIN_TEMPERATURE = -50.0
   PLAYER_MAX_TEMPERATURE = 55.0
   PLAYER_HEAT_RATE = 2.0
@@ -53,9 +58,33 @@ class GameSession
       @clock.at(loaded.fetch('world_seconds'))
       totals = loaded.fetch('inventory')
       migrated = false
+      # Старая одиночная шерстяная броня превращается в нагрудник полного сета.
+      if totals.is_a?(Hash) && totals.key?('wool_armor')
+        count = totals.delete('wool_armor')
+        migrated = true
+        if count.is_a?(Integer) && count.positive? && totals.fetch('wool_chestplate', 0).to_i.zero?
+          totals['wool_chestplate'] = 1
+        end
+      end
       loaded.fetch('drops', []).each do |drop|
         items = drop.fetch('items')
+        if items.is_a?(Hash) && items.key?('wool_armor')
+          count = items.delete('wool_armor')
+          migrated = true
+          if count.is_a?(Integer) && count.positive? && items.fetch('wool_chestplate', 0).to_i.zero?
+            items['wool_chestplate'] = 1
+          end
+        end
         (InventoryLayout::ITEMS - items.keys).each { |item| items[item] = 0; migrated = true }
+      end
+      loaded.fetch('chests', []).each do |chest|
+        items = chest['items']
+        next unless items.is_a?(Hash) && items.key?('wool_armor')
+
+        count = items.delete('wool_armor')
+        migrated = true
+        items['wool_chestplate'] = 1 if count.is_a?(Integer) && count.positive? &&
+                                         items.fetch('wool_chestplate', 0).to_i.zero?
       end
       if totals.is_a?(Hash) && (InventoryLayout::LEGACY_ITEMS - totals.keys).empty? &&
          (totals.keys - InventoryLayout::ITEMS).empty?
@@ -66,10 +95,18 @@ class GameSession
                else
                  InventoryLayout.from_totals(totals)
                end
-      if layout.is_a?(Hash) && layout.keys.sort == %w[craft cursor selected_hotbar slots]
-        layout['offhand'] = [nil]
-        migrated = true
+      if layout.is_a?(Hash)
+        unless layout.key?('offhand')
+          layout['offhand'] = [nil]
+          migrated = true
+        end
+        unless layout.key?('armor')
+          layout['armor'] = Array.new(InventoryLayout::ARMOR_SLOT_COUNT)
+          migrated = true
+        end
+        migrated = true if migrate_legacy_wool_armor!(layout)
       end
+      migrate_snow_state!(loaded)
       InventoryLayout.validate!(layout, totals)
       inspected = engine_action(loaded, 'inspect')
       InventoryLayout.validate!(layout, inspected.fetch('inventory'))
@@ -90,6 +127,8 @@ class GameSession
       apply_world_start_settings(world, state)
       state['world_seconds'] = @clock.initial_seconds
       state['inventory_layout'] = InventoryLayout.from_totals(state.fetch('inventory'))
+      state['snow'] = { 'depth' => Climate.snow_at(@clock.at(state.fetch('world_seconds'))).round(4) }
+      state['snow_tracks'] = []
       save!(state)
       @state = deep_freeze(state)
     end
@@ -409,11 +448,19 @@ class GameSession
   end
 
   def engine_action(state, action)
-    climate = Climate.at(@clock.at(state.fetch('world_seconds')), state.fetch('seed'))
+    time = @clock.at(state.fetch('world_seconds'))
+    climate = Climate.at(time, state.fetch('seed'))
     temperature = action == 'inspect' ? climate.fetch(:temperature) :
                                         (@player_temperature || climate.fetch(:temperature))
+    month = time.fetch(:month)
+    weather = climate.fetch(:weather)
     input = state.merge('climate_context' => {
-      'temperature' => temperature.round, 'frozen' => climate.fetch(:ice) >= 0.65
+      'temperature' => temperature.round, 'frozen' => climate.fetch(:ice) >= 0.65,
+      'snow_target' => Climate.snow_at(time).round(4),
+      'snowing' => weather == :snow,
+      'melting' => %w[Март Апрель].include?(month),
+      'snow_clears' => !%w[Январь Февраль Март Апрель].include?(month),
+      'rain' => weather == :rain
     })
     result = JSON.parse(SurviveEngine.game_action(JSON.generate(input), action))
     %w[drops death_recorded world_seconds].each { |key| result[key] = copy(state[key]) if state.key?(key) }
@@ -461,6 +508,10 @@ class GameSession
     @player_temperature = ambient if @player_temperature.nil?
     target = campfire_warmth_target(state, ambient)
     rate = target >= @player_temperature ? PLAYER_HEAT_RATE : PLAYER_COOL_RATE
+    # Шерстяная броня ускоряет согревание пропорционально надетым частям сета.
+    if target > @player_temperature
+      rate *= 1.0 + wool_armor_warmth_bonus(state) / WOOL_ARMOR_WARMTH_BONUS
+    end
     @player_temperature = if target >= @player_temperature
                             [@player_temperature + rate, target].min
                           else
@@ -469,21 +520,108 @@ class GameSession
     @player_temperature = @player_temperature.clamp(PLAYER_MIN_TEMPERATURE, PLAYER_MAX_TEMPERATURE)
   end
 
+  def wool_armor_warmth_bonus(state = @state)
+    layout = state.is_a?(Hash) ? state['inventory_layout'] : nil
+    WOOL_ARMOR_WARMTH.sum { |item, bonus| InventoryLayout.worn?(layout, item) ? bonus : 0.0 }
+  end
+
+  def wool_armor_full_set?(state = @state)
+    layout = state.is_a?(Hash) ? state['inventory_layout'] : nil
+    InventoryLayout::ARMOR_SLOT_ITEMS.all? { |item| InventoryLayout.worn?(layout, item) }
+  end
+
   def campfire_warmth_target(state, ambient)
     px = state.fetch('x')
     py = state.fetch('y')
     near_lit_fire = state.fetch('fires', []).any? do |fire|
       fire['lit'] && (fire.fetch('x') - px).abs + (fire.fetch('y') - py).abs <= CAMPFIRE_WARMTH_RADIUS
     end
-    return ambient unless near_lit_fire
+    target = ambient
+    if near_lit_fire
+      target = [ambient + CAMPFIRE_WARMTH_BONUS, CAMPFIRE_COMFORT_TEMPERATURE].max
+    end
+    # Каждая надетая часть шерстяного сета греет в любую погоду: в холод спасает,
+    # а вне отрицательных температур приводит к перегреву выше +35 °C.
+    # Полный сет дополнительно даёт комфортный минимум +5 °C.
+    bonus = wool_armor_warmth_bonus(state)
+    if bonus.positive?
+      warm_target = ambient + bonus
+      if wool_armor_full_set?(state)
+        warm_target = [warm_target, WOOL_ARMOR_COMFORT_TEMPERATURE].max
+      end
+      target = [target, warm_target].max
+    end
+    target.clamp(PLAYER_MIN_TEMPERATURE, PLAYER_MAX_TEMPERATURE)
+  end
 
-    [ambient + CAMPFIRE_WARMTH_BONUS, CAMPFIRE_COMFORT_TEMPERATURE].max.clamp(
-      PLAYER_MIN_TEMPERATURE, PLAYER_MAX_TEMPERATURE
-    )
+  # Переводит старую одиночную wool_armor в wool_chestplate в layout’е.
+  def migrate_legacy_wool_armor!(layout)
+    moved = false
+    %w[slots craft offhand].each do |area|
+      Array(layout[area]).each do |stack|
+        next unless stack.is_a?(Hash) && stack['item'] == 'wool_armor'
+
+        stack['item'] = 'wool_chestplate'
+        moved = true
+      end
+    end
+    if layout['cursor'].is_a?(Hash) && layout['cursor']['item'] == 'wool_armor'
+      layout['cursor']['item'] = 'wool_chestplate'
+      moved = true
+    end
+    if layout['armor'].is_a?(Array)
+      chestplate_slot = InventoryLayout::ARMOR_SLOT_ITEMS.index('wool_chestplate')
+      layout['armor'].each_with_index do |stack, index|
+        next unless stack.is_a?(Hash) && stack['item'] == 'wool_armor'
+
+        layout['armor'][index] = nil
+        if layout['armor'][chestplate_slot].nil?
+          layout['armor'][chestplate_slot] = { 'item' => 'wool_chestplate', 'count' => 1 }
+        end
+        moved = true
+      end
+    end
+    moved
   end
 
   def copy(value)
     JSON.parse(JSON.generate(value))
+  end
+
+  # Переводит старые сохранения снега в формат движка: глубина в state['snow'],
+  # следы — числовые записи {x,y,d,k,t,o} (d: 0..7, k: 0 игрок / 1 моб).
+  def migrate_snow_state!(state)
+    snow = state['snow']
+    legacy_tracks = nil
+    if snow.is_a?(Hash) && snow['tracks'].is_a?(Array)
+      legacy_tracks = snow.delete('tracks')
+    end
+    raw_tracks = state['snow_tracks'].is_a?(Array) ? state['snow_tracks'] : (legacy_tracks || [])
+    tracks = raw_tracks.filter_map { |track| normalize_snow_track(track) }
+    state['snow_tracks'] = tracks.last(400)
+    depth = snow.is_a?(Hash) && snow['depth'].is_a?(Numeric) ? snow['depth'].to_f.clamp(0.0, 1.0) : nil
+    state['snow'] = { 'depth' => depth || Climate.snow_at(@clock.at(state.fetch('world_seconds'))) }
+  end
+
+  def normalize_snow_track(track)
+    return nil unless track.is_a?(Hash) && track['x'].is_a?(Integer) && track['y'].is_a?(Integer)
+
+    direction = if track['d'].is_a?(Numeric)
+                  track['d'].to_i
+                else
+                  { 'right' => 0, 'left' => 1, 'down' => 2, 'up' => 3,
+                    'down_right' => 4, 'down_left' => 5, 'up_right' => 6, 'up_left' => 7 }[track['d']]
+                end
+    kind = if track['k'].is_a?(Numeric)
+             track['k'].to_i
+           else
+             track['k'] == 'player' ? 0 : 1
+           end
+    return nil unless direction.is_a?(Integer) && direction.between?(0, 7) && kind.between?(0, 1)
+
+    time = track['t'].is_a?(Integer) ? track['t'] : 0
+    offset = track['o'].to_i.between?(0, 1) ? track['o'].to_i : 0
+    { 'x' => track['x'], 'y' => track['y'], 'd' => direction, 'k' => kind, 't' => time, 'o' => offset }
   end
 
   def deep_freeze(value)

@@ -2,19 +2,21 @@
 
 require 'minitest/autorun'
 require 'glimmer-dsl-libui'
+require_relative '../lib/platform'
 require_relative '../lib/survive_engine'
 
-if RUBY_PLATFORM.include?('linux')
-  require 'fiddle'
+require 'fiddle'
+require_relative '../lib/png_emoji_icons'
+require_relative '../lib/sound_player'
+require_relative '../lib/worlds_menu'
+
+if Platform.native_cairo?
   require 'fiddle/import'
   require_relative '../lib/ground_texture'
-  require_relative '../lib/png_emoji_icons'
-  require_relative '../lib/sound_player'
-  require_relative '../lib/worlds_menu'
 
   module LeakTestCairo
     extend Fiddle::Importer
-    dlload 'libcairo.so.2'
+    dlload Platform.cairo_library
     extern 'void* cairo_image_surface_create(int, int, int)'
     extern 'void* cairo_create(void*)'
     extern 'void cairo_destroy(void*)'
@@ -27,7 +29,7 @@ class MemoryLeakTest < Minitest::Test
   ICON = File.expand_path('../assets/icons/play.png', __dir__)
 
   def test_ground_texture_dispose_releases_cairo_resources_once
-    skip 'Cairo renderer is Linux-specific' unless RUBY_PLATFORM.include?('linux')
+    skip 'Cairo renderer is unavailable' unless Platform.native_cairo?
 
     baseline = GroundTexture.live_count
     texture = GroundTexture.new(SPRITE)
@@ -56,7 +58,7 @@ class MemoryLeakTest < Minitest::Test
   end
 
   def test_worlds_menu_dispose_game_textures_clears_sprites
-    skip 'Cairo renderer is Linux-specific' unless RUBY_PLATFORM.include?('linux')
+    skip 'Cairo renderer is unavailable' unless Platform.native_cairo?
 
     baseline = GroundTexture.live_count
     menu = WorldsMenu.allocate
@@ -78,7 +80,7 @@ class MemoryLeakTest < Minitest::Test
   end
 
   def test_png_emoji_icons_reuses_map_surface_and_disposes_it
-    skip 'Cairo renderer is Linux-specific' unless RUBY_PLATFORM.include?('linux')
+    skip 'Cairo renderer is unavailable' unless Platform.native_cairo?
 
     icons = PngEmojiIcons.new(nil)
     surfaces = Array.new(PngEmojiIcons::MAP_SURFACE_CACHE_LIMIT) { icons.send(:map_surface, SPRITE) }
@@ -90,7 +92,7 @@ class MemoryLeakTest < Minitest::Test
   end
 
   def test_png_emoji_icons_world_map_cache_is_bounded
-    skip 'Cairo renderer is Linux-specific' unless RUBY_PLATFORM.include?('linux')
+    skip 'Cairo renderer is unavailable' unless Platform.native_cairo?
 
     icons = PngEmojiIcons.new(nil)
     limit = PngEmojiIcons::MAP_SURFACE_CACHE_LIMIT
@@ -106,7 +108,7 @@ class MemoryLeakTest < Minitest::Test
   end
 
   def test_spawn_command_reaps_child_processes
-    skip 'POSIX process test' unless RUBY_PLATFORM.include?('linux')
+    skip 'POSIX process test' unless Platform.unix?
 
     player = SoundPlayer.new
     pid = player.send(:spawn_command, ['/bin/sh', '-c', 'exit 0'], nil)

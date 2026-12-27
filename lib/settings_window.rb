@@ -156,7 +156,7 @@ class SettingsWindow
     return unless x.between?(bounds[:x], bounds[:x] + bounds[:width]) &&
                   y.between?(bounds[:y], bounds[:y] + bounds[:height])
 
-    SoundPlayer.play(:button_click)
+    # Прокрутка списка языков без звука: колесо мыши генерирует слишком много кликов подряд.
     maximum_offset = [@languages.length - @language_picker_visible_count, 0].max
     @language_picker_offset = [[@language_picker_offset + steps, 0].max, maximum_offset].min
   end

@@ -1,8 +1,12 @@
 # frozen_string_literal: true
 
-engine_library = File.expand_path('../rust_engine/target/release/survive_engine', __dir__)
-unless File.file?("#{engine_library}.so")
-  raise LoadError, "Rust engine is not built; run `bash bin/build-rust-engine` first"
+require_relative 'platform'
+
+root = File.expand_path('..', __dir__)
+engine_library = Platform.engine_library_path(root)
+unless File.file?(engine_library)
+  command = Platform.windows? ? 'bin\\build-rust-engine.bat' : 'bash bin/build-rust-engine'
+  raise LoadError, "Rust engine is not built (#{engine_library}); run `#{command}` first"
 end
 
 require engine_library

@@ -9,7 +9,7 @@ module SubchunkStorage
   SUBCHUNK_SIZE = 4
   FORMAT = 1
   MARKER = '_subchunk_storage'
-  FIELDS = %w[entities hostiles mining fires boats drops water shoreline].freeze
+  FIELDS = %w[entities hostiles mining fires boats drops water shoreline snow_tracks].freeze
 
   module_function
 
@@ -139,9 +139,22 @@ module SubchunkStorage
 
       (records[[cx, cy, local_subchunk(local)]]['cached_tree_colors'] ||= []) << [index, local, color]
     end
-    chunk.reject { |field, _| %w[data animals iron_ore tree_colors].include?(field) }
+    chunk.fetch('snow_tracks', []).each_with_index do |track, index|
+      unless track.is_a?(Hash) && track['x'].is_a?(Integer) && track['y'].is_a?(Integer)
+        raise ArgumentError, 'invalid cached snow track'
+      end
+      local_x = track['x'] - cx * CHUNK_SIZE
+      local_y = track['y'] - cy * CHUNK_SIZE
+      unless local_x.between?(0, CHUNK_SIZE - 1) && local_y.between?(0, CHUNK_SIZE - 1)
+        raise ArgumentError, 'invalid cached snow track'
+      end
+      local = local_y * CHUNK_SIZE + local_x
+      (records[[cx, cy, local_subchunk(local)]]['cached_snow'] ||= []) << [index, local, track]
+    end
+    chunk.reject { |field, _| %w[data animals iron_ore tree_colors snow_tracks].include?(field) }
          .merge('_animals_present' => chunk.key?('animals'), '_iron_present' => chunk.key?('iron_ore'),
-                '_tree_colors_present' => chunk.key?('tree_colors'))
+                '_tree_colors_present' => chunk.key?('tree_colors'),
+                '_snow_present' => chunk.key?('snow_tracks'))
   end
 
   def join(global, rows)
@@ -195,13 +208,14 @@ module SubchunkStorage
     animals_present = chunk.delete('_animals_present')
     iron_present = chunk.delete('_iron_present')
     tree_colors_present = chunk.delete('_tree_colors_present')
+    snow_present = chunk.delete('_snow_present')
     cx, cy = chunk.values_at('x', 'y')
     parts = 4.times.map { |sub| records.fetch([cx, cy, sub]) }
     parts.each_with_index do |part, sub|
       part.fetch('cached_entities', []).each do |entry|
         raise ArgumentError, 'misplaced cached entity' unless local_subchunk(entry.fetch(1) & 63) == sub
       end
-      %w[cached_mining cached_iron cached_tree_colors].each do |field|
+      %w[cached_mining cached_iron cached_tree_colors cached_snow].each do |field|
         part.fetch(field, []).each do |entry|
           local = entry.fetch(1)
           raise ArgumentError, 'misplaced cached record' unless local.is_a?(Integer) &&
@@ -213,7 +227,8 @@ module SubchunkStorage
     mining = parts.flat_map { |part| part.fetch('cached_mining', []) }.sort_by(&:first)
     iron = parts.flat_map { |part| part.fetch('cached_iron', []) }.sort_by(&:first)
     tree_colors = parts.flat_map { |part| part.fetch('cached_tree_colors', []) }.sort_by(&:first)
-    [entities, mining, iron, tree_colors].each do |entries|
+    snow = parts.flat_map { |part| part.fetch('cached_snow', []) }.sort_by(&:first)
+    [entities, mining, iron, tree_colors, snow].each do |entries|
       raise ArgumentError, 'invalid cached subchunk order' unless entries.each_with_index.all? { |entry, i| entry[0] == i }
     end
     raw = [entities.length].pack('V') + entities.map { |entry| entry.fetch(1) }.pack('C*') +
@@ -222,6 +237,7 @@ module SubchunkStorage
     chunk['animals'] = entities.filter_map { |entry| entry[2] } if animals_present
     chunk['iron_ore'] = iron.map { |entry| entry.fetch(1) } if iron_present
     chunk['tree_colors'] = tree_colors.map { |entry| entry.drop(1) } if tree_colors_present
+    chunk['snow_tracks'] = snow.map { |entry| entry.fetch(2) } if snow_present
     chunk
   end
 

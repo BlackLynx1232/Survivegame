@@ -3,6 +3,9 @@
 require 'json'
 
 class LocaleCatalog
+  # Язык по умолчанию всегда русский: игра не должна самовольно
+  # переключаться на испанский (или другой язык) после обновлений.
+  DEFAULT_LANGUAGE = 'Русский'
   LANGUAGE_FILES = {
     'Русский' => 'russian-language.json',
     'English' => 'english-language.json',
@@ -49,7 +52,7 @@ class LocaleCatalog
 
   attr_reader :language
 
-  def initialize(directory: File.expand_path('../locales', __dir__), language: 'Русский')
+  def initialize(directory: File.expand_path('../locales', __dir__), language: DEFAULT_LANGUAGE)
     @directory = directory
     @cache = {}
     self.language = language
@@ -74,9 +77,13 @@ class LocaleCatalog
     @cache[language] ||= begin
       path = File.join(@directory, LANGUAGE_FILES.fetch(language))
       translations = read_dictionary(path)
-      unless language == 'English'
-        english_path = File.join(@directory, LANGUAGE_FILES.fetch('English'))
-        translations = read_dictionary(english_path).merge(translations)
+      unless language == DEFAULT_LANGUAGE
+        # Файлы локализаций содержат только родной язык (без примесей английского).
+        # Недостающие переводы подставляются во время загрузки из русского
+        # словаря-источника, поэтому английский не просачивается в другие языки;
+        # локальные переводы имеют приоритет. English использует свой полный файл.
+        base = read_dictionary(File.join(@directory, LANGUAGE_FILES.fetch(DEFAULT_LANGUAGE)))
+        translations = base.merge(translations)
       end
       unless translations.is_a?(Hash) && translations.values.all? { |value| value.is_a?(String) }
         raise TypeError, "invalid translation dictionary: #{path}"

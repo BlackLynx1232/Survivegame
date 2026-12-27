@@ -1,0 +1,38 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# Проверяет чистоту языковых JSON-файлов: в каждом файле должны быть только
+# ключи из русского словаря и непустые строковые значения на своём языке.
+# Английские строки не подмешиваются в файлы других языков: недостающие
+# переводы подставляются во время загрузки в LocaleCatalog.
+# Запуск: ruby bin/check-locales
+
+require 'json'
+
+root = File.expand_path('..', __dir__)
+locales = File.join(root, 'locales')
+russian = JSON.parse(File.read(File.join(locales, 'russian-language.json')))
+errors = []
+stats = []
+
+Dir[File.join(locales, '*-language.json')].sort.each do |path|
+  name = File.basename(path)
+  dictionary = JSON.parse(File.read(path))
+  unless dictionary.is_a?(Hash)
+    errors << "#{name}: not a JSON object"
+    next
+  end
+  extra = dictionary.keys - russian.keys
+  errors << "#{name}: unknown keys (#{extra.length}): #{extra.first(3).inspect}" unless extra.empty?
+  invalid = dictionary.select { |_key, value| !value.is_a?(String) || value.empty? }
+  errors << "#{name}: empty/non-string values (#{invalid.length})" unless invalid.empty?
+  stats << [name, dictionary.length]
+end
+
+unless errors.empty?
+  warn errors.join("\n")
+  exit 1
+end
+
+sizes = stats.map(&:last)
+puts "Locale files clean: #{stats.length} files, coverage #{sizes.min}..#{sizes.max} keys of #{russian.length}."

@@ -2,26 +2,24 @@
 
 require 'minitest/autorun'
 require 'json'
+require_relative '../lib/platform'
 require_relative '../lib/survive_engine'
 
-if RUBY_PLATFORM.include?('linux')
-  require 'glimmer-dsl-libui'
-  require_relative '../lib/worlds_menu'
-end
+require 'glimmer-dsl-libui'
+require_relative '../lib/worlds_menu'
 
 class VulkanRenderTest < Minitest::Test
   GROUND = File.expand_path('../assets/textures/aerial-grass-rock.png', __dir__)
   PLAYER = File.expand_path('../assets/sprites/player.png', __dir__)
 
   def teardown
-    return unless RUBY_PLATFORM.include?('linux') && SurviveEngine.respond_to?(:renderer_dispose)
+    return unless SurviveEngine.respond_to?(:renderer_dispose)
 
     SurviveEngine.renderer_dispose
   end
 
   def available?
-    RUBY_PLATFORM.include?('linux') && SurviveEngine.respond_to?(:renderer_available?) &&
-      SurviveEngine.renderer_available?
+    SurviveEngine.respond_to?(:renderer_available?) && SurviveEngine.renderer_available?
   end
 
   def quad(x, y, width, height, uv, color)
@@ -29,7 +27,7 @@ class VulkanRenderTest < Minitest::Test
   end
 
   def test_frame_without_initialized_renderer_returns_nil
-    skip 'Linux only' unless RUBY_PLATFORM.include?('linux')
+    skip 'Cairo renderer is unavailable' unless Platform.native_cairo?
 
     scene = [1, 0].pack('V2') + quad(0, 0, 10, 10, [0, 0, 1, 1], [1, 1, 1, 1])
     assert_nil SurviveEngine.renderer_frame(scene)
@@ -102,7 +100,7 @@ class VulkanRenderTest < Minitest::Test
   end
 
   def test_gpu_renderer_requires_draw_context
-    skip 'Linux only' unless RUBY_PLATFORM.include?('linux')
+    skip 'Cairo renderer is unavailable' unless Platform.native_cairo?
 
     menu = WorldsMenu.allocate
     menu.instance_variable_set(:@width, 80)
@@ -111,7 +109,7 @@ class VulkanRenderTest < Minitest::Test
   end
 
   def test_offscreen_cairo_surface_supports_draw_calls
-    skip 'Linux only' unless RUBY_PLATFORM.include?('linux')
+    skip 'Cairo renderer is unavailable' unless Platform.native_cairo?
 
     drawn = false
     CairoDraw.with_offscreen_surface(64, 48) do |ui_context|
@@ -123,6 +121,7 @@ class VulkanRenderTest < Minitest::Test
 
   def test_gpu_blit_reports_fps_gain_over_cpu_baseline
     skip 'Vulkan is unavailable' unless available?
+    skip 'Cairo renderer is unavailable' unless Platform.native_cairo?
 
     menu = WorldsMenu.allocate
     menu.instance_variable_set(:@width, 1300)
@@ -153,6 +152,7 @@ class VulkanRenderTest < Minitest::Test
       assert_includes label, 'FPS:'
       assert_includes label, 'кадр:'
       assert_includes label, 'GPU:'
+      assert_includes label, 'JIT:'
       assert_match(/[+-]\d+% FPS к CPU/, label)
     ensure
       menu.send(:dispose_game_textures)

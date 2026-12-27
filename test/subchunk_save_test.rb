@@ -101,6 +101,77 @@ class SubchunkSaveTest < Minitest::Test
     JSON.parse(JSON.generate(state))
   end
 
+  def test_snow_tracks_are_partitioned_by_subchunks_and_only_changed_are_written
+    with_world do |world, session, store, path|
+      state = copy(session.state)
+      state['snow'] = { 'depth' => 1.0 }
+      state['snow_tracks'] = [
+        { 'x' => 17, 'y' => 8, 'd' => 0, 'k' => 0, 't' => 10, 'o' => 0 },
+        { 'x' => 22, 'y' => 8, 'd' => 0, 'k' => 1, 't' => 11, 'o' => 1 },
+        { 'x' => 22, 'y' => 13, 'd' => 2, 'k' => 0, 't' => 12, 'o' => 0 }
+      ]
+      store.save_state(world['id'], state)
+      connection(path) do |db|
+        global = JSON.parse(db.get_first_value('SELECT state FROM game_states WHERE world_id = ?', world['id']))
+        refute global.key?('snow_tracks'), 'следы не должны писаться в глобальную строку'
+        assert_equal 1.0, global.dig('snow', 'depth')
+        marker = global.fetch(SubchunkStorage::MARKER)
+        assert marker.fetch('orders').key?('snow_tracks')
+        rows = db.execute('SELECT chunk_x, chunk_y, quadrant, payload FROM subchunks WHERE world_id = ?', world['id'])
+        containing = rows.select do |_, _, _, payload|
+          JSON.parse(Zlib::Inflate.inflate(payload)).key?('snow_tracks')
+        end
+        assert_equal [[2, 1, 0], [2, 1, 1], [2, 1, 3]].sort,
+                     containing.map { |cx, cy, quadrant, _| [cx, cy, quadrant] }.sort
+        stored = containing.flat_map do |_, _, _, payload|
+          JSON.parse(Zlib::Inflate.inflate(payload)).fetch('snow_tracks')
+        end
+        assert_equal state.fetch('snow_tracks').sort_by { |track| track.values_at('x', 'y') },
+                     stored.sort_by { |track| track.values_at('x', 'y') }
+      end
+      loaded = GameSession.new(world)
+      assert_equal state.fetch('snow_tracks'), loaded.state.fetch('snow_tracks')
+      assert_equal 1.0, loaded.state.dig('snow', 'depth')
+
+      before = nil
+      connection(path) do |db|
+        before = db.execute('SELECT chunk_x, chunk_y, quadrant, payload FROM subchunks WHERE world_id = ?', world['id'])
+                   .to_h { |cx, cy, quadrant, payload| [[cx, cy, quadrant], payload] }
+      end
+      changed = copy(loaded.state)
+      changed.fetch('snow_tracks').first['d'] = 1
+      store.save_state(world['id'], changed)
+      connection(path) do |db|
+        after = db.execute('SELECT chunk_x, chunk_y, quadrant, payload FROM subchunks WHERE world_id = ?', world['id'])
+                  .to_h { |cx, cy, quadrant, payload| [[cx, cy, quadrant], payload] }
+        changed_keys = after.keys.select { |key| before[key] != after[key] }
+        assert_equal [[2, 1, 0]], changed_keys, 'должен обновиться только подчанк изменённого следа'
+      end
+    end
+  end
+
+  def test_cached_chunk_snow_tracks_are_split_into_subchunk_rows
+    state = JSON.parse(SurviveEngine.new_game(123))
+    state['cached_chunks'] = [{
+      'x' => 2, 'y' => 1,
+      'data' => SurviveEngine.compress_chunk_data('0000000000000000'),
+      'snow_tracks' => [
+        { 'x' => 17, 'y' => 8, 'd' => 0, 'k' => 0, 't' => 5, 'o' => 1 },
+        { 'x' => 22, 'y' => 13, 'd' => 2, 'k' => 1, 't' => 6, 'o' => 0 }
+      ]
+    }]
+    global, payloads = SubchunkStorage.split(state)
+    template = global.fetch(SubchunkStorage::MARKER).fetch('cached').first
+    refute template.key?('snow_tracks')
+    rows = payloads.map { |(cx, cy, sub), payload| [cx, cy, sub, payload] }
+    restored = SubchunkStorage.join(global, rows)
+    assert_equal state.fetch('cached_chunks').first.fetch('snow_tracks'),
+                 restored.fetch('cached_chunks').first.fetch('snow_tracks')
+    parsed = payloads.transform_values { |payload| JSON.parse(Zlib::Inflate.inflate(payload)) }
+    containing = parsed.select { |_, value| value.key?('cached_snow') }.keys.sort
+    assert_equal [[2, 1, 0], [2, 1, 3]], containing
+  end
+
   def test_only_changed_quadrant_is_updated_and_negative_coordinates_work
     with_world do |world, session, store, path|
       state = copy(session.state)
@@ -169,6 +240,8 @@ class SubchunkSaveTest < Minitest::Test
       state = JSON.parse(SurviveEngine.game_action(JSON.generate(state), 'inspect'))
       state['inventory_layout'] = session.inventory_layout
       state['world_seconds'] = session.state.fetch('world_seconds')
+      state['snow'] = copy(session.state.fetch('snow'))
+      state['snow_tracks'] = copy(session.state.fetch('snow_tracks'))
       refute_empty state.fetch('cached_chunks')
       store.save_state(world['id'], state)
       assert_equal state, JSON.parse(store.load_state(world['id']))

@@ -65,13 +65,25 @@ animal_legs = {
 
 %w[left right].each do |direction|
   %w[idle walk1 walk2 graze1 graze2 hurt].each do |pose|
-    rasterize(sprites, 'animal', "animal_#{direction}_#{pose}") do |parts|
-      parts[1].attributes['d'] = animal_legs.fetch(pose) if animal_legs.key?(pose)
-      if pose.start_with?('graze')
-        (5..8).each { |i| parts[i].attributes['transform'] = "translate(0 #{pose == 'graze1' ? 8 : 15})" }
+    %w[normal sheared].each do |variant|
+      name = variant == 'normal' ? "animal_#{direction}_#{pose}" : "animal_sheared_#{direction}_#{pose}"
+      rasterize(sprites, 'animal', name) do |parts|
+        parts[1].attributes['d'] = animal_legs.fetch(pose) if animal_legs.key?(pose)
+        if pose.start_with?('graze')
+          (5..8).each { |i| parts[i].attributes['transform'] = "translate(0 #{pose == 'graze1' ? 8 : 15})" }
+        end
+        parts[3].attributes['fill'] = '#d79081' if pose == 'hurt'
+        if variant == 'sheared'
+          # Остриженная овца: розовато-серая кожа вместо шерсти, без ворсинок,
+          # тело чуть меньше и тоньше, чтобы силуэт отличался от шерстяной овцы.
+          parts[2].attributes['fill'] = '#c99580'
+          parts[3].attributes['fill'] = pose == 'hurt' ? '#dd8f80' : '#dba58f'
+          parts[3].attributes['transform'] = 'translate(78 96) scale(0.92 0.88) translate(-78 -96)'
+          parts[4].attributes['opacity'] = '0'
+          parts[5].attributes['fill'] = '#e4b7a0'
+        end
+        parts.first.parent.attributes['transform'] = 'translate(160 0) scale(-1 1)' if direction == 'left'
       end
-      parts[3].attributes['fill'] = '#d79081' if pose == 'hurt'
-      parts.first.parent.attributes['transform'] = 'translate(160 0) scale(-1 1)' if direction == 'left'
     end
   end
 end

@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'fiddle'
+require_relative 'platform'
 
 class MouseWheelListener
   GDK_SCROLL_MASK = 1 << 21
@@ -9,14 +10,21 @@ class MouseWheelListener
   GDK_SCROLL_DOWN = 1
   GDK_SCROLL_SMOOTH = 4
 
+  def self.available?
+    Platform.gtk_backend? && !Platform.gtk3_library.nil? &&
+      !Platform.gdk3_library.nil? && !Platform.gobject_library.nil?
+  end
+
   def initialize(control, on_focus_lost: nil, &on_scroll)
     raise ArgumentError, 'scroll callback is required' unless on_scroll
-    raise NotImplementedError, 'mouse wheel listener currently requires Linux GTK 3' unless RUBY_PLATFORM.include?('linux')
+
+    @enabled = self.class.available?
+    return unless @enabled
 
     @on_scroll = on_scroll
-    @gtk = Fiddle::Handle.new('libgtk-3.so.0')
-    @gdk = Fiddle::Handle.new('libgdk-3.so.0')
-    @gobject = Fiddle::Handle.new('libgobject-2.0.so.0')
+    @gtk = Fiddle::Handle.new(Platform.gtk3_library)
+    @gdk = Fiddle::Handle.new(Platform.gdk3_library)
+    @gobject = Fiddle::Handle.new(Platform.gobject_library)
     @gtk_widget_add_events = function(@gtk, 'gtk_widget_add_events', [Fiddle::TYPE_VOIDP, Fiddle::TYPE_INT], Fiddle::TYPE_VOID)
     @gdk_event_get_coords = function(@gdk, 'gdk_event_get_coords', [Fiddle::TYPE_VOIDP, Fiddle::TYPE_VOIDP, Fiddle::TYPE_VOIDP], Fiddle::TYPE_INT)
     @gdk_event_get_scroll_direction = function(@gdk, 'gdk_event_get_scroll_direction', [Fiddle::TYPE_VOIDP, Fiddle::TYPE_VOIDP], Fiddle::TYPE_INT)

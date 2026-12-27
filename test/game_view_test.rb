@@ -101,29 +101,86 @@ class GameViewTest < Minitest::Test
     assert_equal 2, canvas.redraws
   end
 
-  def test_snow_drifts_are_drawn_once_and_disappear_after_thaw
+  def test_snow_model_draws_dense_cover_in_january_and_melts_to_nothing_in_may
     menu = WorldsMenu.new
+    rects = []
     disks = []
-    leaves = []
+    menu.define_singleton_method(:fill_rectangle) do |x, y, width, height, shade, alpha|
+      rects << [x, y, width, height, shade, alpha]
+    end
     menu.define_singleton_method(:draw_disk) { |*args| disks << args }
-    menu.define_singleton_method(:draw_leaf_sprite) { |*args| leaves << args }
     clock = WorldClock.new('season' => 'Зима', 'month' => 'Январь')
     january = clock.at(clock.initial_seconds)
-    snow = Climate.at(january)[:snow]
-    menu.send(:draw_seasonal_ground, 0..15, 0..15, 0, 0, 10, january, 0, snow)
-    assert_equal 32, disks.length
-    assert disks.all? { |disk| disk[3] == [245, 249, 253] }
 
-    disks.clear
-    menu.send(:draw_seasonal_ground, 0..15, 0..15, 0, 0, 10, january, 1, snow)
-    assert_equal 32, disks.count { |disk| disk[3] == [245, 249, 253] }
-    assert_operator leaves.length, :>, 0
-
-    disks.clear
-    may = clock.at(clock.initial_seconds + 40 * WorldClock::DAY_SECONDS)
-    assert_equal 0, Climate.at(may)[:snow]
-    menu.send(:draw_seasonal_ground, 0..15, 0..15, 0, 0, 10, may, 0, Climate.at(may)[:snow])
+    # Декабрь: снега на земле нет.
+    december = clock.at(clock.initial_seconds - 40 * WorldClock::DAY_SECONDS)
+    assert_equal 0, Climate.snow_at(december)
+    menu.send(:draw_snow_model, { 'seed' => 0 }, december, 50, 0, 0, 0, 5, 0, 5)
+    assert_empty rects
     assert_empty disks
+
+    # Январь: плотный слой отдельными плитками-моделями поверх земли.
+    state = { 'seed' => 0, 'world_seconds' => clock.initial_seconds,
+              'snow' => { 'depth' => 1.0 }, 'snow_tracks' => [] }
+    menu.send(:draw_snow_model, state, january, 50, 0, 0, 0, 5, 0, 5)
+    tiles = rects.select { |rect| rect[2] == 51 && rect[3] == 51 }
+    assert_equal 36, tiles.length
+    assert tiles.all? { |rect| WorldsMenu::SNOW_TONES.include?(rect[4]) && rect[5] >= 0.9 }
+    assert_equal 36, rects.length
+    refute_empty disks, 'на плотном снегу должны быть сугробы'
+    assert disks.any? { |disk| disk[3] == WorldsMenu::SNOW_MOUND }
+    assert disks.any? { |disk| disk[3] == WorldsMenu::SNOW_EDGE_SHADE }
+
+    # Апрель: снег тает пятнами — покрытых клеток меньше.
+    rects.clear
+    state['snow'] = { 'depth' => 0.45 }
+    menu.send(:draw_snow_model, state, january, 50, 0, 0, 0, 5, 0, 5)
+    melted_tiles = rects.count { |rect| rect[2] == 51 && rect[3] == 51 }
+    assert_operator melted_tiles, :>, 0
+    assert_operator melted_tiles, :<, 36
+
+    # Май: снега нет совсем.
+    rects.clear
+    disks.clear
+    state['snow'] = { 'depth' => 0.0 }
+    menu.send(:draw_snow_model, state, january, 50, 0, 0, 0, 5, 0, 5)
+    assert_empty rects
+    assert_empty disks
+  end
+
+  def test_snow_model_draws_footprints_of_player_and_mobs_and_skips_expired
+    menu = WorldsMenu.new
+    prints = []
+    menu.define_singleton_method(:fill_rectangle) { |*args| }
+    menu.define_singleton_method(:draw_disk) { |*args| prints << args }
+    state = { 'seed' => 0, 'world_seconds' => 100, 'ticks' => 100,
+              'snow' => { 'depth' => 1.0 }, 'snow_tracks' => [
+                { 'x' => 1, 'y' => 1, 'd' => 0, 'k' => 0, 't' => 95, 'o' => 0 },
+                { 'x' => 2, 'y' => 2, 'd' => 2, 'k' => 1, 't' => 98, 'o' => 1 },
+                { 'x' => 3, 'y' => 3, 'd' => 1, 'k' => 0, 't' => -400, 'o' => 0 }
+              ] }
+    time = { season: 'Зима', season_fraction: 0.4, month: 'Январь' }
+    menu.send(:draw_snow_model, state, time, 50, 0, 0, 0, 4, 0, 4)
+    footprints = prints.select { |print| print[3] == WorldsMenu::SNOW_FOOTPRINT }
+    assert_equal 2, footprints.length
+    assert footprints.all? { |print| print[4] > 0.05 }
+    assert_operator footprints.map { |print| print[2] }.max, :>, footprints.map { |print| print[2] }.min
+
+    # GPU-путь: следы попадают в инстансы с поворотом по направлению.
+    menu.instance_variable_set(:@gpu_uvs, { '__disk' => [0.0, 0.0, 1.0, 1.0] })
+    list = []
+    menu.send(:draw_snow_model_gpu, list, state, time, 50, 0, 0, 0, 4, 0, 4)
+    refute_empty list
+    assert_equal 0, list.length % WorldsMenu::GPU_INSTANCE_FLOATS
+    entries = list.each_slice(WorldsMenu::GPU_INSTANCE_FLOATS).to_a
+    footprint_color = menu.send(:gpu_rgba, WorldsMenu::SNOW_FOOTPRINT, 0.5)
+    footprints = entries.select do |entry|
+      entry[8].between?(footprint_color[0] - 0.01, footprint_color[0] + 0.01) &&
+        entry[9].between?(footprint_color[1] - 0.01, footprint_color[1] + 0.01)
+    end
+    assert_equal 2, footprints.length, 'оба следа должны попасть в GPU-инстансы'
+    assert footprints.any? { |entry| entry[12].abs > 0.01 }
+    assert footprints.any? { |entry| entry[12].abs < 0.01 }
   end
 
   def test_falling_and_ground_leaves_use_textures
@@ -131,15 +188,15 @@ class GameViewTest < Minitest::Test
     leaves = []
     menu.define_singleton_method(:draw_leaf_sprite) { |*args| leaves << args }
     menu.define_singleton_method(:draw_disk) { |*args| flunk 'leaves should use sprites, not dots' }
-    menu.send(:draw_seasonal_ground, 0..7, 0..7, 0, 0, 50, { month: 'Октябрь' }, 0.8, 0)
+    menu.send(:draw_seasonal_ground, 0..7, 0..7, 0, 0, 50, { month: 'Октябрь' }, 0.8)
     assert leaves.all? { |leaf| WorldsMenu::LEAF_SPRITES.include?(leaf[0]) }
     assert_operator leaves.length, :>, 0
     first = leaves.dup
     leaves.clear
-    menu.send(:draw_seasonal_ground, 0..7, 0..7, 0, 0, 50, { month: 'Октябрь' }, 0.8, 0)
+    menu.send(:draw_seasonal_ground, 0..7, 0..7, 0, 0, 50, { month: 'Октябрь' }, 0.8)
     assert_equal first, leaves
     leaves.clear
-    menu.send(:draw_seasonal_ground, 0..7, 0..7, 0, 0, 50, { month: 'Декабрь' }, 0.8, 0)
+    menu.send(:draw_seasonal_ground, 0..7, 0..7, 0, 0, 50, { month: 'Декабрь' }, 0.8)
     assert leaves.all? { |leaf| leaf[0] == 'leaf_brown' }
     (WorldsMenu::LEAF_SPRITES + ['leaf_brown']).each do |sprite|
       image = ChunkyPNG::Image.from_file(WorldsMenu::SPRITE_PATHS.fetch(sprite))
@@ -163,6 +220,113 @@ class GameViewTest < Minitest::Test
     assert_equal 18, leaves.length
     assert leaves.all? { |leaf| WorldsMenu::LEAF_SPRITES.include?(leaf[0]) && leaf[5].positive? }
     assert_operator leaves.map(&:last).uniq.length, :>, 1
+  end
+
+  def test_rain_particles_are_dense_varied_and_scale_with_setting
+    menu = WorldsMenu.new
+    menu.instance_variable_set(:@width, 800)
+    menu.instance_variable_set(:@height, 600)
+    rects = []
+    menu.define_singleton_method(:fill_rectangle) do |x, y, width, height, shade, alpha|
+      rects << [x, y, width, height, shade, alpha]
+    end
+    menu.send(:draw_weather_particles, :rain, 1.0, 1.0)
+    assert_operator rects.length, :>=, 300
+    assert_operator rects.map { |r| r[0].round }.uniq.length, :>, 80
+    assert_operator rects.map { |r| r[3].round(1) }.uniq.length, :>, 8
+    assert_operator rects.map { |r| r[2].round(2) }.uniq.length, :>, 5
+    assert_equal 3, rects.map { |r| r[5] }.uniq.length
+    assert_operator rects.map { |r| r[4] }.uniq.length, :>=, 2
+    assert rects.all? { |r| r[2].between?(0.7, 2.0) && r[3].between?(2.0, 26.0) }
+
+    reduced = []
+    menu.define_singleton_method(:fill_rectangle) do |x, y, width, height, shade, alpha|
+      reduced << [x, y, width, height, shade, alpha]
+    end
+    menu.send(:draw_weather_particles, :rain, 1.0, 0.3)
+    assert_operator reduced.length, :>=, 40
+    assert_operator reduced.length, :<, rects.length
+  end
+
+  def test_snow_particles_are_dense_varied_and_drawn_through_lighting
+    menu = WorldsMenu.new
+    menu.instance_variable_set(:@width, 800)
+    menu.instance_variable_set(:@height, 600)
+    disks = []
+    menu.define_singleton_method(:draw_disk) do |x, y, radius, shade, alpha = 1.0|
+      disks << [x, y, radius, shade, alpha]
+    end
+    menu.send(:draw_weather_particles, :snow, 2.5, 1.0)
+    assert_operator disks.length, :>=, 130
+    assert_operator disks.map { |d| d[2].round(2) }.uniq.length, :>, 8
+    assert_operator disks.map { |d| d[4].round(2) }.uniq.length, :>=, 4
+    assert_operator disks.map { |d| d[0].round }.uniq.length, :>, 60
+    assert disks.all? { |d| d[2].between?(0.8, 3.2) && d[0].between?(-25, 825) && d[1].between?(-25, 625) }
+    assert disks.any? { |d| d[3] == [255, 255, 255] }, 'у крупных снежинок должно быть светлое ядро'
+
+    clock = WorldClock.new('season' => 'Зима', 'month' => 'Январь')
+    time = clock.at(clock.initial_seconds)
+    climate = Climate.at(time, 0)
+    assert_equal :snow, climate[:weather]
+    menu.define_singleton_method(:clock_data) { |_| time }
+    menu.define_singleton_method(:fill_rectangle) { |*args| }
+    menu.define_singleton_method(:rectangle) { |*, &_| }
+    lighting_disks = []
+    menu.define_singleton_method(:draw_disk) do |x, y, radius, shade, alpha = 1.0|
+      lighting_disks << [x, y, radius, shade, alpha]
+    end
+    menu.send(:draw_world_lighting, { 'seed' => 0, 'fires' => [] })
+    assert_operator lighting_disks.length, :>=, 130
+
+    small = []
+    menu.define_singleton_method(:draw_disk) { |x, y, radius, shade, alpha = 1.0| small << [x, y, radius, shade, alpha] }
+    menu.send(:draw_weather_particles, :snow, 2.5, 0.3)
+    assert_operator small.length, :>=, 12
+    assert_operator small.length, :<, disks.length
+  end
+
+  def test_snow_layer_is_cached_per_state_and_viewport
+    menu = WorldsMenu.new
+    menu.instance_variable_set(:@width, 800)
+    menu.instance_variable_set(:@height, 600)
+    time = { season: 'Зима', season_fraction: 0.4, month: 'Январь' }
+    state = { 'seed' => 0, 'world_seconds' => 100, 'snow' => { 'depth' => 1.0 },
+              'snow_tracks' => [] }
+    ops = menu.send(:cached_snow_ops, state, time, 50, 0, 0, 0, 5, 0, 5)
+    assert_same ops, menu.send(:cached_snow_ops, state, time, 50, 0, 0, 0, 5, 0, 5)
+
+    state['snow'] = { 'depth' => 0.45 }
+    melted = menu.send(:cached_snow_ops, state, time, 50, 0, 0, 0, 5, 0, 5)
+    refute_same ops, melted
+    assert_operator melted.length, :<, ops.length
+
+    menu.instance_variable_set(:@gpu_uvs, { '__disk' => [0.0, 0.0, 1.0, 1.0] })
+    layer = []
+    menu.send(:draw_snow_model_gpu, layer, state, time, 50, 0, 0, 0, 5, 0, 5)
+    cached = menu.instance_variable_get(:@snow_layer_cache)
+    again = []
+    menu.send(:draw_snow_model_gpu, again, state, time, 50, 0, 0, 0, 5, 0, 5)
+    assert_same cached[2], menu.instance_variable_get(:@snow_layer_cache)[2]
+    assert_equal layer, again
+  end
+
+  def test_batched_cairo_weather_particles_draw_without_errors
+    skip 'native Cairo is unavailable' unless Platform.native_cairo?
+
+    menu = WorldsMenu.new
+    CairoDraw.with_offscreen_surface(400, 300) do |context|
+      menu.instance_variable_set(:@draw_context, context)
+      menu.instance_variable_set(:@width, 400)
+      menu.instance_variable_set(:@height, 300)
+      calls = []
+      CairoDraw.stub(:circles, ->(*args) { calls << args }) do
+        menu.send(:draw_weather_particles, :snow, 0.0, 1.0)
+      end
+      assert_operator calls.length, :>=, 2
+      assert calls.all? { |args| args[1].is_a?(Array) && !args[1].empty? }
+      menu.send(:draw_weather_particles, :snow, 0.0, 1.0)
+      menu.send(:draw_weather_particles, :rain, 0.0, 1.0)
+    end
   end
 
   def test_ambient_redraws_are_limited_and_stop_when_paused

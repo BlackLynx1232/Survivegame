@@ -1,21 +1,81 @@
 #!/usr/bin/env bash
+# Сборка Rust-движка для Linux/macOS (для Windows см. bin/build-rust-engine.bat).
 set -euo pipefail
 
 project_root="$(cd "$(dirname "$0")/.." && pwd)"
-export PATH="/usr/bin:/bin:$PATH"
-export RUBY="/usr/bin/ruby"
+export PATH="${PATH:-/usr/bin:/bin}"
+
+cargo_bin="${CARGO:-cargo}"
+if ! command -v "$cargo_bin" >/dev/null 2>&1; then
+  echo "cargo not found: install Rust toolchain (https://rustup.rs)" >&2
+  exit 1
+fi
+
+find_cruby() {
+  local candidate
+  for candidate in \
+    "${RUBY:-}" \
+    "$(command -v ruby3.3 2>/dev/null || true)" \
+    /usr/bin/ruby /usr/local/bin/ruby \
+    "$(command -v ruby 2>/dev/null || true)"; do
+    [[ -n "$candidate" && -x "$candidate" ]] || continue
+    if [[ "$("$candidate" -e 'print RUBY_ENGINE' 2>/dev/null || true)" == "ruby" ]]; then
+      printf '%s' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+RUBY="$(find_cruby || true)"
+if [[ -z "$RUBY" ]]; then
+  echo "CRuby (MRI) not found; Rust engine needs CRuby headers, not JRuby" >&2
+  exit 1
+fi
+export RUBY
 
 if [[ -z "${LIBCLANG_PATH:-}" ]]; then
-  for candidate in "$HOME"/.local/share/swiftly/toolchains/*/usr/lib /usr/lib/llvm-*/lib; do
-    if [[ -f "$candidate/libclang.so" ]]; then
+  for candidate in \
+    "$HOME"/.local/share/swiftly/toolchains/*/usr/lib \
+    /usr/lib/llvm-*/lib \
+    /opt/homebrew/opt/llvm/lib \
+    /usr/local/opt/llvm/lib \
+    /Library/Developer/CommandLineTools/usr/lib; do
+    if [[ -f "$candidate/libclang.so" || -f "$candidate/libclang.dylib" ]]; then
       export LIBCLANG_PATH="$candidate"
       break
     fi
   done
 fi
 
-cargo build --release --manifest-path "$project_root/rust_engine/Cargo.toml"
-temporary_library="$(mktemp "$project_root/rust_engine/target/release/.survive_engine.so.XXXXXX")"
+"$cargo_bin" build --release --manifest-path "$project_root/rust_engine/Cargo.toml"
+
+target_dir="$project_root/rust_engine/target/release"
+case "$(uname -s)" in
+  Darwin)
+    source_file="$target_dir/libsurvive_engine.dylib"
+    dest_file="$target_dir/survive_engine.dylib"
+    ;;
+  *)
+    source_file="$target_dir/libsurvive_engine.so"
+    dest_file="$target_dir/survive_engine.so"
+    ;;
+esac
+
+if [[ ! -f "$source_file" ]]; then
+  echo "Built library not found: $source_file" >&2
+  exit 1
+fi
+
+temporary_library="$(mktemp "$target_dir/.survive_engine.XXXXXX")"
 trap 'rm -f "$temporary_library"' EXIT
-install -m 755 "$project_root/rust_engine/target/release/libsurvive_engine.so" "$temporary_library"
-mv -f "$temporary_library" "$project_root/rust_engine/target/release/survive_engine.so"
+cp "$source_file" "$temporary_library"
+chmod 755 "$temporary_library"
+mv -f "$temporary_library" "$dest_file"
+
+# macOS: Ruby обычно загружает .bundle, поэтому дублируем библиотеку и с этим расширением.
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  cp -f "$dest_file" "$target_dir/survive_engine.bundle"
+fi
+
+echo "Rust engine built: $dest_file"

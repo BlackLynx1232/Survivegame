@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'fiddle/import'
+require_relative 'platform'
 require_relative 'cairo_draw'
 
 class GroundTexture
@@ -166,7 +167,9 @@ class GroundTexture
   def cairo
     @cairo ||= Module.new do
       extend Fiddle::Importer
-      dlload 'libcairo.so.2'
+      library = Platform.cairo_library
+      raise 'Cairo library not found (install cairo for your OS)' unless library
+      dlload library
       extern 'void* cairo_image_surface_create_from_png(const char*)'
       extern 'void* cairo_image_surface_create(int, int, int)'
       extern 'int cairo_surface_status(void*)'

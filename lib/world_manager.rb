@@ -5,11 +5,12 @@ require 'fileutils'
 require 'securerandom'
 require 'time'
 require 'digest'
+require_relative 'platform'
 require_relative 'survive_engine'
 require_relative 'save_database'
 
 class WorldManager
-  def initialize(data_home: ENV.fetch('XDG_DATA_HOME', File.join(Dir.home, '.local', 'share')))
+  def initialize(data_home: Platform.data_home)
     @worlds_directory = File.join(data_home, 'survive', 'worlds')
     FileUtils.mkdir_p(@worlds_directory)
     @database_path = File.join(data_home, 'survive', 'worlds.sqlite3')

@@ -1,15 +1,53 @@
 #!/usr/bin/env bash
+# Запуск игры для Linux/macOS (для Windows см. bin/run.bat).
 set -euo pipefail
 
 project_root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$project_root"
 
-export PATH="/usr/bin:/bin:$PATH"
-export BUNDLE_PATH="$HOME/.local/share/gem/bundle/cruby/3.3.0"
+find_cruby() {
+  local candidate
+  for candidate in \
+    "${RUBY:-}" \
+    "$(command -v ruby3.3 2>/dev/null || true)" \
+    /usr/bin/ruby /usr/local/bin/ruby \
+    "$(command -v ruby 2>/dev/null || true)"; do
+    [[ -n "$candidate" && -x "$candidate" ]] || continue
+    if [[ "$("$candidate" -e 'print RUBY_ENGINE' 2>/dev/null || true)" == "ruby" ]]; then
+      printf '%s' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
 
-if [[ ! -f "$project_root/rust_engine/target/release/survive_engine.so" ]]; then
+if [[ -z "${RUBY:-}" ]]; then
+  RUBY="$(find_cruby || true)"
+  [[ -n "$RUBY" ]] || { echo "CRuby (MRI) not found" >&2; exit 1; }
+fi
+
+if ! ls rust_engine/target/release/survive_engine.* >/dev/null 2>&1; then
   echo "Rust engine is not built. Run: bash bin/build-rust-engine" >&2
   exit 1
 fi
 
-cd "$project_root"
-exec /usr/bin/bundle3.3 exec /usr/bin/ruby lib/main.rb
+if [[ -z "${BUNDLE_PATH:-}" ]]; then
+  # Каталог бандла использует ABI-версию Ruby (например, 3.3.0), а не 3.3.14.
+  ruby_abi="$("$RUBY" -rrbconfig -e 'print RbConfig::CONFIG["ruby_version"]' 2>/dev/null || true)"
+  for candidate in \
+    "$HOME/.local/share/gem/bundle/cruby/$ruby_abi" \
+    "$HOME/.local/share/gem/bundle/ruby/$ruby_abi"; do
+    if [[ -n "$candidate" && -d "$candidate" ]]; then
+      export BUNDLE_PATH="$candidate"
+      break
+    fi
+  done
+fi
+
+if [[ -x /usr/bin/bundle3.3 ]]; then
+  exec /usr/bin/bundle3.3 exec "$RUBY" lib/main.rb
+elif command -v bundle >/dev/null 2>&1 && [[ -f Gemfile ]]; then
+  exec bundle exec "$RUBY" lib/main.rb
+else
+  exec "$RUBY" lib/main.rb
+fi

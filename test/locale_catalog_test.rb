@@ -159,6 +159,28 @@ class LocaleCatalogTest < Minitest::Test
     assert_equal 0, settings_window.instance_variable_get(:@language_picker_offset)
   end
 
+  def test_scrolling_language_list_does_not_play_click_sound
+    settings_window = @menu.instance_variable_get(:@settings_window)
+    settings_window.define_singleton_method(:rectangle) { |*| }
+    settings_window.define_singleton_method(:draw_text) { |*args, **_options| }
+    settings_window.send(:draw_language_picker, 0, 0, 500)
+    bounds = settings_window.instance_variable_get(:@language_picker_bounds)
+    x = bounds[:x] + 30
+    y = bounds[:y] + 30
+    settings_window.instance_variable_set(:@language_picker_open, true)
+    settings_window.instance_variable_set(:@language_picker_offset, 5)
+
+    played = []
+    SoundPlayer.stub(:play, ->(*args, **options) { played << [args, options] }) do
+      settings_window.handle_mouse_wheel(x, y, -1)
+      settings_window.handle_mouse_wheel(x, y, 1)
+      @menu.instance_variable_set(:@screen, :settings)
+      @menu.handle_mouse_wheel(x, y, -1)
+    end
+    assert_equal 4, settings_window.instance_variable_get(:@language_picker_offset)
+    assert_empty played, 'прокрутка списка языков не должна создавать звук нажатия кнопок'
+  end
+
   def test_language_names_are_drawn_without_translation
     settings_window = @menu.instance_variable_get(:@settings_window)
     drawn_text = []
@@ -199,6 +221,77 @@ class LocaleCatalogTest < Minitest::Test
     @menu.handle_click(5, 5)
 
     assert_equal :main, @menu.instance_variable_get(:@screen)
+  end
+
+  def test_default_language_is_russian_and_not_spanish
+    assert_equal 'Русский', LocaleCatalog::DEFAULT_LANGUAGE
+    assert_equal 'Русский', LocaleCatalog.new.language
+    assert_equal 'Русский', SettingsManager::DEFAULTS[:language]
+    catalog = LocaleCatalog.new
+    assert_equal 'НАСТРОЙКИ', catalog.translate('НАСТРОЙКИ')
+    # Испанский доступен только при явном выборе, но не по умолчанию.
+    refute_equal 'Español', catalog.language
+  end
+
+  def test_locale_files_are_clean_native_dictionaries_without_english_mixture
+    russian = JSON.parse(File.read(File.expand_path('../locales/russian-language.json', __dir__)))
+    english = JSON.parse(File.read(File.expand_path('../locales/english-language.json', __dir__)))
+    partial = 0
+    Dir[File.expand_path('../locales/*-language.json', __dir__)].sort.each do |path|
+      name = File.basename(path)
+      dictionary = JSON.parse(File.read(path))
+      extra = dictionary.keys - russian.keys
+      assert_empty extra, "unknown keys in #{name}"
+      assert dictionary.values.all? { |value| value.is_a?(String) && !value.empty? },
+             "empty translation in #{name}"
+      partial += 1 if ![ 'russian-language.json', 'english-language.json' ].include?(name) &&
+                      dictionary.length < russian.length
+    end
+    assert_operator partial, :>=, 30, 'другие языки должны содержать только родные переводы'
+    assert_equal russian.keys.sort, english.keys.sort
+
+    # Испанский словарь полностью переведён на испанский (без английских фраз).
+    spanish = JSON.parse(File.read(File.expand_path('../locales/spanish-language.json', __dir__)))
+    assert_equal russian.keys.sort, spanish.keys.sort
+    assert_equal 'Construye tu mundo. Sobrevive a cualquier estación.',
+                 spanish['Построй свой мир. Переживи любой сезон.']
+    assert_equal 'UNA NUEVA HISTORIA COMIENZA CON UNA SOLA DECISIÓN',
+                 spanish['НОВАЯ ИСТОРИЯ НАЧИНАЕТСЯ С ОДНОГО РЕШЕНИЯ']
+    assert_equal 'No se pudo guardar la partida', spanish['Ошибка сохранения игры']
+    refute_equal english['Построй свой мир. Переживи любой сезон.'],
+                 spanish['Построй свой мир. Переживи любой сезон.']
+
+    # В неполных языках файлы содержат только родные переводы, а не английские.
+    japanese = JSON.parse(File.read(File.expand_path('../locales/japanese-language.json', __dir__)))
+    assert_equal 'メインメニュー', japanese['ГЛАВНОЕ МЕНЮ']
+    refute japanese.key?('Ошибка сохранения игры')
+
+    # Недостающие переводы подставляются из русского языка-источника, не из английского.
+    spanish_loaded = @catalog.send(:load_language, 'Español')
+    assert_equal 'MENÚ PRINCIPAL', spanish_loaded['ГЛАВНОЕ МЕНЮ']
+    assert_equal 'No se pudo guardar la partida', spanish_loaded['Ошибка сохранения игры']
+    japanese_loaded = @catalog.send(:load_language, '日本語')
+    assert_equal russian.keys.sort, japanese_loaded.keys.sort
+    assert_equal 'Ошибка сохранения игры', japanese_loaded['Ошибка сохранения игры']
+    refute_equal english['Ошибка сохранения игры'], japanese_loaded['Ошибка сохранения игры']
+
+    # Ни в одном другом языке английский текст не подставляется вместо родного/русского.
+    LocaleCatalog::LANGUAGE_FILES.each do |language, file|
+      next if %w[Русский English].include?(language)
+
+      raw = JSON.parse(File.read(File.expand_path("../locales/#{file}", __dir__)))
+      dictionary = @catalog.send(:load_language, language)
+      (russian.keys - raw.keys).each do |key|
+        assert_equal russian[key], dictionary[key], "#{language}: not russian fallback for #{key}"
+        next if english[key] == russian[key]
+
+        refute_equal english[key], dictionary[key], "#{language}: english leak for #{key}"
+      end
+    end
+
+    assert system(RbConfig.ruby, File.expand_path('../bin/check-locales', __dir__),
+                  out: File::NULL, err: File::NULL),
+           'bin/check-locales должен подтверждать чистоту файлов локализации'
   end
 
   def test_unsupported_language_is_rejected

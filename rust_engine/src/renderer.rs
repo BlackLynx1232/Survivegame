@@ -29,6 +29,43 @@ fn spirv_words(bytes: &[u8]) -> Vec<u32> {
         .collect()
 }
 
+// Универсальная загрузка Vulkan loader для Linux/BSDD, macOS (MoltenVK) и Windows.
+fn load_entry() -> Result<Entry, String> {
+    let mut candidates: Vec<&str> = Vec::new();
+    if cfg!(target_os = "windows") {
+        candidates.extend(["vulkan-1.dll", "vulkan.dll"]);
+    } else if cfg!(target_os = "macos") {
+        candidates.extend([
+            "libvulkan.1.dylib",
+            "/usr/local/lib/libvulkan.1.dylib",
+            "/opt/homebrew/lib/libvulkan.1.dylib",
+            "libvulkan.dylib",
+            "/usr/local/lib/libvulkan.dylib",
+            "/opt/homebrew/lib/libvulkan.dylib",
+        ]);
+    } else {
+        candidates.extend(["libvulkan.so.1", "libvulkan.so"]);
+    }
+    let mut last_error = None;
+    for candidate in candidates {
+        match unsafe { Entry::load_from(candidate) } {
+            Ok(entry) => return Ok(entry),
+            Err(error) => last_error = Some(error),
+        }
+    }
+    match last_error {
+        Some(error) => Err(format!("Vulkan loader not found: {error}")),
+        None => Err("Vulkan loader not found".to_owned()),
+    }
+}
+
+fn device_color_format_supported(instance: &Instance, device: vk::PhysicalDevice) -> bool {
+    let properties = unsafe { instance.get_physical_device_format_properties(device, vk::Format::B8G8R8A8_UNORM) };
+    properties
+        .optimal_tiling_features
+        .contains(vk::FormatFeatureFlags::COLOR_ATTACHMENT)
+}
+
 fn result_err(context: &str, result: vk::Result) -> String {
     format!("{context}: Vulkan error {}", result.as_raw())
 }
@@ -119,7 +156,7 @@ unsafe impl Send for Renderer {}
 impl Renderer {
     pub fn available() -> bool {
         static AVAILABLE: OnceLock<bool> = OnceLock::new();
-        *AVAILABLE.get_or_init(|| unsafe { Entry::load() }.is_ok())
+        *AVAILABLE.get_or_init(|| load_entry().is_ok())
     }
 
     pub fn create(
@@ -130,7 +167,7 @@ impl Renderer {
 ) -> Result<Self, String> {
     let width = width.clamp(16, 8192);
     let height = height.clamp(16, 8192);
-    let entry = unsafe { Entry::load() }.map_err(|error| format!("Vulkan entry: {error}"))?;
+    let entry = load_entry()?;
     let app_name = CStr::from_bytes_with_nul(b"survive\0").expect("static CStr");
     let app_info = vk::ApplicationInfo::default()
         .application_name(app_name)
@@ -142,7 +179,10 @@ impl Renderer {
 
     let devices = unsafe { instance.enumerate_physical_devices() }
         .map_err(|error| result_err("enumerate_physical_devices", error))?;
-    let mut chosen: Option<(u8, vk::PhysicalDevice, u32, vk::PhysicalDeviceProperties)> = None;
+    // Выбор адаптера без привязки к вендору (NVIDIA/AMD/Intel/Apple/llvmpipe):
+    // сначала тип устройства (дискретная > встроенная > виртуальная > CPU),
+    // затем объём локальной видеопамяти. Неподходящие устройства пропускаются.
+    let mut chosen: Option<((u8, u64), vk::PhysicalDevice, u32, vk::PhysicalDeviceProperties)> = None;
     for device in devices {
         let properties = unsafe { instance.get_physical_device_properties(device) };
         let families = unsafe { instance.get_physical_device_queue_family_properties(device) };
@@ -152,19 +192,28 @@ impl Renderer {
         else {
             continue;
         };
-        let score = match properties.device_type {
-            vk::PhysicalDeviceType::DISCRETE_GPU => 4,
-            vk::PhysicalDeviceType::INTEGRATED_GPU => 3,
-            vk::PhysicalDeviceType::VIRTUAL_GPU => 2,
-            vk::PhysicalDeviceType::CPU => 1,
+        if !device_color_format_supported(&instance, device) {
+            continue;
+        }
+        let memory = unsafe { instance.get_physical_device_memory_properties(device) };
+        let local_memory = (0..memory.memory_heap_count)
+            .filter(|&index| memory.memory_heaps[index as usize].flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL))
+            .map(|index| memory.memory_heaps[index as usize].size)
+            .max()
+            .unwrap_or(0);
+        let type_rank = match properties.device_type {
+            vk::PhysicalDeviceType::DISCRETE_GPU => 3,
+            vk::PhysicalDeviceType::INTEGRATED_GPU => 2,
+            vk::PhysicalDeviceType::VIRTUAL_GPU => 1,
             _ => 0,
         };
+        let score = (type_rank, local_memory);
         if chosen.as_ref().is_none_or(|(best, ..)| score > *best) {
             chosen = Some((score, device, queue_family as u32, properties));
         }
     }
     let (_, physical_device, queue_family, properties) =
-        chosen.ok_or_else(|| "не найдено Vulkan-устройство с графической очередью".to_owned())?;
+        chosen.ok_or_else(|| "не найдено подходящее Vulkan-устройство (графика + формат BGRA8)".to_owned())?;
     let priorities = [1.0f32];
     let queue_infos = [vk::DeviceQueueCreateInfo::default()
         .queue_family_index(queue_family)
@@ -1545,6 +1594,9 @@ pub fn stats_json() -> Result<String, String> {
         "atlas_sprites": renderer.atlas_regions.len(),
         "frames": renderer.frames,
         "device": renderer.device_name(),
+        "cpu_threads": std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1),
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
     })
     .to_string())
 }
