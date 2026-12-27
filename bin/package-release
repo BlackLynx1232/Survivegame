@@ -94,6 +94,10 @@ for item in lib assets locales test bin README.md Gemfile Gemfile.lock \
   [[ -e "$item" ]] || continue
   cp -a "$item" "$stage/"
 done
+for item in README.*.md; do
+  [[ -f "$item" ]] || continue
+  cp -a "$item" "$stage/"
+done
 rm -f "$stage/bin/package-release"
 chmod 755 "$stage/bin/run" "$stage/bin/build-rust-engine" 2>/dev/null || true
 

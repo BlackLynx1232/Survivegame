@@ -126,6 +126,24 @@ class PlatformTest < Minitest::Test
     end
   end
 
+  def test_readme_language_switcher_links_exist
+    root = File.expand_path('..', __dir__)
+    main = File.read(File.join(root, 'README.md'), encoding: 'UTF-8')
+    translations = %w[README.ru.md README.zh.md README.ja.md README.fr.md README.es.md
+                      README.de.md README.it.md README.pl.md README.ko.md README.ar.md]
+    translations.each do |file|
+      path = File.join(root, file)
+      assert File.file?(path), "missing #{file}"
+      assert_includes main, "(#{file})"
+      content = File.read(path, encoding: 'UTF-8')
+      assert content.valid_encoding?, "invalid encoding in #{file}"
+      assert_includes content, '](README.md)'
+    end
+    %w[🇬🇧 🇷🇺 🇨🇳 🇯🇵 🇫🇷 🇪🇸 🇩🇪 🇮🇹 🇵🇱 🇰🇷 🇸🇦].each do |flag|
+      assert_includes main, flag, "missing flag #{flag} in README.md"
+    end
+  end
+
   def test_platform_test_helpers_do_not_leak_developer_paths
     script = File.expand_path('../bin/package-release', __dir__)
     assert File.file?(script), 'bin/package-release должен существовать'

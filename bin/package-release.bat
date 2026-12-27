@@ -48,6 +48,7 @@ for %%D in (lib assets locales test) do (
 for %%F in (README.md Gemfile Gemfile.lock Game.png Survive.png Survive-menu.png Survive-small.png) do (
   if exist "%ROOT%\%%F" copy /Y "%ROOT%\%%F" "%STAGE%\" >nul
 )
+for %%F in ("%ROOT%\README.*.md") do copy /Y "%%~fF" "%STAGE%\" >nul
 for %%F in (run run.bat build-rust-engine build-rust-engine.bat check-locales) do (
   if exist "%ROOT%\bin\%%F" copy /Y "%ROOT%\bin\%%F" "%STAGE%\bin\" >nul
 )

@@ -1,0 +1,264 @@
+# Survive (Beta)
+
+🌐 [🇬🇧 English](README.md) · [🇷🇺 Русский](README.ru.md) · [🇨🇳 中文](README.zh.md) · [🇯🇵 日本語](README.ja.md) · [🇫🇷 Français](README.fr.md) · **🇪🇸 Español** · [🇩🇪 Deutsch](README.de.md) · [🇮🇹 Italiano](README.it.md) · [🇵🇱 Polski](README.pl.md) · [🇰🇷 한국어](README.ko.md) · [🇸🇦 العربية](README.ar.md)
+
+> Traducción al español de la documentación inglesa. Los comandos, rutas y nombres de archivo no se traducen.
+
+## Índice
+
+- [Inicio rápido](#inicio-rápido)
+- [Paquetes portátiles](#paquetes-portátiles)
+- [Controles](#controles)
+- [Jugabilidad](#jugabilidad)
+- [Guardado y persistencia](#guardado-y-persistencia)
+- [Renderizado y rendimiento](#renderizado-y-rendimiento)
+- [Ajustes y localización](#ajustes-y-localización)
+- [Soporte de plataformas](#soporte-de-plataformas)
+- [Desarrollo](#desarrollo)
+- [Variables de entorno](#variables-de-entorno)
+
+## Inicio rápido
+
+**Requisitos**
+
+- **CRuby 3.3** (MRI), sin JRuby ni Java.
+- **Motor Rust**: incluido para Linux x86_64 en `vendor/linux-x86_64/survive_engine.so` o compilado localmente.
+- **Python 3** (opcional): entrena en segundo plano el modelo de navegación de mobs.
+- **Vulkan** (opcional): renderizado del mundo en GPU.
+- **GTK3 + Cairo** (Linux/BSD): ruta nativa de dibujo Cairo.
+
+**Ejecutar**
+
+```sh
+bash bin/run          # Linux / macOS
+bin\run.bat           # Windows
+```
+
+El lanzador busca CRuby, usa el motor de `rust_engine/target/release/` o uno precompilado de `vendor/<os>-<arch>/` e instala las gemas que falten con Bundler. Biblioteca: `survive_engine.so`, `survive_engine.dylib`/`.bundle`, `survive_engine.dll`.
+
+**Compilar el motor**
+
+```sh
+bash bin/build-rust-engine        # Linux / macOS
+bin\build-rust-engine.bat         # Windows
+```
+
+Requiere Rust (`cargo`), compilador/enlazador C (`build-essential` en Ubuntu/Debian, Xcode CLI tools en macOS, Visual Studio C++ tools en Windows), cabeceras de CRuby y `libclang` (`LIBCLANG_PATH` si está fuera de la ruta estándar). El script elige CRuby explícitamente, usa otro enlazador si falta `cc`, reasigna rutas de compilación a `/build` (sin rutas personales en el binario) y muestra instrucciones si falta un compilador.
+
+**Instalar gemas Ruby**
+
+```sh
+bundle install
+PATH="/usr/bin:/bin:$PATH" BUNDLE_PATH="$HOME/.local/share/gem/bundle/cruby/3.3.0" \
+  /usr/bin/bundle3.3 install
+```
+
+## Paquetes portátiles
+
+```sh
+bash bin/package-release           # Linux / macOS
+bin\package-release.bat            # Windows
+```
+
+Resultado:
+
+- `dist/SurviveGame-<os>-<arch>/` — carpeta lista para copiar;
+- `dist/SurviveGame-<os>-<arch>.tar.gz` y `.zip` (Linux/macOS);
+- `dist/SurviveGame-windows-<arch>/` y `.zip` (Windows).
+
+El paquete incluye la aplicación (`lib`, `assets`, `locales`, `bin`, tests, README, Gemfile), fuentes Rust, motor precompilado en `vendor/<os>-<arch>/` y gemas Ruby en `vendor/gems/`. Se excluyen carpetas de IDE (`.idea`, `.dsh`, `.vscode`, `.gigacode`, `.run`) y `rust_engine/target`; el script limpia las extensiones nativas y falla si queda alguna ruta del directorio personal del desarrollador. Descomprímelo en cualquier lugar y ejecuta `bash bin/run` (o `bin\run.bat`).
+
+Los paquetes son específicos de plataforma (motor y gemas nativas se compilan para el SO/arquitectura y ABI de Ruby de destino): en Linux/macOS ejecuta `bash bin/package-release`; en Windows, `bin\package-release.bat` reúne `vendor\windows-<arch>\survive_engine.dll` y las gemas de Windows y crea el ZIP con PowerShell.
+
+## Controles
+
+| Acción | Tecla |
+| --- | --- |
+| Moverse (incluye diagonales) | `WASD` o flechas |
+| Correr | Mantener `Alt` |
+| Recolectar / atacar / usar objeto | Clic izquierdo en objeto o mob cercano |
+| Colocar / encender / cocinar / embarcar / comer | Clic derecho (mantener sobre el jugador para comer) |
+| Abrir inventario | `E` |
+| Seleccionar hotbar | Clic o `1`–`9` |
+| Comer la comida seleccionada | `F` |
+| Recolectar arbusto / minar piedra cercana | `I` |
+| Crear un hacha con los recursos disponibles | `C` |
+| Superposición de estadísticas (FPS, GPU, JIT) | `F3` |
+| Pausa / controles / lista de mundos | `Escape` |
+
+Las teclas se reasignan en el menú de pausa (elige una acción y pulsa una letra latina o dígito; `Escape` cancela). Si la tecla ya está asignada, se intercambian. Las flechas siempre sirven para moverse. Archivo: `$XDG_CONFIG_HOME/survive/controls.json` (o `~/.config/survive/controls.json`).
+
+## Jugabilidad
+
+### Mundos y modos
+
+- **Creación**: estación, mes, hora, duraciones de día/estación, tipo de mundo, densidad de recursos y mobs, modo, dificultad, estructuras iniciales (fogatas apagadas), cofre extra, conservar inventario al morir y nombre del mundo.
+- **Modos**: Supervivencia, Creativo y Aventura. En Creativo salud y hambre siempre llenas, sin inanición ni ahogamiento ni daño climático, barras ocultas (aún sin inventario infinito). En Aventura no se recolecta ni caza, pero se permite autodefensa.
+- **Semilla y generación**: la semilla determina terreno y recursos; mundos con la misma semilla tienen ID distintos. Rust genera chunks 8×8 en paralelo, mantiene una ventana activa 5×5 (hasta 256 chunks en caché); coordenadas ±1 000 000 000. El mapa jugable aún no coincide con la vista previa PNG.
+- **Lista de mundos**: SQLite `$XDG_DATA_HOME/survive/worlds.sqlite3` (o `~/.local/share/survive/worlds.sqlite3`). Borrar un mundo elimina estado, subchunks y vistas previas y compacta la base.
+
+### Recolección, animales y comida
+
+- Arbusto: 1 clic da bayas; árbol: 5 clics dan madera y manzana; piedra: 5 clics (2 con pico). El progreso se guarda.
+- El mineral de hierro da 2 piedras y 1 hierro; el pico de hierro mina en 1 golpe. Hacha y pico también aumentan el daño contra animales.
+- Los animales pacíficos se mueven una vez por segundo, pastan y huyen al ser atacados. 3 clics dan carne cruda; las tijeras dan lana. Carne cruda: 8 de hambre; cocida: 25.
+- Comer también cura proporcionalmente al hambre restaurada. Con hambre ≥ 50 y temperatura corporal segura, la salud se regenera lentamente.
+- El hambre baja 1 cada 40 acciones exitosas (incluido caminar); la inanición reduce la salud.
+
+### Inventario y creación
+
+`E` abre un panel triple: libro de recetas, rejilla 3×3 + inventario, panel de personaje (sprite, mano secundaria «ВТОРАЯ РУКА», cuatro ranuras de armadura «БРОНЯ»: casco, peto, pantalones, botas).
+
+- Clic izquierdo: coger, colocar, combinar o intercambiar; clic derecho: mitad de pila o un objeto; arrastrar con el izquierdo pulsado.
+- Mantener clic derecho y moverse coloca un objeto en cada ranura elegible.
+- El resultado se mueve como una pila normal (requiere cursor vacío); las recetas se pueden desplazar e invertir.
+- Objetos únicos (herramientas, mechero, tijeras, piezas de armadura): solo una unidad. Cada ranura de armadura acepta solo su pieza.
+- Inventario, mano secundaria, rejilla, selección y cursor se guardan. Los diseños antiguos migran (`wool_armor` antiguo → peto).
+
+Recetas básicas (rejilla 3×3; cada símbolo consume un objeto):
+
+```text
+Stone axe (1 axe)      Stone pickaxe (1 pickaxe)    Iron versions
+stone stone .          stone stone stone            replace stone with iron
+wood  wood  .          .     wood  .                 in the same pattern
+.     wood  .          .     wood  .
+```
+
+```text
+Planks (4)      Campfire (1)          Lighter (1)    Oar (1)          Boat (1)
+wood  .  .      stone . stone         stone  .  .    .  planks .      oar    .  .
+.     .  .      .     .     .         planks .  .    .  planks .      planks .  planks
+.     .  .      planks planks planks  .      .  .    .  .      .      planks planks planks
+```
+
+Aún no hay mesa de trabajo separada. Crear el bote consume el remo: fabrique otro para dirigirlo.
+
+### Tijeras, lana y armadura
+
+```text
+Iron shears (1, 2 iron ingots):
+. . iron
+. iron .
+. . .
+```
+
+Selecciona las tijeras en la hotbar y haz clic izquierdo en una oveja adyacente: da 1–3 lana, asusta al animal sin matarlo, lo marca como esquilado y cambia su sprite (piel rosada, cuerpo más fino, sin lana). Al minuto (60 ticks) la lana vuelve a crecer; el temporizador se guarda con el animal y la caché del chunk.
+
+La armadura de lana es un conjunto de 4 piezas (patrones estilo Minecraft):
+
+| Pieza | Coste | Patrón |
+| --- | --- | --- |
+| Casco | 5 lana | `XXX / X.X` |
+| Peto | 8 lana | `X.X / XXX / XXX` |
+| Pantalones | 7 lana | `XXX / X.X / X.X` |
+| Botas | 4 lana | `X.X / X.X` |
+
+Conjunto completo: 24 lana. Cada pieza es única, solo cabe en su ranura y se guarda.
+
+### Fogatas, botes y viaje
+
+- Coloca una fogata con clic derecho en una casilla libre adyacente. El mechero la enciende; la carne cruda inicia la cocción, lista a los 5 s y se recoge con clic derecho. La cocción avanza solo en un chunk activo cercano al jugador.
+- La exploración genera ríos, lagos y océanos de forma determinista. Los ríos se cruzan a pie; en lagos/océanos se pierden 5 de salud por segundo sin bote. La pausa detiene el daño.
+- Coloca el bote con clic derecho en agua adyacente, clic derecho sobre él para embarcar, teclas de movimiento para remar y clic derecho sobre el jugador para desembarcar en una orilla libre. El agua congelada evita ahogarse y ralentiza la marcha un 80 %; el bote mantiene sus controles.
+
+### Mobs y navegación
+
+- Zombis, esqueletos, arañas y vampiros aparecen de noche, persiguen y atacan cuerpo a cuerpo. Los vampiros son los más fuertes; zombis y esqueletos los más débiles. La dificultad cambia el daño; la dificultad pacífica impide hostiles. Desaparecen al amanecer o si se alejan.
+- Solo aparecen en casillas de tierra visibles y libres en chunks activos, a 3 casillas o más del jugador. Animales: como mucho uno cada 10 s (límite 8/12/16); hostiles: límite 4/6/8, intervalo 8/5/3 s.
+- Las decisiones de mobs vienen de un pequeño módulo C11 (esquiva local, sin pathfinding global), validado por Rust. Sprites 2D direccionales originales (andar, atacar, dañado, muerte).
+- Un proceso Python 3 en segundo plano entrena un modelo de navegación compartido (mapas 5×5, etiquetas Dijkstra, perceptrón promediado). Pesos en `$XDG_CACHE_HOME/survive/navigation` (o `~/.cache/survive/navigation`) con bloqueo exclusivo, reemplazo atómico y SHA-256 del script. Rust da una vista 9×9, C busca celdas alcanzables y el clasificador elige rutas de igual coste. Sin modelo se mantiene la política anterior. Ver `rust_engine/native/NAVIGATION.md`.
+
+### Estaciones, clima y temperatura
+
+- **Reloj**: un día dura 4 minutos; estación por defecto 30 días (3 meses); las duraciones de las partes del día son pesos que cambian suavemente con la estación (mañana en primavera, día en verano, tarde en otoño, noche en invierno). Reloj, calendario y año (avanza el 1 de enero) se guardan. La pausa detiene el mundo; animales y cocina siguen con el inventario abierto.
+- **Follaje y precipitación**: cada árbol tiene un color otoñal fijo (amarillo, naranja o rojo). Lluvia frecuente en marzo–abril; nieva en diciembre y enero, no en febrero. El clima es determinista según semilla y día.
+- **Nieve**: en diciembre la nieve cae pero no cuaja; en enero–febrero hay una capa densa (se acumula con las nevadas de enero); en marzo–abril se derrite activamente (más rápido con lluvia); en mayo desaparece. La nieve es una capa geométrica aparte (losetas azul claro, montículos sombreados, huellas del jugador, animales y hostiles); las huellas se desvanecen y desaparecen con el deshielo.
+- **Temperatura**: aire y cuerpo varían de -35 °C a mediados de enero a 45 °C a mediados de julio. Tras 15 s por debajo de 0 °C o por encima de 35 °C, el jugador recibe 2 de daño cada 5 s; Creativo es inmune.
+- **Armadura de lana**: cada pieza siempre añade calor (casco +5 °C, peto +10 °C, pantalones +7 °C, botas +3 °C). Conjunto completo: +25 °C y suelo de confort +5 °C; la velocidad de calentamiento crece con el conjunto. El bono se aplica a cualquier temperatura: fuera de heladas la armadura sobrecalienta por encima de +35 °C y causa daño; al quitarla el cuerpo se enfría. No hay refugios.
+- **Partículas**: lluvia en densas franjas diagonales multicapa con longitud, velocidad y opacidad variables; nieve en copos superpuestos de distintos tamaños con vaivén y núcleo brillante en los cercanos. La densidad escala con el área de la ventana y el ajuste «Частицы» y se dibuja en unos pocos rellenos de trazado Cairo.
+- **Sombras del sol**: salida al este, arco por el sur, puesta al oeste; más altas en verano (≈60° en julio) y más bajas en invierno (≈30° en enero). Se desvanecen cerca del horizonte, no se superponen y desaparecen de noche.
+
+## Guardado y persistencia
+
+- **Escritura en segundo plano**: cada cambio encola una instantánea a SQLite; las pendientes se fusionan. «Сохранить и выйти» y cerrar la ventana esperan la última instantánea. Si falla el guardado, el juego pausa y ofrece reintentar.
+- **Chunks**: un chunk 8×8 se guarda como cuatro filas de subchunks 4×4; solo las filas cambiadas se escriben en una transacción. Campos (entities, hostiles, mining, fires, boats, drops, water, shoreline, huellas de nieve activas) se dividen por subchunk, se ordenan con un marcador y se comprimen con zlib.
+- **Caché Rust**: entidades/minería/huellas activas viven en el motor; al salir de la ventana 5×5 el chunk se empaqueta en caché comprimida (con `animals`, `iron_ore`, `tree_colors`, `snow_tracks`). La caché también se divide en subchunks, por lo que solo se reescriben las partes cambiadas.
+- **Migraciones**: las partidas antiguas migran al cargar (mano secundaria y armadura, antiguo `wool_armor`, capa de nieve y huellas); `world.json`/`game-state.json` antiguos se importan a SQLite y se conservan como respaldo.
+- **Muerte**: «Возродиться» devuelve cerca del spawn con salud y hambre llenas. Por defecto el inventario cae en el lugar y se recoge desde la misma casilla o una adyacente (hace falta espacio para todo el lote, los objetos únicos no se duplican). La casilla «Сохранять инвентарь» desactiva la caída; se ajusta al crear o con «Редактировать».
+
+## Renderizado y rendimiento
+
+- **Ruta Vulkan** (Linux/BSD con GTK+Cairo y Vulkan): suelo, agua/orilla/hielo y sprites se envían como quads instanciados, se renderizan fuera de pantalla y se vuelcan con una sola llamada Cairo. UV del atlas y capas estáticas en caché, memoria de frame reutilizada, capa de nieve en caché por estado/viewport.
+- **Alternativa**: Cairo/Glimmer en macOS/Windows o sin Vulkan; la jugabilidad no cambia.
+- **Culling**: Rust devuelve índices conservadores de entidades/objetos visibles; en GTK/Cairo una segunda pasada omite objetos totalmente cubiertos por píxeles opacos (caché alfa PNG, orden de dibujo y animaciones; el jugador siempre se conserva). Solo se filtra el dibujo.
+- **Mediciones**: rendimiento CPU ≈5× la base (`bin/bench-cpu`); frame GPU ≈2,5× más rápido que la ruta Cairo (`bin/bench-frame`: Vulkan 0,77 ms + 1,00 ms volcado frente a Cairo 2,48 ms).
+- **Estadísticas**: ocultas por defecto, `F3` las alterna: FPS de redibujado, tiempo de frame suavizado, tiempo GPU y ganancia de FPS frente a CPU, estado JIT (YJIT/RJIT o intérprete) y FPS del motor.
+- **Animación**: temporizador hasta 30 Hz; pantallas estáticas o en pausa no se redibujan continuamente; clima y hojas hasta 15 Hz. El JIT se activa de forma perezosa tras abrir un mundo (`SURVIVE_JIT=0` para desactivar).
+- **Recursos**: texturas, superficies Cairo y sprites se liberan al salir de un mundo; los procesos de sonido se separan y detienen al cerrar el juego.
+
+## Ajustes y localización
+
+La ventana de ajustes (`lib/settings_window.rb`) incluye General, Gráficos, Audio, Controles, Idioma y Accesibilidad. `lib/settings_manager.rb` guarda los valores en `$XDG_CONFIG_HOME/survive/settings.json` (o el directorio de plataforma) y los aplica al instante: pantalla completa, consejos, pausa al perder foco, distancia de dibujado, partículas («Минимум»/«Уменьшено»/«Все»), iluminación suave, volúmenes, sensibilidad, invertir ratón, salto automático, subtítulos, alto contraste, vibración de pantalla e idioma.
+
+- **41 idiomas** en `locales/*-language.json`, con los nombres siempre en su propia escritura.
+- El idioma por defecto es el ruso; el juego nunca cambia solo a español ni a otro idioma.
+- Los archivos contienen solo traducciones nativas; las claves faltantes recurren al diccionario ruso (el inglés tiene su diccionario completo), así que el inglés no se filtra a otros idiomas. Validación: `ruby bin/check-locales`.
+- Efectos y ambientes reproducidos por `lib/sound_player.rb` mediante el backend de audio de la plataforma.
+
+## Soporte de plataformas
+
+`lib/platform.rb` aísla la detección de SO, búsqueda de bibliotecas (`.so`/`.dylib`/`.dll`, Homebrew), carpetas de configuración/datos/caché, búsqueda de ejecutables, backends de audio y nombre del motor.
+
+- **Linux/BSD**: ruta nativa GTK/Cairo si hay Cairo; icono `Game.png` y entrada de escritorio Wayland registrados automáticamente.
+- **macOS/Windows**: ruta Glimmer/LibUI. Lanzadores `bin/run` / `bin/run.bat`; compilación `bin/build-rust-engine` / `.bat`; empaquetado `bin/package-release` / `.bat`.
+- Iconos: PNG emoji transparentes dibujados por Cairo en GTK o con `image` de Glimmer en otras plataformas.
+
+## Desarrollo
+
+```text
+lib/          código Ruby del juego (sesión, inventario, render, menús, ajustes)
+locales/      diccionarios JSON de localización
+assets/       sprites, iconos, sonidos, texturas de suelo
+rust_engine/  motor Rust (lógica, chunks, visibilidad, renderizador Vulkan)
+bin/          lanzadores, compilación/empaquetado, benchmarks, generadores
+test/         suites Minitest (Ruby) y pruebas Python de navegación
+```
+
+**Compilación y pruebas**
+
+```sh
+bash bin/build-rust-engine
+PATH="/usr/bin:/bin:$PATH" RUBY=/usr/bin/ruby \
+  cargo test --release --manifest-path rust_engine/Cargo.toml
+
+bash bin/check-locales
+GEM_PATH="$HOME/.local/share/gem/ruby/3.3.0:$HOME/.local/share/gem/bundle/ruby/3.3.0" \
+  /usr/bin/ruby test/shearing_armor_test.rb
+
+/usr/bin/ruby bin/bench-cpu
+/usr/bin/ruby bin/bench-frame
+python3 test/mob_navigation_test.py
+```
+
+Cada `test/*_test.rb` es una suite Minitest independiente. En CRuby sin YJIT/RJIT las utilidades JIT usan el intérprete y todas las pruebas pasan.
+
+**Regenerar recursos**
+
+- `ruby bin/build-animation-frames` — fotogramas de jugador, animales y ovejas esquiladas `animal_sheared_*` (ImageMagick).
+- `ruby bin/build-leaf-sprites` — hojas (ImageMagick).
+- `ruby bin/build-season-sprites` — árboles estacionales (ChunkyPNG + ImageMagick).
+- `ruby bin/build-hostile-sprites` — fotogramas de hostiles (ChunkyPNG).
+
+Los sprites de personaje, animales, objetos e ítems son ilustraciones 2D originales. El suelo usa la textura redimensionada [Aerial Grass Rock](https://polyhaven.com/a/aerial_grass_rock) de Poly Haven ([CC0](https://polyhaven.com/license)).
+
+## Variables de entorno
+
+| Variable | Uso |
+| --- | --- |
+| `SURVIVE_JIT=0` | Desactivar la activación perezosa de YJIT/RJIT |
+| `SURVIVE_STARTUP_TIMING=1` | Imprimir tiempos de carga Ruby / ventana / primer frame |
+| `LIBCLANG_PATH` | Ruta de `libclang` al compilar el motor |
+| `RUBY`, `CARGO`, `CC`, `CXX` | Sobrescribir herramientas de los scripts |
+| `BUNDLE_PATH` | Sobrescribir la carpeta de gemas de Bundler |
+| `RAYON_NUM_THREADS` | Limitar hilos de Rayon |
+| `WAYLAND_DISPLAY` | Detectado en Linux para la ruta de ventana/icono Wayland |
