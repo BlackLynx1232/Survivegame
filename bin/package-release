@@ -76,7 +76,8 @@ for candidate in \
   "${BUNDLE_PATH:-}" \
   "$project_root/vendor/gems" \
   "$HOME/.local/share/gem/bundle/cruby/$ruby_abi" \
-  "$HOME/.local/share/gem/bundle/ruby/$ruby_abi"; do
+  "$HOME/.local/share/gem/bundle/ruby/$ruby_abi" \
+  "$HOME/.gem/ruby/$ruby_abi"; do
   if [[ -n "$candidate" && -d "$candidate/gems" && -d "$candidate/specifications" ]]; then
     gems_source="$candidate"
     break
@@ -107,6 +108,9 @@ done
 mkdir -p "$stage/vendor/${os_tag}-${arch}"
 cp -a "$engine_source" "$stage/vendor/${os_tag}-${arch}/$engine_name"
 chmod 755 "$stage/vendor/${os_tag}-${arch}/$engine_name"
+if [[ "$os_tag" == "macos" && -f "${engine_source%.dylib}.bundle" ]]; then
+  cp -a "${engine_source%.dylib}.bundle" "$stage/vendor/${os_tag}-${arch}/survive_engine.bundle"
+fi
 
 # Переносимый комплект Ruby-гемов.
 mkdir -p "$stage/vendor/gems"
@@ -122,6 +126,19 @@ else
   fi
   [[ -n "$bundle_bin" ]] || { echo "Bundler not found; install gem dependencies first." >&2; exit 1; }
   BUNDLE_PATH="$stage/vendor/gems" "$bundle_bin" install
+fi
+
+# Bundler может положить гемы в vendor/gems/ruby/<abi>/ — поднимаем наверх,
+# чтобы лаунчер и Windows-скрипт видели единый формат vendor/gems/gems.
+if [[ ! -d "$stage/vendor/gems/gems" && -d "$stage/vendor/gems/ruby/$ruby_abi/gems" ]]; then
+  nested="$stage/vendor/gems/ruby/$ruby_abi"
+  cp -a "$nested/." "$stage/vendor/gems/"
+  rm -rf "$nested"
+  rmdir "$stage/vendor/gems/ruby" 2>/dev/null || true
+fi
+if [[ ! -d "$stage/vendor/gems/gems" || ! -d "$stage/vendor/gems/specifications" ]]; then
+  echo "Ruby gems bundle has unexpected layout: $stage/vendor/gems" >&2
+  exit 1
 fi
 
 # Чистим кэш/документацию/логи сборки, где могут оставаться абсолютные пути,

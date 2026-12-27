@@ -71,12 +71,19 @@ if [[ ! -f "$engine_dir/$engine_name" ]]; then
 fi
 
 BUNDLE_CMD=""
-if [[ -d "$project_root/vendor/gems" ]]; then
+gems_dir="$project_root/vendor/gems"
+if [[ ! -d "$gems_dir/gems" ]]; then
+  ruby_abi="$("$RUBY" -rrbconfig -e 'print RbConfig::CONFIG["ruby_version"]' 2>/dev/null || true)"
+  if [[ -n "$ruby_abi" && -d "$gems_dir/ruby/$ruby_abi/gems" ]]; then
+    gems_dir="$gems_dir/ruby/$ruby_abi"
+  fi
+fi
+if [[ -d "$gems_dir/gems" && -d "$gems_dir/specifications" ]]; then
   # Переносимая папка: используем Ruby-гемы из комплекта и не зависим от
   # ~/.local/share/gem и установленного Bundler.
-  export GEM_HOME="$project_root/vendor/gems"
-  export GEM_PATH="$project_root/vendor/gems${GEM_PATH:+:$GEM_PATH}"
-  export BUNDLE_PATH="$project_root/vendor/gems"
+  export GEM_HOME="$gems_dir"
+  export GEM_PATH="$gems_dir${GEM_PATH:+:$GEM_PATH}"
+  export BUNDLE_PATH="$gems_dir"
   exec "$RUBY" lib/main.rb
 fi
 

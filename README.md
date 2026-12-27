@@ -508,6 +508,24 @@ Windows if packaged there) uses the bundled gems and prebuilt engine directly,
 so it does not depend on `~/.local/share/gem`, Bundler, Rust or a C compiler on
 the target PC with the same OS/architecture and Ruby ABI.
 
+The package must be built on the target OS/architecture because the engine
+binary and native Ruby extensions are platform-specific:
+
+- **Linux / macOS**: install gems once (`bundle install`, or just run the game
+  with `bash bin/run`) and run `bash bin/package-release`; on macOS it also
+  copies both `survive_engine.dylib` and `survive_engine.bundle` and finds gems
+  installed by Bundler or in `~/.gem/ruby/<abi>`.
+- **Windows**: run `bin\build-rust-engine.bat` if the engine is not built yet,
+  then `bin\package-release.bat` — it creates
+  `dist\SurviveGame-windows-<arch>\` and `dist\SurviveGame-windows-<arch>.zip`
+  (PowerShell `Compress-Archive`), copying `vendor\windows-<arch>\survive_engine.dll`
+  and Windows gems into `vendor\gems\`; inside the package `bin\run.bat` launches
+  the game without Bundler/Rust/Visual Studio tools.
+
+A Linux-made package contains Linux `.so` and Linux gems, so send Windows and
+macOS packages built on those systems (or via CI) rather than copying the Linux
+folder.
+
 The launcher (`bin/run` for Linux/macOS, `bin/run.bat` for Windows) finds a
 CRuby interpreter, uses the built engine or a matching prebuilt one from
 `vendor/<os>-<arch>/` (building automatically when missing and possible), and

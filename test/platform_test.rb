@@ -103,7 +103,8 @@ class PlatformTest < Minitest::Test
     Dir.mktmpdir do |dir|
       FileUtils.mkdir_p(File.join(dir, 'bin'))
       FileUtils.mkdir_p(File.join(dir, 'lib'))
-      FileUtils.mkdir_p(File.join(dir, 'vendor', 'gems'))
+      FileUtils.mkdir_p(File.join(dir, 'vendor', 'gems', 'gems'))
+      FileUtils.mkdir_p(File.join(dir, 'vendor', 'gems', 'specifications'))
       vendor_dir = File.join(dir, 'vendor', Platform.engine_vendor_tag)
       FileUtils.mkdir_p(vendor_dir)
       launcher = File.join(dir, 'bin', 'run')
