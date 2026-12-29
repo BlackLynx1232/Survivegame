@@ -97,4 +97,21 @@ class MobScenarioTest < Minitest::Test
     assert_equal 'zombie_right_hurt', scenario.mob_sprite(zombie, 1.1)
     assert_equal 'animal_right_idle', scenario.mob_sprite(animal, 1.1)
   end
+
+  # Раньше левые кадры врагов получались перевёрнутыми вверх ногами:
+  # ChunkyPNG#flip_horizontally отражает по горизонтальной оси (меняет строки).
+  def test_hostile_left_frames_are_horizontal_mirrors_and_never_upside_down
+    require 'chunky_png'
+    directory = File.expand_path('../assets/sprites', __dir__)
+    %w[zombie skeleton spider vampire].each do |kind|
+      %w[idle walk1 walk2 attack hurt death].each do |pose|
+        right = ChunkyPNG::Image.from_file(File.join(directory, "#{kind}_right_#{pose}.png"))
+        left = ChunkyPNG::Image.from_file(File.join(directory, "#{kind}_left_#{pose}.png"))
+        assert_equal right.flip_vertically.pixels, left.pixels,
+                     "#{kind}_left_#{pose} должен быть зеркалом #{kind}_right_#{pose}"
+        refute_equal right.flip_horizontally.pixels, left.pixels,
+                     "#{kind}_left_#{pose} не должен быть перевёрнут вверх ногами"
+      end
+    end
+  end
 end

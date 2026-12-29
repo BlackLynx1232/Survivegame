@@ -307,5 +307,15 @@
   "Создан каменный топор: теперь дерево даёт больше древесины.": "Crafted a stone axe: trees now yield more wood.",
   "Для топора нужны 3 древесины и 2 камня.": "The axe requires 3 wood and 2 stone.",
   "Рекомендуемые настройки баланса": "Recommended balanced settings",
-  "Нормальная сложность поможет развивать персонажа при сопротивлении окружения. Режим выживания подойдёт тем, кто хочет не только строить, но и исследовать мир. Осень и сентябрь дают комфортный старт с разнообразием ресурсов, а утро оставляет время освоиться, построить убежище и защититься от монстров.": "Normal difficulty lets you develop your character while the world offers a fair challenge. Survival mode is for players who want to do more than build: explore and stay alive. Autumn and September provide a comfortable start with abundant resources, while morning gives you time to get settled, build shelter, and prepare for monsters."
+  "Нормальная сложность поможет развивать персонажа при сопротивлении окружения. Режим выживания подойдёт тем, кто хочет не только строить, но и исследовать мир. Осень и сентябрь дают комфортный старт с разнообразием ресурсов, а утро оставляет время освоиться, построить убежище и защититься от монстров.": "Normal difficulty lets you develop your character while the world offers a fair challenge. Survival mode is for players who want to do more than build: explore and stay alive. Autumn and September provide a comfortable start with abundant resources, while morning gives you time to get settled, build shelter, and prepare for monsters.",
+  "Уголь": "Coal",
+  "Факел": "Torch",
+  "Добыт уголь.": "Coal mined.",
+  "Костёр зажжён.": "Campfire lit.",
+  "Костёр потушен.": "Campfire extinguished.",
+  "Палатка": "Tent",
+  "Палатка собрана.": "Tent packed up.",
+  "Вы забрались в палатку.": "You climbed into the tent.",
+  "Вы проснулись утром.": "You woke up in the morning.",
+  "Z — зум, колесо мыши — приближение и отдаление.": "Z — zoom, mouse wheel zooms in and out."
 }

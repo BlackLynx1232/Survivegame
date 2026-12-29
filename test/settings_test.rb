@@ -65,13 +65,24 @@ class SettingsTest < Minitest::Test
                end }
       menu.instance_variable_set(:@width, 800)
       menu.instance_variable_set(:@height, 600)
+      menu.instance_variable_set(:@game_viewport, [50, 0, 0])
       menu.define_singleton_method(:clock_data) { |_| time }
       menu.define_singleton_method(:rectangle) { |*, &_| }
       menu.define_singleton_method(:draw_disk) { |*| }
       leaves = []
       menu.define_singleton_method(:draw_leaf_sprite) { |*args| leaves << args }
-      menu.send(:draw_world_lighting, { 'seed' => 0 })
-      assert_equal 5, leaves.length
+      state = { 'seed' => 0, 'entities' => (0..5).map do |index|
+        { 'kind' => 'tree', 'x' => 2 + index % 3, 'y' => 3 + index / 3, 'autumn_color' => 'yellow' }
+      end }
+      menu.send(:draw_world_lighting, state)
+      minimum = leaves.length
+      assert_operator minimum, :>, 0
+      # Больше частиц — больше падающих листьев у тех же деревьев.
+      climate = Climate.at(time, 0)
+      small = menu.send(:falling_leaf_sprites, state, climate, 1.0, 0.3).length
+      large = menu.send(:falling_leaf_sprites, state, climate, 1.0, 1.0).length
+      assert_operator small, :>, 0
+      assert_operator large, :>, small
     end
   end
 

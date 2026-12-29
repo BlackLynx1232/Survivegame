@@ -307,5 +307,15 @@
   "Создан каменный топор: теперь дерево даёт больше древесины.": "Hacha de piedra creada: ahora los árboles dan más madera.",
   "Для топора нужны 3 древесины и 2 камня.": "El hacha necesita 3 de madera y 2 de piedra.",
   "Рекомендуемые настройки баланса": "Ajustes de equilibrio recomendados",
-  "Нормальная сложность поможет развивать персонажа при сопротивлении окружения. Режим выживания подойдёт тем, кто хочет не только строить, но и исследовать мир. Осень и сентябрь дают комфортный старт с разнообразием ресурсов, а утро оставляет время освоиться, построить убежище и защититься от монстров.": "La dificultad normal te ayuda a desarrollar al personaje mientras el entorno ofrece resistencia. El modo supervivencia es para quienes quieren no solo construir, sino también explorar el mundo. El otoño y septiembre ofrecen un inicio cómodo con gran variedad de recursos, y la mañana deja tiempo para acomodarse, construir un refugio y protegerse de los monstruos."
+  "Нормальная сложность поможет развивать персонажа при сопротивлении окружения. Режим выживания подойдёт тем, кто хочет не только строить, но и исследовать мир. Осень и сентябрь дают комфортный старт с разнообразием ресурсов, а утро оставляет время освоиться, построить убежище и защититься от монстров.": "La dificultad normal te ayuda a desarrollar al personaje mientras el entorno ofrece resistencia. El modo supervivencia es para quienes quieren no solo construir, sino también explorar el mundo. El otoño y septiembre ofrecen un inicio cómodo con gran variedad de recursos, y la mañana deja tiempo para acomodarse, construir un refugio y protegerse de los monstruos.",
+  "Уголь": "Carbón",
+  "Факел": "Antorcha",
+  "Добыт уголь.": "Carbón extraído.",
+  "Костёр зажжён.": "Hoguera encendida.",
+  "Костёр потушен.": "Hoguera apagada.",
+  "Палатка": "Tienda de campaña",
+  "Палатка собрана.": "Tienda recogida.",
+  "Вы забрались в палатку.": "Te metiste en la tienda.",
+  "Вы проснулись утром.": "Te despertaste por la mañana.",
+  "Z — зум, колесо мыши — приближение и отдаление.": "Z — zoom, la rueda del ratón acerca y aleja."
 }

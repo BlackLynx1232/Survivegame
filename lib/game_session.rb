@@ -7,6 +7,7 @@ require_relative 'save_database'
 require_relative 'world_clock'
 require_relative 'climate'
 require_relative 'mob_navigation'
+require_relative 'fire_avoidance'
 
 class GameSession
   HOTBAR_FOOD_ACTIONS = { 'apples' => 'eat_apples', 'berries' => 'eat_berries',
@@ -16,6 +17,8 @@ class GameSession
   HUNGER_REGEN_INTERVAL = 5
   CAMPFIRE_WARMTH_RADIUS = 2
   CAMPFIRE_WARMTH_BONUS = 20.0
+  # Факел в руке греет заметно слабее костра — только немного согревает.
+  TORCH_WARMTH_BONUS = 6.0
   CAMPFIRE_COMFORT_TEMPERATURE = 18.0
   # Тепло каждой части шерстяного сета; полный сет даёт 25 °C (как раньше).
   WOOL_ARMOR_WARMTH = { 'wool_helmet' => 5.0, 'wool_chestplate' => 10.0,
@@ -47,6 +50,7 @@ class GameSession
     end
     @player_temperature = ambient_temperature
     MobNavigation.start
+    FireAvoidance.start
   end
 
   def load_initial_state(world)
@@ -348,6 +352,21 @@ class GameSession
     commit!(updated)
   end
 
+  # Сон в палатке: движок одним действием пропускает тики до утра и через C
+  # телепортирует мобов, а Ruby только переводит часы на утреннее время.
+  def sleep_in_tent(x, y, from_seconds, to_seconds)
+    ticks = (to_seconds - from_seconds).to_i
+    raise ArgumentError, 'invalid sleep interval' unless ticks.positive? && ticks <= 100_000
+
+    updated = engine_action(@state.merge('sleep_ticks' => ticks), "sleep:#{x}:#{y}")
+    layout = copy(inventory_layout)
+    InventoryLayout.reconcile!(layout, @state.fetch('inventory'), updated.fetch('inventory'))
+    updated['inventory_layout'] = layout
+    updated['world_seconds'] = to_seconds
+    @player_temperature = ambient_temperature(updated)
+    commit!(updated)
+  end
+
   def save
     @database.flush_state(@world_id, @save_token)
     true
@@ -456,12 +475,13 @@ class GameSession
     weather = climate.fetch(:weather)
     input = state.merge('climate_context' => {
       'temperature' => temperature.round, 'frozen' => climate.fetch(:ice) >= 0.65,
+      'ambient_temperature' => climate.fetch(:temperature).round,
       'snow_target' => Climate.snow_at(time).round(4),
       'snowing' => weather == :snow,
-      'melting' => %w[Март Апрель].include?(month),
-      'snow_clears' => !%w[Январь Февраль Март Апрель].include?(month),
-      'rain' => weather == :rain
-    })
+      'snow_clears' => %w[Май Июнь Июль Август Сентябрь Октябрь].include?(month),
+      'rain' => weather == :rain,
+      'leaf_fall' => climate.fetch(:falling_leaves, 0.0).to_f.round(4)
+    }, 'player_torch' => holding_torch?(state))
     result = JSON.parse(SurviveEngine.game_action(JSON.generate(input), action))
     %w[drops death_recorded world_seconds].each { |key| result[key] = copy(state[key]) if state.key?(key) }
     result['world_seconds'] += 1 if action == 'tick' && state.fetch('health').positive?
@@ -492,7 +512,7 @@ class GameSession
     return if result.fetch('ticks', 0).to_i % HUNGER_REGEN_INTERVAL != 0
 
     body = @player_temperature
-    return if body.nil? || body.negative? || body > 35.0
+    return if body.nil? || body.negative? || body >= Climate::OVERHEAT_TEMPERATURE
 
     result['health'] = [health + 1, 100].min
   end
@@ -530,18 +550,37 @@ class GameSession
     InventoryLayout::ARMOR_SLOT_ITEMS.all? { |item| InventoryLayout.worn?(layout, item) }
   end
 
+  # Игрок держит зажжённый факел: выбранный слот хотбара или вторая рука.
+  def holding_torch?(state = @state)
+    layout = state.is_a?(Hash) ? state['inventory_layout'] : nil
+    return false unless layout.is_a?(Hash)
+
+    slots = layout['slots']
+    index = layout['selected_hotbar'].to_i
+    selected = slots.is_a?(Array) ? slots[index] : nil
+    return true if selected.is_a?(Hash) && selected['item'] == 'torch'
+
+    offhand = Array(layout['offhand'])[0]
+    offhand.is_a?(Hash) && offhand['item'] == 'torch'
+  end
+  public :holding_torch?
+
   def campfire_warmth_target(state, ambient)
     px = state.fetch('x')
     py = state.fetch('y')
     near_lit_fire = state.fetch('fires', []).any? do |fire|
       fire['lit'] && (fire.fetch('x') - px).abs + (fire.fetch('y') - py).abs <= CAMPFIRE_WARMTH_RADIUS
     end
+    # Зажжённый факел в руке лишь слегка согревает (без комфорт-минимума костра).
     target = ambient
     if near_lit_fire
       target = [ambient + CAMPFIRE_WARMTH_BONUS, CAMPFIRE_COMFORT_TEMPERATURE].max
     end
+    if holding_torch?(state)
+      target = [target, ambient + TORCH_WARMTH_BONUS].max
+    end
     # Каждая надетая часть шерстяного сета греет в любую погоду: в холод спасает,
-    # а вне отрицательных температур приводит к перегреву выше +35 °C.
+    # а вне отрицательных температур приводит к перегреву от +25 °C.
     # Полный сет дополнительно даёт комфортный минимум +5 °C.
     bonus = wool_armor_warmth_bonus(state)
     if bonus.positive?

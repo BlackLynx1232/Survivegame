@@ -14,16 +14,33 @@ const MAX_HOSTILES: usize = 8;
 const HOSTILE_SPAWN_INTERVAL: u64 = 5;
 // Кэш покинутых чанков ограничен: иначе исследование мира бесконечно растит состояние.
 const MAX_CACHED_CHUNKS: usize = 256;
-// Снежный покров: накопление во время снегопада и активное таяние весной.
+// Снежный покров: накопление во время снегопада и таяние по температуре воздуха.
+// Таяние идёт только при положительной температуре и ускоряется с каждым
+// градусом тепла: при +10 °C и выше снег тает моментально.
 const SNOW_FALL_ACCUMULATION: f32 = 0.003;
 const SNOW_MELT_RATE: f32 = 0.0016;
 const SNOW_RAIN_MELT_FACTOR: f32 = 1.8;
-const SNOW_MELT_HEADROOM: f32 = 0.12;
+const SNOW_INSTANT_MELT_TEMPERATURE: i32 = 10;
 const SNOW_TRACK_VISIBLE_DEPTH: f32 = 0.12;
 const MAX_SNOW_TRACKS: usize = 400;
 const SNOW_TRACK_LIFETIME: u64 = 180;
 // Остриженная овца отращивает шерсть через минуту игровых тиков (1 тик = 1 секунда).
 const WOOL_REGROW_TICKS: u8 = 60;
+// Мобы боятся огня: враждебные не входят в радиус страха у горящих костров
+// и убегают от игрока с зажжённым факелом; животные тоже обходят костры.
+const CAMPFIRE_FEAR_RADIUS: i32 = 4;
+const TORCH_FEAR_RADIUS: i32 = 4;
+// Снег на кронах деревьев/кустов и опавшие листья (1 игровой день = 240 тиков).
+const CANOPY_SNOW_FALL: f32 = 0.012;
+const CANOPY_SNOW_MELT: f32 = 0.004;
+const TICKS_PER_DAY: u64 = 240;
+const FALLEN_LEAF_FRESH_TICKS: u64 = 4 * TICKS_PER_DAY;
+const FALLEN_LEAF_WITHERED_TICKS: u64 = 4 * TICKS_PER_DAY;
+const MAX_FALLEN_LEAVES: usize = 400;
+// Максимум пропускаемых тиков сна (более суток) — защита от мусорного ввода.
+const MAX_SLEEP_TICKS: u32 = 100_000;
+// Перегрев начинается уже с +25 °C (раньше было +35 °C).
+const OVERHEAT_TEMPERATURE: i32 = 25;
 
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Debug)]
 #[serde(rename_all = "lowercase")]
@@ -45,6 +62,9 @@ struct Hostile {
     x: i32,
     y: i32,
     health: u8,
+    // Направление прошлого шага (0 — не двигался): сглаживает уход от огня.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    last_dir: u8,
 }
 
 #[derive(Clone, Deserialize)]
@@ -57,18 +77,23 @@ struct SpawnContext {
 
 #[derive(Clone, Deserialize, Default)]
 struct ClimateContext {
+    // Температура тела игрока: по ней определяются переохлаждение и перегрев.
     temperature: i32,
+    // Температура воздуха: по ней тает снег (в теле она может быть иной, например у костра).
+    #[serde(default)]
+    ambient_temperature: i32,
     frozen: bool,
     #[serde(default)]
     snow_target: f32,
     #[serde(default)]
     snowing: bool,
     #[serde(default)]
-    melting: bool,
-    #[serde(default)]
     snow_clears: bool,
     #[serde(default)]
     rain: bool,
+    // Интенсивность листопада 0..1 (сентябрь–ноябрь): рождает опавшие листья.
+    #[serde(default)]
+    leaf_fall: f32,
 }
 
 // Снежный покров хранится в движке: скаляр глубины и следы по клеткам,
@@ -131,13 +156,15 @@ fn update_snow_depth(game: &mut Game, climate: &ClimateContext) -> Result<(), St
     if !climate.snow_target.is_finite() || !(0.0..=1.0).contains(&climate.snow_target) {
         return Err("invalid snow target".into());
     }
-    game.snow.depth = if climate.snow_clears {
+    let ambient = climate.ambient_temperature;
+    game.snow.depth = if climate.snow_clears || ambient >= SNOW_INSTANT_MELT_TEMPERATURE {
         0.0
-    } else if climate.melting {
+    } else if ambient > 0 {
+        // Чем выше положительная температура, тем быстрее тает снег;
+        // дождь ускоряет таяние ещё сильнее.
         let factor = if climate.rain { SNOW_RAIN_MELT_FACTOR } else { 1.0 };
-        let melted = game.snow.depth - SNOW_MELT_RATE * factor;
-        let floor = (climate.snow_target - SNOW_MELT_HEADROOM).max(0.0).min(game.snow.depth);
-        melted.max(floor)
+        let melted = game.snow.depth - SNOW_MELT_RATE * ambient as f32 * factor;
+        melted.max(0.0)
     } else {
         let mut value = game.snow.depth.max(climate.snow_target);
         if climate.snowing {
@@ -147,6 +174,65 @@ fn update_snow_depth(game: &mut Game, climate: &ClimateContext) -> Result<(), St
     }
     .clamp(0.0, 1.0);
     Ok(())
+}
+
+// Снег на кронах деревьев и кустов: накапливается в снегопад и тает при
+// положительной температуре тем быстрее, чем теплее воздух.
+fn update_canopy_snow(game: &mut Game, climate: &ClimateContext) {
+    let ambient = climate.ambient_temperature;
+    for entity in game.entities.iter_mut()
+        .filter(|e| matches!(e.kind, EntityKind::Tree | EntityKind::Bush)) {
+        entity.snow = if climate.snow_clears || ambient >= SNOW_INSTANT_MELT_TEMPERATURE {
+            0.0
+        } else if ambient > 0 {
+            (entity.snow - CANOPY_SNOW_MELT * ambient as f32).max(0.0)
+        } else if climate.snowing {
+            (entity.snow + CANOPY_SNOW_FALL).min(1.0)
+        } else {
+            entity.snow.clamp(0.0, 1.0)
+        };
+        if !climate.snowing && entity.snow < 0.002 {
+            entity.snow = 0.0;
+        }
+    }
+}
+
+// Опавшие листья: во время листопада появляются на земле рядом с деревьями,
+// 4 дня остаются свежими, следующие 4 дня лежат жухлыми и исчезают.
+fn update_fallen_leaves(game: &mut Game, climate: &ClimateContext) {
+    let ticks = game.ticks;
+    let lifetime = FALLEN_LEAF_FRESH_TICKS + FALLEN_LEAF_WITHERED_TICKS;
+    game.fallen_leaves.retain(|leaf| ticks.saturating_sub(leaf.born) < lifetime);
+    if climate.leaf_fall <= 0.0 {
+        return;
+    }
+    let active: HashSet<_> = game.generated_chunks.iter().copied().collect();
+    let trees: Vec<Entity> = game.entities.iter()
+        .filter(|e| e.kind == EntityKind::Tree && active.contains(&chunk_of(e.x, e.y)))
+        .cloned().collect();
+    if trees.is_empty() {
+        return;
+    }
+    let chance = (climate.leaf_fall.clamp(0.0, 1.0) * 150.0) as u64;
+    let random = noise(game.seed ^ ticks ^ 0x6c65_6166, game.x, game.y);
+    if random % 1000 >= chance {
+        return;
+    }
+    let tree = &trees[((random >> 12) as usize) % trees.len()];
+    let dx = ((random >> 20) % 3) as i32 - 1;
+    let dy = ((random >> 24) % 3) as i32 - 1;
+    let (x, y) = (tree.x + dx, tree.y + dy);
+    if x.abs_diff(0) > COORDINATE_LIMIT as u32 || y.abs_diff(0) > COORDINATE_LIMIT as u32 ||
+        water_at(game, x, y) != 0 || !active.contains(&chunk_of(x, y)) {
+        return;
+    }
+    let color = tree.autumn_color.unwrap_or(AutumnColor::Yellow);
+    game.fallen_leaves.retain(|leaf| (leaf.x, leaf.y) != (x, y));
+    game.fallen_leaves.push(FallenLeaf { x, y, color, born: ticks });
+    if game.fallen_leaves.len() > MAX_FALLEN_LEAVES {
+        let excess = game.fallen_leaves.len() - MAX_FALLEN_LEAVES;
+        game.fallen_leaves.drain(0..excess);
+    }
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -168,6 +254,10 @@ extern "C" {
     fn survive_mob_decide(dx_player: i32, dy_player: i32, scared: u32, random: u32) -> i32;
     fn survive_mob_graze(scared: u32, random: u32) -> i32;
     fn survive_hostile_decide(dx_player: i32, dy_player: i32, passable: u32, random: u32) -> i32;
+    fn survive_hostile_fire_decide(dx: i32, dy: i32, radius: i32, prev_dir: i32,
+        passable: u32, weights: *const f64, random: u32) -> i32;
+    fn survive_mob_sleep_shift(tiles: *const u8, dx_player: i32, dy_player: i32,
+        steps: u32, seed: u32, pursue: u32) -> i32;
     fn survive_navigation_decide(tiles: *const u8, goal_x: i32, goal_y: i32,
         weights: *const f64, passable: u32, random: u32) -> i32;
     fn survive_boat_can_move(dx: i32, dy: i32, has_oar: u32, water: u32, occupied: u32) -> i32;
@@ -197,6 +287,35 @@ fn navigation_model() -> Option<[f64; 8]> {
     *NAVIGATION_MODEL.get_or_init(|| RwLock::new(None)).read().ok()?
 }
 
+// Модель избегания огня обучается в rust_engine/native/train_fire_avoidance.py;
+// значения ниже — результат её обучения для работы без Python-кэша.
+static FIRE_MODEL: OnceLock<RwLock<Option<[f64; 8]>>> = OnceLock::new();
+const DEFAULT_FIRE_WEIGHTS: [f64; 8] =
+    [4.97494, 1.007917, -0.98881, 0.0, 1.007917, 1.010298, 0.999524, -0.99619];
+
+fn store_fire_model(model: Option<[f64; 8]>) -> Result<(), ()> {
+    *FIRE_MODEL.get_or_init(|| RwLock::new(None)).write().map_err(|_| ())? = model;
+    Ok(())
+}
+
+pub fn set_fire_model(ruby: &Ruby, json: String) -> Result<(), Error> {
+    let invalid = || Error::new(ruby.exception_arg_error(), "invalid fire avoidance model");
+    let model = if json.is_empty() {
+        None
+    } else {
+        if json.len() > 1024 { return Err(invalid()); }
+        let weights: [f64; 8] = serde_json::from_str(&json).map_err(|_| invalid())?;
+        if weights.iter().any(|w| !w.is_finite() || w.abs() > 10000.0) { return Err(invalid()); }
+        Some(weights)
+    };
+    store_fire_model(model).map_err(|_| invalid())?;
+    Ok(())
+}
+
+fn fire_model() -> Option<[f64; 8]> {
+    *FIRE_MODEL.get_or_init(|| RwLock::new(None)).read().ok()?
+}
+
 // Validate the C movement policy result at the FFI boundary.
 // Validate both the displacement and the untrusted result at the FFI boundary.
 fn mob_direction(dx: i64, dy: i64, scared: u32, random: u32) -> Option<(i32, i32)> {
@@ -221,6 +340,8 @@ enum EntityKind {
     Animal,
     #[serde(rename = "iron_ore")]
     IronOre,
+    #[serde(rename = "coal_ore")]
+    CoalOre,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -250,18 +371,32 @@ struct Entity {
     sheared: bool,
     #[serde(default, skip_serializing_if = "is_zero")]
     sheared_ticks: u8,
+    // Снег на кроне (0..1) — только у деревьев и кустов.
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    snow: f32,
 }
 
 fn full_animal_health() -> u8 { 3 }
 fn is_full_animal_health(health: &u8) -> bool { *health == 3 }
 fn is_zero(value: &u8) -> bool { *value == 0 }
 fn is_false(value: &bool) -> bool { !value }
+fn is_zero_f32(value: &f32) -> bool { *value == 0.0 }
 
 impl Entity {
     fn new(kind: EntityKind, x: i32, y: i32) -> Self {
         Self { kind, x, y, autumn_color: None, id: None, health: 3, scared: 0, grazing: false,
-               wander: None, wander_ticks: 0, sheared: false, sheared_ticks: 0 }
+               wander: None, wander_ticks: 0, sheared: false, sheared_ticks: 0, snow: 0.0 }
     }
+}
+
+// Опавший лист на земле: свежий жёлтый/оранжевый/красный, через 4 дня
+// становится жухлым коричневым и ещё через 4 дня исчезает.
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Debug)]
+struct FallenLeaf {
+    x: i32,
+    y: i32,
+    color: AutumnColor,
+    born: u64,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -307,6 +442,12 @@ struct Inventory {
     wool_leggings: u32,
     #[serde(default)]
     wool_boots: u32,
+    #[serde(default)]
+    coal: u32,
+    #[serde(default)]
+    torch: u32,
+    #[serde(default)]
+    tent: u32,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -331,6 +472,12 @@ struct Game {
     campfires: Vec<Campfire>,
     #[serde(default)]
     chests: Vec<Chest>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tents: Vec<Tent>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    in_tent: bool,
+    #[serde(default, skip_serializing)]
+    sleep_ticks: u32,
     #[serde(default)]
     ticks: u64,
     #[serde(default = "first_animal_id")]
@@ -363,6 +510,12 @@ struct Game {
     snow: SnowState,
     #[serde(default)]
     snow_tracks: Vec<SnowTrack>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    fallen_leaves: Vec<FallenLeaf>,
+    // Игрок держит зажжённый факел (передаётся Ruby на каждом действии,
+    // не сохраняется): его огонь отпугивает враждебных мобов.
+    #[serde(default, skip_serializing)]
+    player_torch: bool,
 }
 
 fn is_first_id(id: &u64) -> bool { *id == 1 }
@@ -428,11 +581,20 @@ struct Chest {
     items: BTreeMap<String, u32>,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+struct Tent {
+    x: i32,
+    y: i32,
+    #[serde(default, skip_serializing_if = "is_false")]
+    occupied: bool,
+}
+
 fn valid_chest_item(item: &str) -> bool {
     matches!(item, "wood" | "stone" | "apples" | "berries" | "axe" | "pickaxe" |
         "planks" | "campfire" | "lighter" | "raw_meat" | "cooked_meat" | "oar" |
         "boat" | "iron" | "iron_axe" | "iron_pickaxe" | "chest" | "shears" |
-        "wool" | "wool_helmet" | "wool_chestplate" | "wool_leggings" | "wool_boots")
+        "wool" | "wool_helmet" | "wool_chestplate" | "wool_leggings" | "wool_boots" |
+        "coal" | "torch" | "tent")
 }
 
 fn valid_chest_count(item: &str, count: u32) -> bool {
@@ -460,9 +622,16 @@ struct CachedChunk {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     iron_ore: Vec<u8>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    coal_ore: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     tree_colors: Vec<(u8, AutumnColor)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     snow_tracks: Vec<SnowTrack>,
+    // Снег на кронах: (локальная клетка, 0..255).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    canopy_snow: Vec<(u8, u8)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    fallen_leaves: Vec<FallenLeaf>,
 }
 
 fn chunk_of(x: i32, y: i32) -> (i32, i32) {
@@ -470,14 +639,14 @@ fn chunk_of(x: i32, y: i32) -> (i32, i32) {
 }
 
 fn encode_chunk(chunk: (i32, i32), entities: &[Entity], mining: &[MiningProgress],
-                snow_tracks: &[SnowTrack]) -> Result<CachedChunk, String> {
+                snow_tracks: &[SnowTrack], fallen_leaves: &[FallenLeaf]) -> Result<CachedChunk, String> {
     let mut bytes = Vec::new();
-    let ordinary = entities.iter().filter(|entity| entity.kind != EntityKind::IronOre);
+    let ordinary = entities.iter().filter(|entity| !matches!(entity.kind, EntityKind::IronOre | EntityKind::CoalOre));
     bytes.extend_from_slice(&(u32::try_from(ordinary.clone().count()).map_err(|_| "too many entities")?).to_le_bytes());
     for entity in ordinary {
         let kind = match entity.kind {
             EntityKind::Tree => 0, EntityKind::Bush => 1, EntityKind::Stone => 2, EntityKind::Animal => 3,
-            EntityKind::IronOre => unreachable!(),
+            EntityKind::IronOre | EntityKind::CoalOre => unreachable!(),
         };
         let local = (entity.y.rem_euclid(CHUNK) * CHUNK + entity.x.rem_euclid(CHUNK)) as u8;
         bytes.push((kind << 6) | local);
@@ -497,14 +666,24 @@ fn encode_chunk(chunk: (i32, i32), entities: &[Entity], mining: &[MiningProgress
     }).collect::<Result<Vec<_>, &str>>().map_err(str::to_string)?;
     let iron_ore = entities.iter().filter(|e| e.kind == EntityKind::IronOre)
         .map(|e| (e.y.rem_euclid(CHUNK) * CHUNK + e.x.rem_euclid(CHUNK)) as u8).collect();
+    let coal_ore = entities.iter().filter(|e| e.kind == EntityKind::CoalOre)
+        .map(|e| (e.y.rem_euclid(CHUNK) * CHUNK + e.x.rem_euclid(CHUNK)) as u8).collect();
     let tree_colors = entities.iter().filter(|e| e.kind == EntityKind::Tree).filter_map(|e|
         e.autumn_color.map(|color| ((e.y.rem_euclid(CHUNK) * CHUNK + e.x.rem_euclid(CHUNK)) as u8, color))).collect();
     let snow_tracks = snow_tracks.iter().filter(|track| chunk_of(track.x, track.y) == chunk)
         .copied().collect();
-    Ok(CachedChunk { x: chunk.0, y: chunk.1, data, animals, iron_ore, tree_colors, snow_tracks })
+    let canopy_snow = entities.iter()
+        .filter(|e| matches!(e.kind, EntityKind::Tree | EntityKind::Bush) && e.snow > 0.0)
+        .map(|e| ((e.y.rem_euclid(CHUNK) * CHUNK + e.x.rem_euclid(CHUNK)) as u8,
+                  (e.snow.clamp(0.0, 1.0) * 255.0).round() as u8))
+        .collect();
+    let fallen_leaves = fallen_leaves.iter().filter(|leaf| chunk_of(leaf.x, leaf.y) == chunk)
+        .copied().collect();
+    Ok(CachedChunk { x: chunk.0, y: chunk.1, data, animals, iron_ore, coal_ore, tree_colors,
+                     snow_tracks, canopy_snow, fallen_leaves })
 }
 
-fn decode_chunk(chunk: &CachedChunk) -> Result<(Vec<Entity>, Vec<MiningProgress>, Vec<SnowTrack>), String> {
+fn decode_chunk(chunk: &CachedChunk) -> Result<(Vec<Entity>, Vec<MiningProgress>, Vec<SnowTrack>, Vec<FallenLeaf>), String> {
     if chunk.data.len() % 2 != 0 || chunk.data.len() > 2_000_000 {
         return Err("invalid cached chunk encoding".into());
     }
@@ -531,6 +710,11 @@ fn decode_chunk(chunk: &CachedChunk) -> Result<(Vec<Entity>, Vec<MiningProgress>
         entities.push(Entity::new(EntityKind::IronOre, chunk.x * CHUNK + i32::from(local % 8),
                                   chunk.y * CHUNK + i32::from(local / 8)));
     }
+    for &local in &chunk.coal_ore {
+        if local >= 64 { return Err("invalid cached coal ore position".into()); }
+        entities.push(Entity::new(EntityKind::CoalOre, chunk.x * CHUNK + i32::from(local % 8),
+                                  chunk.y * CHUNK + i32::from(local / 8)));
+    }
     let mut colored = HashSet::new();
     for &(local, color) in &chunk.tree_colors {
         if local >= 64 || !colored.insert(local) { return Err("invalid cached tree color position".into()); }
@@ -539,6 +723,16 @@ fn decode_chunk(chunk: &CachedChunk) -> Result<(Vec<Entity>, Vec<MiningProgress>
         let tree = entities.iter_mut().find(|e| e.kind == EntityKind::Tree && e.x == x && e.y == y)
             .ok_or("cached tree color has no tree")?;
         tree.autumn_color = Some(color);
+    }
+    let mut snowy = HashSet::new();
+    for &(local, amount) in &chunk.canopy_snow {
+        if local >= 64 || !snowy.insert(local) { return Err("invalid cached canopy snow position".into()); }
+        let x = chunk.x * CHUNK + i32::from(local % 8);
+        let y = chunk.y * CHUNK + i32::from(local / 8);
+        let target = entities.iter_mut()
+            .find(|e| matches!(e.kind, EntityKind::Tree | EntityKind::Bush) && e.x == x && e.y == y)
+            .ok_or("cached canopy snow has no tree or bush")?;
+        target.snow = f32::from(amount) / 255.0;
     }
     let count_animals = entities.iter().filter(|e| e.kind == EntityKind::Animal).count();
     if !chunk.animals.is_empty() && count_animals != chunk.animals.len() {
@@ -571,7 +765,7 @@ fn decode_chunk(chunk: &CachedChunk) -> Result<(Vec<Entity>, Vec<MiningProgress>
         let local = i32::from(pair[0]);
         let x = chunk.x * CHUNK + local % CHUNK;
         let y = chunk.y * CHUNK + local / CHUNK;
-        if !entities.iter().any(|e| matches!(e.kind, EntityKind::Tree | EntityKind::Stone | EntityKind::IronOre) && e.x == x && e.y == y) {
+        if !entities.iter().any(|e| matches!(e.kind, EntityKind::Tree | EntityKind::Stone | EntityKind::IronOre | EntityKind::CoalOre) && e.x == x && e.y == y) {
             return Err("cached mining record has no mineable entity".into());
         }
         mining.push(MiningProgress { x, y, hits: pair[1] });
@@ -581,7 +775,14 @@ fn decode_chunk(chunk: &CachedChunk) -> Result<(Vec<Entity>, Vec<MiningProgress>
             return Err("invalid cached snow track".into());
         }
     }
-    Ok((entities, mining, chunk.snow_tracks.clone()))
+    for leaf in &chunk.fallen_leaves {
+        if leaf.x.abs_diff(0) > COORDINATE_LIMIT as u32 + 32 ||
+            leaf.y.abs_diff(0) > COORDINATE_LIMIT as u32 + 32 ||
+            chunk_of(leaf.x, leaf.y) != (chunk.x, chunk.y) {
+            return Err("invalid cached fallen leaf".into());
+        }
+    }
+    Ok((entities, mining, chunk.snow_tracks.clone(), chunk.fallen_leaves.clone()))
 }
 
 fn noise(seed: u64, x: i32, y: i32) -> u64 {
@@ -680,7 +881,7 @@ fn generated_entity(seed: u64, x: i32, y: i32, rules: Option<&WorldRules>) -> Op
     let roll = if amplified { roll * 2 / 3 } else { roll };
     let kind = match roll {
         0..=7 => EntityKind::Tree, 8..=12 => EntityKind::Bush, 13..=16 => EntityKind::Stone,
-        17..=18 => EntityKind::Animal, 19..=20 => EntityKind::IronOre,
+        17..=18 => EntityKind::Animal, 19..=20 => EntityKind::IronOre, 21..=22 => EntityKind::CoalOre,
         _ => {
             let rules = rules?;
             let extra = noise(seed ^ 0x4ab7, x, y) % 100;
@@ -691,6 +892,7 @@ fn generated_entity(seed: u64, x: i32, y: i32, rules: Option<&WorldRules>) -> Op
                 7..=8 if rules.mineral_resources == "Много" => EntityKind::Stone,
                 9 if rules.mineral_resources == "Много" => EntityKind::IronOre,
                 10 if rules.friendly_mobs == "Много" => EntityKind::Animal,
+                11 if rules.mineral_resources == "Много" => EntityKind::CoalOre,
                 _ => return None,
             }
         }
@@ -698,7 +900,7 @@ fn generated_entity(seed: u64, x: i32, y: i32, rules: Option<&WorldRules>) -> Op
     if let Some(rules) = rules {
         let level = match kind {
             EntityKind::Tree => &rules.tree_resources, EntityKind::Bush => &rules.food_resources,
-            EntityKind::Stone | EntityKind::IronOre => &rules.mineral_resources,
+            EntityKind::Stone | EntityKind::IronOre | EntityKind::CoalOre => &rules.mineral_resources,
             EntityKind::Animal => &rules.friendly_mobs,
         };
         if level == "Мало" && noise(seed ^ 0x9182, x, y) % 2 == 0 { return None; }
@@ -747,6 +949,9 @@ fn initial_game_with_rules(seed: u64, rules: Option<WorldRules>) -> Result<Game,
         cached_chunks: Vec::new(),
         campfires: Vec::new(),
         chests: Vec::new(),
+        tents: Vec::new(),
+        in_tent: false,
+        sleep_ticks: 0,
         ticks: 0,
         next_animal_id: 1,
         legacy_land: Some((0..8).map(|index| (index % 4, index / 4)).collect()),
@@ -763,6 +968,8 @@ fn initial_game_with_rules(seed: u64, rules: Option<WorldRules>) -> Result<Game,
         climate_exposure: 0,
         snow: SnowState::default(),
         snow_tracks: Vec::new(),
+        fallen_leaves: Vec::new(),
+        player_torch: false,
     };
     generate_nearby(&mut game)?;
     Ok(game)
@@ -848,7 +1055,7 @@ fn entity_collision_local(kind: EntityKind) -> [f64; 4] {
         // У дерева коллизия — опорная часть ствола, а не вся крона.
         EntityKind::Tree => TREE_COLLISION_LOCAL,
         EntityKind::Bush => BUSH_COLLISION_LOCAL,
-        EntityKind::Stone | EntityKind::IronOre => STONE_COLLISION_LOCAL,
+        EntityKind::Stone | EntityKind::IronOre | EntityKind::CoalOre => STONE_COLLISION_LOCAL,
         EntityKind::Animal => ANIMAL_COLLISION_LOCAL,
     }
 }
@@ -944,12 +1151,13 @@ fn generate_nearby(game: &mut Game) -> Result<(), String> {
         && game.entities.iter().all(|entity| wanted.contains(&chunk_of(entity.x, entity.y)))
         && game.mining.iter().all(|record| wanted.contains(&chunk_of(record.x, record.y)))
         && game.snow_tracks.iter().all(|track| wanted.contains(&chunk_of(track.x, track.y)))
+        && game.fallen_leaves.iter().all(|leaf| wanted.contains(&chunk_of(leaf.x, leaf.y)))
         && game.cached_chunks.iter().all(|entry| !wanted.contains(&(entry.x, entry.y)))
     {
         return Ok(());
     }
     let mut existing: HashSet<_> = game.generated_chunks.iter().copied().collect();
-    let mut retiring: BTreeMap<(i32, i32), (Vec<Entity>, Vec<MiningProgress>, Vec<SnowTrack>)> = BTreeMap::new();
+    let mut retiring: BTreeMap<(i32, i32), (Vec<Entity>, Vec<MiningProgress>, Vec<SnowTrack>, Vec<FallenLeaf>)> = BTreeMap::new();
     for &chunk in &game.generated_chunks {
         if !wanted.contains(&chunk) {
             retiring.entry(chunk).or_default();
@@ -985,11 +1193,21 @@ fn generate_nearby(game: &mut Game) -> Result<(), String> {
         }
     }
     game.snow_tracks = active_tracks;
+    let mut active_leaves = Vec::new();
+    for leaf in std::mem::take(&mut game.fallen_leaves) {
+        let chunk = chunk_of(leaf.x, leaf.y);
+        if wanted.contains(&chunk) {
+            active_leaves.push(leaf);
+        } else {
+            retiring.entry(chunk).or_default().3.push(leaf);
+        }
+    }
+    game.fallen_leaves = active_leaves;
     game.generated_chunks.retain(|chunk| wanted.contains(chunk));
-    for (chunk, (mut entities, mut mining, mut snow_tracks)) in retiring {
+    for (chunk, (mut entities, mut mining, mut snow_tracks, mut fallen_leaves)) in retiring {
         if let Some(index) = game.cached_chunks.iter().position(|entry| (entry.x, entry.y) == chunk) {
             let entry = game.cached_chunks.remove(index);
-            let (mut prior_entities, mut prior_mining, prior_tracks) = decode_chunk(&entry)?;
+            let (mut prior_entities, mut prior_mining, prior_tracks, prior_leaves) = decode_chunk(&entry)?;
             for animal in prior_entities.iter_mut().filter(|e| e.kind == EntityKind::Animal && e.id.is_none()) {
                 let next = game.next_animal_id.checked_add(1).ok_or("animal id overflow")?;
                 animal.id = Some(game.next_animal_id);
@@ -1000,8 +1218,9 @@ fn generate_nearby(game: &mut Game) -> Result<(), String> {
             entities = prior_entities;
             mining = prior_mining;
             snow_tracks.extend(prior_tracks);
+            fallen_leaves.extend(prior_leaves);
         }
-        game.cached_chunks.push(encode_chunk(chunk, &entities, &mining, &snow_tracks)?);
+        game.cached_chunks.push(encode_chunk(chunk, &entities, &mining, &snow_tracks, &fallen_leaves)?);
         existing.remove(&chunk);
     }
     let mut cached = Vec::new();
@@ -1009,10 +1228,11 @@ fn generate_nearby(game: &mut Game) -> Result<(), String> {
         let chunk = (entry.x, entry.y);
         if wanted.contains(&chunk) {
             if existing.contains(&chunk) { return Err("duplicate active chunk".into()); }
-            let (entities, mining, snow_tracks) = decode_chunk(&entry)?;
+            let (entities, mining, snow_tracks, fallen_leaves) = decode_chunk(&entry)?;
             game.entities.extend(entities);
             game.mining.extend(mining);
             game.snow_tracks.extend(snow_tracks);
+            game.fallen_leaves.extend(fallen_leaves);
             game.generated_chunks.push(chunk);
             existing.insert(chunk);
         } else {
@@ -1161,7 +1381,7 @@ fn validate_metadata(game: &Game) -> Result<(), String> {
     let mut hostile_positions = HashSet::new();
     for mob in &game.hostiles {
         if mob.id == 0 || mob.id >= game.next_hostile_id || !hostile_ids.insert(mob.id) ||
-            mob.health == 0 || mob.health > mob.kind.health() ||
+            mob.health == 0 || mob.health > mob.kind.health() || mob.last_dir > 8 ||
             mob.x.abs_diff(0) > COORDINATE_LIMIT as u32 || mob.y.abs_diff(0) > COORDINATE_LIMIT as u32 ||
             !hostile_positions.insert((mob.x, mob.y)) {
             return Err("invalid hostile state".into());
@@ -1182,6 +1402,10 @@ fn validate_metadata(game: &Game) -> Result<(), String> {
                   entity.wander.is_some() || entity.wander_ticks != 0 || entity.sheared ||
                   entity.sheared_ticks != 0 {
             return Err("invalid non-animal state".into());
+        }
+        if !entity.snow.is_finite() || !(0.0..=1.0).contains(&entity.snow) ||
+            (!matches!(entity.kind, EntityKind::Tree | EntityKind::Bush) && entity.snow != 0.0) {
+            return Err("invalid entity snow".into());
         }
     }
     for animal in game.cached_chunks.iter().flat_map(|chunk| &chunk.animals) {
@@ -1215,6 +1439,21 @@ fn validate_metadata(game: &Game) -> Result<(), String> {
             return Err("invalid chest state".into());
         }
     }
+    for tent in &game.tents {
+        if tent.x.abs_diff(0) > COORDINATE_LIMIT as u32 ||
+            tent.y.abs_diff(0) > COORDINATE_LIMIT as u32 ||
+            !positions.insert((tent.x, tent.y)) {
+            return Err("invalid tent state".into());
+        }
+    }
+    let occupied_tents: Vec<&Tent> = game.tents.iter().filter(|tent| tent.occupied).collect();
+    if game.in_tent {
+        if occupied_tents.len() != 1 || !adjacent(game, occupied_tents[0].x, occupied_tents[0].y) {
+            return Err("invalid tent occupancy".into());
+        }
+    } else if !occupied_tents.is_empty() {
+        return Err("invalid tent occupancy".into());
+    }
     if game.in_boat && !game.boats.iter().any(|b| (b.x, b.y) == (game.x, game.y)) {
         return Err("occupied boat not found".into());
     }
@@ -1231,7 +1470,54 @@ fn validate_metadata(game: &Game) -> Result<(), String> {
             return Err("invalid snow track".into());
         }
     }
+    if game.fallen_leaves.len() > MAX_FALLEN_LEAVES {
+        return Err("invalid fallen leaves count".into());
+    }
+    let mut leaf_positions = HashSet::new();
+    for leaf in &game.fallen_leaves {
+        if leaf.x.abs_diff(0) > COORDINATE_LIMIT as u32 ||
+            leaf.y.abs_diff(0) > COORDINATE_LIMIT as u32 ||
+            leaf.born > game.ticks || !leaf_positions.insert((leaf.x, leaf.y)) {
+            return Err("invalid fallen leaf".into());
+        }
+    }
     Ok(())
+}
+
+// Клетка в зоне страха у горящего костра: животные и враждебные мобы
+// не заходят в неё (враждебные ещё и убегают от игрока с факелом).
+fn near_lit_campfire(game: &Game, x: i32, y: i32) -> bool {
+    game.campfires.iter().any(|fire| fire.lit &&
+        (x - fire.x).abs().max((y - fire.y).abs()) <= CAMPFIRE_FEAR_RADIUS)
+}
+
+// Источники страха враждебных мобов: (x, y, радиус) — горящие костры и
+// игрок с зажжённым факелом.
+fn hostile_threats(game: &Game) -> Vec<(i32, i32, i32)> {
+    let mut threats: Vec<(i32, i32, i32)> = game.campfires.iter().filter(|fire| fire.lit)
+        .map(|fire| (fire.x, fire.y, CAMPFIRE_FEAR_RADIUS)).collect();
+    if game.player_torch {
+        threats.push((game.x, game.y, TORCH_FEAR_RADIUS));
+    }
+    threats
+}
+
+fn feared_tile(threats: &[(i32, i32, i32)], x: i32, y: i32) -> bool {
+    threats.iter().any(|&(tx, ty, radius)| (x - tx).abs().max((y - ty).abs()) <= radius)
+}
+
+// Вектор до ближайшего источника страха: (угроза_x - моб_x, угроза_y - моб_y,
+// радиус света). Выбор направления по этому вектору делает C-политика
+// survive_hostile_fire_decide с обученной в Python моделью.
+fn nearest_threat_vector(threats: &[(i32, i32, i32)], x: i32, y: i32)
+    -> Option<(i32, i32, i32)> {
+    threats.iter()
+        .min_by_key(|&&(tx, ty, _)| {
+            let dx = (x - tx).abs();
+            let dy = (y - ty).abs();
+            (dx + dy, dx.max(dy))
+        })
+        .map(|&(tx, ty, radius)| (tx - x, ty - y, radius))
 }
 
 fn animal_destination(game: &Game, active: &HashSet<(i32, i32)>, x: i32, y: i32,
@@ -1315,7 +1601,8 @@ fn choose_wander_target(game: &Game, active: &HashSet<(i32, i32)>, id: u64,
         let Some(tx) = x.checked_add(dx * distance) else { continue; };
         let Some(ty) = y.checked_add(dy * distance) else { continue; };
         if tx.abs_diff(0) > COORDINATE_LIMIT as u32 || ty.abs_diff(0) > COORDINATE_LIMIT as u32 { continue; }
-        if !active.contains(&chunk_of(tx, ty)) || water_at(game, tx, ty) != 0 || occupied.contains(&(tx, ty)) { continue; }
+        if !active.contains(&chunk_of(tx, ty)) || water_at(game, tx, ty) != 0 || occupied.contains(&(tx, ty)) ||
+            near_lit_campfire(game, tx, ty) { continue; }
         return Some((tx, ty));
     }
     None
@@ -1329,7 +1616,10 @@ fn tick(game: &mut Game) -> Result<(), String> {
         if !(-100..=100).contains(&climate.temperature) {
             return Err("invalid climate temperature".into());
         }
-        if !creative && (climate.temperature < 0 || climate.temperature > 35) {
+        if !(-100..=100).contains(&climate.ambient_temperature) {
+            return Err("invalid ambient temperature".into());
+        }
+        if !creative && (climate.temperature < 0 || climate.temperature >= OVERHEAT_TEMPERATURE) {
             game.climate_exposure = if game.climate_exposure >= 60_000 { 59_996 } else { game.climate_exposure + 1 };
             if game.climate_exposure >= 15 && game.climate_exposure % 5 == 0 {
                 game.health = game.health.saturating_sub(2);
@@ -1339,6 +1629,8 @@ fn tick(game: &mut Game) -> Result<(), String> {
             game.climate_exposure = 0;
         }
         update_snow_depth(game, &climate)?;
+        update_canopy_snow(game, &climate);
+        update_fallen_leaves(game, &climate);
     }
     prune_snow_tracks(game);
     if !creative && !frozen && !game.in_boat && water_at(game, game.x, game.y) >= 2 {
@@ -1420,6 +1712,12 @@ fn tick(game: &mut Game) -> Result<(), String> {
                 };
                 destination = animal_destination(game, &active, x, y, alternate.0, alternate.1);
             }
+            // Животные обходят зону страха у горящего костра.
+            if destination.is_some_and(|(nx, ny)| near_lit_campfire(game, nx, ny)) {
+                destination = None;
+                wander = None;
+                wander_ticks = 0;
+            }
             if let Some((nx, ny)) = destination {
                 game.entities[i].x = nx;
                 game.entities[i].y = ny;
@@ -1485,20 +1783,54 @@ fn tick_hostiles(game: &mut Game, active: &HashSet<(i32, i32)>, weights: &[f64; 
         (i64::from(mob.x) - i64::from(game.x)).abs() <= 20 &&
         (i64::from(mob.y) - i64::from(game.y)).abs() <= 20);
     let creative = game.world_rules.as_ref().is_some_and(|r| r.game_mode == "Творческий");
+    let threats = hostile_threats(game);
+    let fire_weights = fire_model().unwrap_or(DEFAULT_FIRE_WEIGHTS);
     for index in 0..game.hostiles.len() {
         let mob = &game.hostiles[index];
-        let (x, y, id) = (mob.x, mob.y, mob.id);
+        let (x, y, id, last_dir) = (mob.x, mob.y, mob.id, mob.last_dir);
         let directions = [(0, 0), (-1, 0), (1, 0), (0, -1), (0, 1),
                           (-1, -1), (1, -1), (-1, 1), (1, 1)];
-        let mut passable = 0u32;
+        let mut legal = 0u32;
         for (direction, &(dx, dy)) in directions.iter().enumerate().skip(1) {
             if animal_destination(game, active, x, y, dx, dy).is_some() {
-                passable |= 1 << direction;
+                legal |= 1 << direction;
+            }
+        }
+        let random = noise(game.seed ^ game.ticks ^ id, x, y) as u32;
+        // Мобы боятся огня: уход из освещённой зоны (костёр или факел игрока)
+        // выбирает обученная в Python модель, а C-политика применяет её веса
+        // и сглаживает шаги, чтобы не было хаотичных рывков.
+        if let Some((tx, ty, radius)) = nearest_threat_vector(&threats, x, y) {
+            if tx.abs().max(ty.abs()) <= radius {
+                let decision = unsafe {
+                    survive_hostile_fire_decide(tx, ty, radius, i32::from(last_dir),
+                                                 legal, fire_weights.as_ptr(), random)
+                };
+                if (1..=8).contains(&decision) && legal & (1 << decision) != 0 {
+                    let (mx, my) = directions[decision as usize];
+                    let (nx, ny) = animal_destination(game, active, x, y, mx, my)
+                        .ok_or("hostile fire escape selected blocked destination")?;
+                    game.hostiles[index].x = nx;
+                    game.hostiles[index].y = ny;
+                    game.hostiles[index].last_dir = decision as u8;
+                    record_snow_track(game, nx, ny, nx - x, ny - y, 1);
+                } else {
+                    game.hostiles[index].last_dir = 0;
+                }
+                continue;
+            }
+        }
+        // Вне огня — обычное преследование; в освещённую зону не заходим.
+        let mut passable = 0u32;
+        for (direction, &(dx, dy)) in directions.iter().enumerate().skip(1) {
+            if let Some((nx, ny)) = animal_destination(game, active, x, y, dx, dy) {
+                if !feared_tile(&threats, nx, ny) {
+                    passable |= 1 << direction;
+                }
             }
         }
         let dx = game.x - x;
         let dy = game.y - y;
-        let random = noise(game.seed ^ game.ticks ^ id, x, y) as u32;
         let fallback = unsafe { survive_hostile_decide(dx, dy, passable, random) };
         let learned = if dx.abs() + dy.abs() > 1 {
             learned_direction(game, active, x, y,
@@ -1506,7 +1838,16 @@ fn tick_hostiles(game: &mut Game, active: &HashSet<(i32, i32)>, weights: &[f64; 
                 .and_then(|step| DIRECTIONS.iter().position(|&d| d == step))
                 .map(|d| d as i32)
         } else { None };
-        let decision = learned.unwrap_or(fallback);
+        let mut decision = learned.unwrap_or(fallback);
+        if decision != 9 && decision != 0 && (1..=8).contains(&decision) && (passable & (1 << decision)) == 0 {
+            // Ученик предложил шаг в зону страха — берём безопасное запасное решение.
+            let safe = unsafe { survive_hostile_decide(dx, dy, passable, random) };
+            decision = if safe == 9 || safe == 0 || ((1..=8).contains(&safe) && (passable & (1 << safe)) != 0) {
+                safe
+            } else {
+                0
+            };
+        }
         if decision == 9 && dx.abs() + dy.abs() == 1 {
             if !creative {
                 let damage = game.hostiles[index].kind.damage();
@@ -1519,6 +1860,7 @@ fn tick_hostiles(game: &mut Game, active: &HashSet<(i32, i32)>, weights: &[f64; 
                 game.message = "Вас атакует ночной моб!".into();
             }
         } else if decision == 0 {
+            game.hostiles[index].last_dir = 0;
             continue;
         } else if (1..=8).contains(&decision) && passable & (1 << decision) != 0 {
             let (mx, my) = directions[decision as usize];
@@ -1526,6 +1868,7 @@ fn tick_hostiles(game: &mut Game, active: &HashSet<(i32, i32)>, weights: &[f64; 
                 .ok_or("hostile AI selected blocked destination")?;
             game.hostiles[index].x = nx;
             game.hostiles[index].y = ny;
+            game.hostiles[index].last_dir = decision as u8;
             record_snow_track(game, nx, ny, nx - x, ny - y, 1);
         } else {
             return Err("invalid hostile AI decision".into());
@@ -1540,15 +1883,149 @@ fn tick_hostiles(game: &mut Game, active: &HashSet<(i32, i32)>, weights: &[f64; 
         context.min_x > context.max_x || context.min_y > context.max_y {
         return Ok(());
     }
-    let candidates = spawnable_positions(game, active, &context);
+    let candidates: Vec<(i32, i32)> = spawnable_positions(game, active, &context)
+        .into_iter().filter(|&(x, y)| !feared_tile(&threats, x, y)).collect();
     if candidates.is_empty() || game.next_hostile_id == u64::MAX { return Ok(()); }
     let random = noise(game.seed ^ game.ticks, game.x, game.y);
     let (x, y) = candidates[random as usize % candidates.len()];
     let kind = [HostileKind::Zombie, HostileKind::Skeleton, HostileKind::Spider, HostileKind::Vampire]
         [((random >> 32) % 4) as usize];
-    game.hostiles.push(Hostile { id: game.next_hostile_id, kind, x, y, health: kind.health() });
+    game.hostiles.push(Hostile { id: game.next_hostile_id, kind, x, y, health: kind.health(), last_dir: 0 });
     game.next_hostile_id += 1;
     Ok(())
+}
+
+// Пропуск времени сна: без потиковой симуляции, мобы телепортируются в C.
+fn fast_forward_sleep(game: &mut Game, steps: u64) {
+    if steps > 0 {
+        game.ticks = game.ticks.wrapping_add(steps);
+        let meals = steps / HUNGER_ACTION_INTERVAL;
+        game.hunger = game.hunger.saturating_sub(u32::try_from(meals).unwrap_or(u32::MAX));
+        let active: HashSet<_> = game.generated_chunks.iter().copied().collect();
+        let decrement = u8::try_from(steps.min(255)).unwrap_or(255);
+        for fire in &mut game.campfires {
+            if active.contains(&chunk_of(fire.x, fire.y)) {
+                if let Some(remaining) = &mut fire.cooking {
+                    *remaining = remaining.saturating_sub(decrement);
+                }
+            }
+        }
+        for animal in game.entities.iter_mut().filter(|e| e.kind == EntityKind::Animal) {
+            if animal.sheared {
+                let remaining = animal.sheared_ticks.saturating_sub(decrement);
+                if remaining == 0 {
+                    animal.sheared = false;
+                    animal.sheared_ticks = 0;
+                } else {
+                    animal.sheared_ticks = remaining;
+                }
+            }
+            animal.grazing = false;
+            animal.wander = None;
+            animal.wander_ticks = 0;
+        }
+        sleep_shift_mobs(game, steps);
+        melt_snow_during_sleep(game, steps);
+    }
+    game.climate_exposure = 0;
+}
+
+// Сон пропускает много тиков разом, поэтому снег тает по той же
+// температурной модели, что и при обычном ходе времени.
+fn melt_snow_during_sleep(game: &mut Game, steps: u64) {
+    let Some(climate) = game.climate_context.clone() else { return };
+    let ambient = climate.ambient_temperature;
+    let ticks = steps as f32;
+    if climate.snow_clears || ambient >= SNOW_INSTANT_MELT_TEMPERATURE {
+        game.snow.depth = 0.0;
+        for entity in game.entities.iter_mut()
+            .filter(|e| matches!(e.kind, EntityKind::Tree | EntityKind::Bush)) {
+            entity.snow = 0.0;
+        }
+    } else if ambient > 0 {
+        let factor = if climate.rain { SNOW_RAIN_MELT_FACTOR } else { 1.0 };
+        game.snow.depth = (game.snow.depth - SNOW_MELT_RATE * ambient as f32 * factor * ticks).max(0.0);
+        let canopy = CANOPY_SNOW_MELT * ambient as f32 * ticks;
+        for entity in game.entities.iter_mut()
+            .filter(|e| matches!(e.kind, EntityKind::Tree | EntityKind::Bush)) {
+            entity.snow = (entity.snow - canopy).max(0.0);
+        }
+    }
+    prune_snow_tracks(game);
+}
+
+// Позиция моба после пропущенных тиков: один вызов C-симуляции по локальной
+// карте 9x9 вместо потиковой работы движка.
+fn sleep_shift_position(game: &Game, active: &HashSet<(i32, i32)>, occupied: &HashSet<(i32, i32)>,
+                         x: i32, y: i32, seed: u64, pursue: bool, steps: u32) -> (i32, i32) {
+    let mut tiles = [0u8; 81];
+    for dy in -4..=4 {
+        for dx in -4..=4 {
+            let (Some(nx), Some(ny)) = (x.checked_add(dx), y.checked_add(dy)) else { continue };
+            if nx.abs_diff(0) > COORDINATE_LIMIT as u32 || ny.abs_diff(0) > COORDINATE_LIMIT as u32 { continue; }
+            if !active.contains(&chunk_of(nx, ny)) || water_at(game, nx, ny) != 0 { continue; }
+            if (nx, ny) == (game.x, game.y) || occupied.contains(&(nx, ny)) { continue; }
+            tiles[((dy + 4) * 9 + dx + 4) as usize] = 1;
+        }
+    }
+    tiles[40] = 1;
+    let cell = unsafe {
+        survive_mob_sleep_shift(tiles.as_ptr(), game.x - x, game.y - y, steps,
+                                (seed & 0xffff_ffff) as u32, u32::from(pursue))
+    };
+    if (0..81).contains(&cell) && tiles[cell as usize] != 0 {
+        let ox = cell % 9 - 4;
+        let oy = cell / 9 - 4;
+        if let (Some(nx), Some(ny)) = (x.checked_add(ox), y.checked_add(oy)) {
+            return (nx, ny);
+        }
+    }
+    (x, y)
+}
+
+// Телепортация мобов на утро: каждый моб сдвигается C-симуляцией на число
+// пропущенных тиков (животные бродят, враждебные тянутся к палатке), при
+// этом последовательно обновляется занятость клеток, чтобы никто не слипся.
+fn sleep_shift_mobs(game: &mut Game, steps: u64) {
+    let active: HashSet<_> = game.generated_chunks.iter().copied().collect();
+    let simulated = u32::try_from(steps).unwrap_or(u32::MAX);
+    let mut occupied: HashSet<(i32, i32)> = game.entities.iter().map(|e| (e.x, e.y))
+        .chain(game.hostiles.iter().map(|m| (m.x, m.y)))
+        .chain(game.campfires.iter().map(|f| (f.x, f.y)))
+        .chain(game.boats.iter().map(|b| (b.x, b.y)))
+        .chain(game.chests.iter().map(|c| (c.x, c.y)))
+        .chain(game.tents.iter().map(|t| (t.x, t.y)))
+        .chain(std::iter::once((game.x, game.y)))
+        .collect();
+    let mut moves: Vec<(usize, i32, i32)> = Vec::new();
+    for (index, entity) in game.entities.iter().enumerate() {
+        if entity.kind != EntityKind::Animal || !active.contains(&chunk_of(entity.x, entity.y)) { continue; }
+        let (x, y) = (entity.x, entity.y);
+        occupied.remove(&(x, y));
+        let seed = noise(game.seed ^ (index as u64) ^ 0x736c_6565, x, y);
+        let (nx, ny) = sleep_shift_position(game, &active, &occupied, x, y, seed, false, simulated);
+        occupied.insert((nx, ny));
+        moves.push((index, nx, ny));
+    }
+    for (index, nx, ny) in moves {
+        game.entities[index].x = nx;
+        game.entities[index].y = ny;
+    }
+    let mut moves: Vec<(usize, i32, i32)> = Vec::new();
+    for (index, mob) in game.hostiles.iter().enumerate() {
+        if !active.contains(&chunk_of(mob.x, mob.y)) { continue; }
+        let (x, y) = (mob.x, mob.y);
+        occupied.remove(&(x, y));
+        let seed = noise(game.seed ^ mob.id ^ 0x736c_6565, x, y);
+        let (nx, ny) = sleep_shift_position(game, &active, &occupied, x, y, seed, true, simulated);
+        occupied.insert((nx, ny));
+        moves.push((index, nx, ny));
+    }
+    for (index, nx, ny) in moves {
+        game.hostiles[index].x = nx;
+        game.hostiles[index].y = ny;
+        game.hostiles[index].last_dir = 0;
+    }
 }
 
 fn apply_action(game: &mut Game, action: &str) -> Result<(), String> {
@@ -1560,7 +2037,7 @@ fn apply_action(game: &mut Game, action: &str) -> Result<(), String> {
         game.entities.iter().any(|e| e.x.abs_diff(0) > COORDINATE_LIMIT as u32 + 32 || e.y.abs_diff(0) > COORDINATE_LIMIT as u32 + 32 ||
             (e.kind != EntityKind::Tree && e.autumn_color.is_some())) ||
         game.mining.iter().any(|m| m.hits == 0 || m.hits >= 5 ||
-            !game.entities.iter().any(|e| matches!(e.kind, EntityKind::Tree | EntityKind::Stone | EntityKind::IronOre) && e.x == m.x && e.y == m.y)) {
+            !game.entities.iter().any(|e| matches!(e.kind, EntityKind::Tree | EntityKind::Stone | EntityKind::IronOre | EntityKind::CoalOre) && e.x == m.x && e.y == m.y)) {
         return Err("invalid or unsupported game save".into());
     }
     let mut unique = HashSet::new();
@@ -1605,6 +2082,8 @@ fn apply_action(game: &mut Game, action: &str) -> Result<(), String> {
         game.health = 100;
         game.hunger = 100;
         game.climate_exposure = 0;
+        game.in_tent = false;
+        for tent in &mut game.tents { tent.occupied = false; }
         game.message = "Вы возродились.".into();
         generate_nearby(game)?;
         return Ok(());
@@ -1629,6 +2108,7 @@ fn apply_action(game: &mut Game, action: &str) -> Result<(), String> {
     let mut moved = false;
     match action {
         "up" | "down" | "left" | "right" | "up_left" | "up_right" | "down_left" | "down_right" => {
+            if game.in_tent { return Err("you are inside the tent".into()); }
             let (dx, dy) = match action {
                 "up" => (0, -1), "down" => (0, 1),
                 "left" => (-1, 0), "right" => (1, 0),
@@ -1764,6 +2244,19 @@ fn apply_action(game: &mut Game, action: &str) -> Result<(), String> {
             game.inventory.chest = game.inventory.chest.checked_add(1).ok_or("chest overflow")?;
             game.inventory.planks -= 8;
         }
+        // Факелы: уголь + доска — четыре штуки, как в Minecraft.
+        "craft_torch" => {
+            if game.inventory.coal < 1 || game.inventory.planks < 1 { return Err("not enough resources".into()); }
+            game.inventory.torch = game.inventory.torch.checked_add(4).ok_or("torch overflow")?;
+            game.inventory.coal -= 1;
+            game.inventory.planks -= 1;
+        }
+        // Палатка: пять шерсти треугольником (3 сверху, 1 в центре, 1 снизу).
+        "craft_tent" => {
+            if game.inventory.wool < 5 { return Err("not enough wool".into()); }
+            game.inventory.tent = game.inventory.tent.checked_add(1).ok_or("tent overflow")?;
+            game.inventory.wool -= 5;
+        }
         _ if action.starts_with("place_boat:") => {
             let (x, y) = target_position(action)?;
             if !adjacent(game, x, y) || water_at(game, x, y) == 0 || game.in_boat ||
@@ -1872,7 +2365,59 @@ fn apply_action(game: &mut Game, action: &str) -> Result<(), String> {
             game.inventory.chest -= 1;
             game.chests.push(Chest { x, y, items: BTreeMap::new() });
         }
-        _ if action.starts_with("light_fire:") || action.starts_with("cook_fire:") || action.starts_with("take_fire:") => {
+        _ if action.starts_with("place_tent:") => {
+            let (x, y) = target_position(action)?;
+            if !adjacent(game, x, y) { return Err("tent position is out of reach".into()); }
+            if x.abs_diff(0) > COORDINATE_LIMIT as u32 || y.abs_diff(0) > COORDINATE_LIMIT as u32 {
+                return Err("world coordinate limit reached".into());
+            }
+            if game.inventory.tent == 0 { return Err("tent not owned".into()); }
+            if water_at(game, x, y) != 0 || game.entities.iter().any(|e| (e.x, e.y) == (x, y)) ||
+                game.hostiles.iter().any(|e| (e.x, e.y) == (x, y)) ||
+                game.campfires.iter().any(|f| (f.x, f.y) == (x, y)) ||
+                game.tents.iter().any(|t| (t.x, t.y) == (x, y)) ||
+                game.boats.iter().any(|b| (b.x, b.y) == (x, y)) ||
+                game.chests.iter().any(|c| (c.x, c.y) == (x, y)) {
+                return Err("tent position is occupied".into());
+            }
+            game.inventory.tent -= 1;
+            game.tents.push(Tent { x, y, occupied: false });
+        }
+        _ if action.starts_with("take_tent:") => {
+            let (x, y) = target_position(action)?;
+            if !adjacent(game, x, y) { return Err("tent is out of reach".into()); }
+            let index = game.tents.iter().position(|t| (t.x, t.y) == (x, y))
+                .ok_or("tent not found")?;
+            if game.tents[index].occupied || game.in_tent { return Err("tent is occupied".into()); }
+            game.tents.remove(index);
+            game.inventory.tent = game.inventory.tent.checked_add(1).ok_or("tent overflow")?;
+            game.message = "Палатка собрана.".into();
+        }
+        _ if action.starts_with("enter_tent:") => {
+            let (x, y) = target_position(action)?;
+            if !adjacent(game, x, y) { return Err("tent is out of reach".into()); }
+            if game.in_tent { return Err("already inside the tent".into()); }
+            let index = game.tents.iter().position(|t| (t.x, t.y) == (x, y))
+                .ok_or("tent not found")?;
+            if game.tents[index].occupied { return Err("tent is occupied".into()); }
+            game.tents[index].occupied = true;
+            game.in_tent = true;
+            game.message = "Вы забрались в палатку.".into();
+        }
+        _ if action.starts_with("sleep:") => {
+            let (x, y) = target_position(action)?;
+            if !game.in_tent { return Err("not inside the tent".into()); }
+            if !adjacent(game, x, y) { return Err("tent is out of reach".into()); }
+            let index = game.tents.iter().position(|t| (t.x, t.y) == (x, y) && t.occupied)
+                .ok_or("tent not found")?;
+            let steps = u64::from(game.sleep_ticks.min(MAX_SLEEP_TICKS));
+            fast_forward_sleep(game, steps);
+            game.tents[index].occupied = false;
+            game.in_tent = false;
+            game.message = "Вы проснулись утром.".into();
+        }
+        _ if action.starts_with("light_fire:") || action.starts_with("cook_fire:") ||
+             action.starts_with("take_fire:") || action.starts_with("douse_fire:") => {
             let (x, y) = target_position(action)?;
             if !adjacent(game, x, y) { return Err("fire is out of reach".into()); }
             let i = game.campfires.iter().position(|f| (f.x, f.y) == (x, y)).ok_or("fire not found")?;
@@ -1880,6 +2425,13 @@ fn apply_action(game: &mut Game, action: &str) -> Result<(), String> {
                 if game.inventory.lighter == 0 { return Err("lighter not owned".into()); }
                 if game.campfires[i].lit { return Err("fire already lit".into()); }
                 game.campfires[i].lit = true;
+                game.message = "Костёр зажжён.".into();
+            } else if action.starts_with("douse_fire:") {
+                if game.inventory.lighter == 0 { return Err("lighter not owned".into()); }
+                if !game.campfires[i].lit { return Err("fire is not lit".into()); }
+                game.campfires[i].lit = false;
+                game.campfires[i].cooking = None;
+                game.message = "Костёр потушен.".into();
             } else if action.starts_with("cook_fire:") {
                 if !game.campfires[i].lit || game.campfires[i].cooking.is_some() {
                     return Err("fire is not ready to cook".into());
@@ -2010,13 +2562,13 @@ fn apply_action(game: &mut Game, action: &str) -> Result<(), String> {
             }
             let (x, y) = target_position(action)?;
             if !within_reach(game, x, y) { return Err("target is out of reach".into()); }
-            let index = game.entities.iter().position(|e| matches!(e.kind, EntityKind::Tree | EntityKind::Stone | EntityKind::IronOre) && e.x == x && e.y == y)
+            let index = game.entities.iter().position(|e| matches!(e.kind, EntityKind::Tree | EntityKind::Stone | EntityKind::IronOre | EntityKind::CoalOre) && e.x == x && e.y == y)
                 .ok_or("mineable entity not found")?;
             let kind = game.entities[index].kind;
             let progress = game.mining.iter().position(|m| m.x == x && m.y == y);
             let hits = progress.map_or(1, |i| game.mining[i].hits + 1);
-            let required = if matches!(kind, EntityKind::Stone | EntityKind::IronOre) && iron_pickaxe { 1 }
-                else if matches!(kind, EntityKind::Stone | EntityKind::IronOre) && use_pickaxe { 2 } else { 5 };
+            let required = if matches!(kind, EntityKind::Stone | EntityKind::IronOre | EntityKind::CoalOre) && iron_pickaxe { 1 }
+                else if matches!(kind, EntityKind::Stone | EntityKind::IronOre | EntityKind::CoalOre) && use_pickaxe { 2 } else { 5 };
             if hits >= required {
                 if kind == EntityKind::Tree {
                     game.inventory.wood = game.inventory.wood.checked_add(if game.inventory.axe > 0 || game.inventory.iron_axe > 0 { 4 } else { 2 }).ok_or("wood overflow")?;
@@ -2027,8 +2579,13 @@ fn apply_action(game: &mut Game, action: &str) -> Result<(), String> {
                     game.inventory.stone = game.inventory.stone.checked_add(2).ok_or("stone overflow")?;
                     if kind == EntityKind::IronOre {
                         game.inventory.iron = game.inventory.iron.checked_add(1).ok_or("iron overflow")?;
+                        game.message = "Собран камень.".into();
+                    } else if kind == EntityKind::CoalOre {
+                        game.inventory.coal = game.inventory.coal.checked_add(1).ok_or("coal overflow")?;
+                        game.message = "Добыт уголь.".into();
+                    } else {
+                        game.message = "Собран камень.".into();
                     }
-                    game.message = "Собран камень.".into();
                 }
                 game.entities.remove(index);
                 if let Some(i) = progress { game.mining.remove(i); }
@@ -2335,9 +2892,9 @@ mod tests {
         action(&mut game, "shear:17:8").unwrap();
         assert!(game.entities[0].sheared);
         // Состояние таймера сохраняется в кэше чанка.
-        let chunk = encode_chunk((2, 1), &game.entities, &game.mining, &game.snow_tracks).unwrap();
+        let chunk = encode_chunk((2, 1), &game.entities, &game.mining, &game.snow_tracks, &game.fallen_leaves).unwrap();
         assert_eq!(chunk.animals.iter().map(|a| a.sheared_ticks).collect::<Vec<_>>(), vec![WOOL_REGROW_TICKS]);
-        let (decoded, _, decoded_tracks) = decode_chunk(&chunk).unwrap();
+        let (decoded, _, decoded_tracks, _) = decode_chunk(&chunk).unwrap();
         assert!(decoded_tracks.is_empty());
         assert_eq!(decoded.iter().filter(|e| e.kind == EntityKind::Animal)
             .map(|e| (e.sheared, e.sheared_ticks)).collect::<Vec<_>>(), vec![(true, WOOL_REGROW_TICKS)]);
@@ -2380,7 +2937,7 @@ mod tests {
         game.snow.depth = 0.5;
         // Январь: снегопад поднимает глубину до сезонной цели и копит осадки.
         game.climate_context = Some(ClimateContext {
-            temperature: -10, frozen: false, snow_target: 0.85, snowing: true,
+            temperature: -10, ambient_temperature: -10, frozen: false, snow_target: 0.85, snowing: true,
             ..ClimateContext::default()
         });
         action(&mut game, "tick").unwrap();
@@ -2409,14 +2966,50 @@ mod tests {
         assert_eq!(game.snow_tracks.iter().map(|t| (t.x, t.y)).collect::<Vec<_>>(),
                    vec![(17, 8), (18, 8)]);
 
-        // Март–апрель: дождь ускоряет активное таяние, но не ниже допуска.
+        // Положительная температура: дождь ускоряет таяние, скорость растёт с теплом.
         game.snow.depth = 0.7;
         game.climate_context = Some(ClimateContext {
-            temperature: 5, frozen: false, snow_target: 0.45, melting: true, rain: true,
+            temperature: 5, ambient_temperature: 5, frozen: false, snow_target: 0.45, rain: true,
             ..ClimateContext::default()
         });
         action(&mut game, "tick").unwrap();
-        assert!((game.snow.depth - (0.7 - SNOW_MELT_RATE * SNOW_RAIN_MELT_FACTOR)).abs() < 0.001);
+        assert!((game.snow.depth - (0.7 - SNOW_MELT_RATE * 5.0 * SNOW_RAIN_MELT_FACTOR)).abs() < 0.001);
+
+        // Чем теплее воздух, тем быстрее тает снег: +9 °C быстрее, чем +2 °C.
+        game.snow.depth = 0.7;
+        game.climate_context = Some(ClimateContext {
+            temperature: 2, ambient_temperature: 2, frozen: false, snow_target: 0.45,
+            ..ClimateContext::default()
+        });
+        action(&mut game, "tick").unwrap();
+        let cool_melt = 0.7 - game.snow.depth;
+        game.snow.depth = 0.7;
+        game.climate_context.as_mut().unwrap().ambient_temperature = 9;
+        action(&mut game, "tick").unwrap();
+        let warm_melt = 0.7 - game.snow.depth;
+        assert!((cool_melt - SNOW_MELT_RATE * 2.0).abs() < 0.001);
+        assert!((warm_melt - SNOW_MELT_RATE * 9.0).abs() < 0.001);
+        assert!(warm_melt > cool_melt * 4.0);
+
+        // При +10 °C и выше снег тает моментально.
+        for ambient in [SNOW_INSTANT_MELT_TEMPERATURE, 20] {
+            game.snow.depth = 1.0;
+            game.climate_context = Some(ClimateContext {
+                temperature: ambient, ambient_temperature: ambient, frozen: false, snow_target: 0.45,
+                ..ClimateContext::default()
+            });
+            action(&mut game, "tick").unwrap();
+            assert_eq!(game.snow.depth, 0.0, "при +{ambient} °C снег тает сразу");
+        }
+
+        // На морозе снег не тает, даже если сезонная цель ниже текущей глубины.
+        game.snow.depth = 0.7;
+        game.climate_context = Some(ClimateContext {
+            temperature: -5, ambient_temperature: -5, frozen: false, snow_target: 0.3,
+            ..ClimateContext::default()
+        });
+        action(&mut game, "tick").unwrap();
+        assert_eq!(game.snow.depth, 0.7);
 
         // Старые следы истекают, а в декабре/мае снег и следы очищаются полностью.
         game.snow.depth = 1.0;
@@ -2425,7 +3018,7 @@ mod tests {
         assert!(game.snow_tracks.is_empty());
         record_snow_track(&mut game, 17, 8, 1, 0, 0);
         game.climate_context = Some(ClimateContext {
-            temperature: -10, frozen: false, snow_target: 0.0, snow_clears: true,
+            temperature: -10, ambient_temperature: -10, frozen: false, snow_target: 0.0, snow_clears: true,
             ..ClimateContext::default()
         });
         action(&mut game, "tick").unwrap();
@@ -2434,11 +3027,197 @@ mod tests {
     }
 
     #[test]
+    fn canopy_snow_accumulates_on_trees_and_melts_in_spring() {
+        let mut rules = configured_rules();
+        rules.world_type = "Плоский".into();
+        let mut game = initial_game_with_rules(42, Some(rules)).unwrap();
+        game.entities = vec![Entity::new(EntityKind::Tree, 17, 8), Entity::new(EntityKind::Bush, 18, 8),
+                             Entity::new(EntityKind::Stone, 19, 8)];
+        game.climate_context = Some(ClimateContext { temperature: -10, ambient_temperature: -10,
+            frozen: false, snow_target: 0.85, snowing: true, ..ClimateContext::default() });
+        for _ in 0..10 { action(&mut game, "tick").unwrap(); }
+        assert!(game.entities[0].snow > 0.1, "снег должен копиться на дереве");
+        assert!(game.entities[1].snow > 0.1, "снег должен копиться на кусте");
+        assert_eq!(game.entities[2].snow, 0.0, "камень снег не удерживает");
+        let peak = game.entities[0].snow;
+        // Без осадков снег на кронах держится.
+        game.climate_context.as_mut().unwrap().snowing = false;
+        for _ in 0..5 { action(&mut game, "tick").unwrap(); }
+        assert_eq!(game.entities[0].snow, peak);
+        // На морозе снег на кронах не тает.
+        game.climate_context.as_mut().unwrap().ambient_temperature = -1;
+        game.climate_context.as_mut().unwrap().snow_target = 0.7;
+        for _ in 0..5 { action(&mut game, "tick").unwrap(); }
+        assert_eq!(game.entities[0].snow, peak, "на морозе снег на кронах держится");
+        // При положительной температуре снег на кронах тает, и тем быстрее, чем теплее.
+        game.climate_context.as_mut().unwrap().ambient_temperature = 2;
+        for _ in 0..5 { action(&mut game, "tick").unwrap(); }
+        assert!(game.entities[0].snow < peak, "в тепле снег на кронах тает");
+        assert!(game.entities[1].snow < peak);
+        // При +10 °C и выше снега на кронах не остаётся сразу.
+        game.climate_context = Some(ClimateContext { temperature: 15, ambient_temperature: 15, frozen: false,
+            snow_target: 0.0, ..ClimateContext::default() });
+        action(&mut game, "tick").unwrap();
+        assert_eq!((game.entities[0].snow, game.entities[1].snow), (0.0, 0.0));
+    }
+
+    #[test]
+    fn fallen_leaves_spawn_in_autumn_age_to_withered_and_expire() {
+        let mut rules = configured_rules();
+        rules.world_type = "Плоский".into();
+        let mut game = initial_game_with_rules(42, Some(rules)).unwrap();
+        game.entities = vec![Entity::new(EntityKind::Tree, 17, 8)];
+        game.entities[0].autumn_color = Some(AutumnColor::Red);
+        game.climate_context = Some(ClimateContext { temperature: 10, frozen: false, leaf_fall: 1.0,
+            ..ClimateContext::default() });
+        for _ in 0..80 { action(&mut game, "tick").unwrap(); }
+        assert!(!game.fallen_leaves.is_empty(), "в листопад появляются опавшие листья");
+        assert!(game.fallen_leaves.iter().all(|leaf| leaf.color == AutumnColor::Red));
+        assert!(game.fallen_leaves.iter().all(|leaf| (leaf.x - 17).abs() <= 1 && (leaf.y - 8).abs() <= 1));
+        let born = game.fallen_leaves[0].born;
+        // Через 4 дня лист становится жухлым (коричневым), но ещё лежит.
+        game.ticks = born + FALLEN_LEAF_FRESH_TICKS + 1;
+        game.climate_context.as_mut().unwrap().leaf_fall = 0.0;
+        action(&mut game, "tick").unwrap();
+        assert!(!game.fallen_leaves.is_empty(), "жухлые листья ещё лежат");
+        // Ещё через 4 дня листья исчезают.
+        game.ticks = born + FALLEN_LEAF_FRESH_TICKS + FALLEN_LEAF_WITHERED_TICKS + 200;
+        action(&mut game, "tick").unwrap();
+        assert!(game.fallen_leaves.is_empty(), "старые листья исчезают");
+    }
+
+    #[test]
+    fn canopy_snow_and_fallen_leaves_survive_chunk_cache() {
+        let mut rules = configured_rules();
+        rules.world_type = "Плоский".into();
+        let mut game = initial_game_with_rules(42, Some(rules)).unwrap();
+        game.entities = vec![Entity::new(EntityKind::Tree, 17, 8), Entity::new(EntityKind::Bush, 18, 8)];
+        game.entities[0].snow = 0.5;
+        game.entities[1].snow = 0.25;
+        game.entities[0].autumn_color = Some(AutumnColor::Orange);
+        game.fallen_leaves.push(FallenLeaf { x: 17, y: 9, color: AutumnColor::Orange, born: 0 });
+        game.x = -100;
+        game.y = -100;
+        action(&mut game, "inspect").unwrap();
+        assert!(game.cached_chunks.iter().any(|c| !c.canopy_snow.is_empty() && !c.fallen_leaves.is_empty()));
+        game = serde_json::from_str(&serde_json::to_string(&game).unwrap()).unwrap();
+        game.x = 16;
+        game.y = 8;
+        action(&mut game, "inspect").unwrap();
+        let tree = game.entities.iter().find(|e| e.kind == EntityKind::Tree && (e.x, e.y) == (17, 8)).unwrap();
+        let bush = game.entities.iter().find(|e| e.kind == EntityKind::Bush && (e.x, e.y) == (18, 8)).unwrap();
+        assert!((tree.snow - 0.5).abs() < 0.01);
+        assert!((bush.snow - 0.25).abs() < 0.01);
+        assert_eq!(game.fallen_leaves, vec![FallenLeaf { x: 17, y: 9, color: AutumnColor::Orange, born: 0 }]);
+    }
+
+    #[test]
+    fn tent_crafting_placement_pickup_and_sleep_fast_forward() {
+        let mut rules = configured_rules();
+        rules.world_type = "Плоский".into();
+        let mut game = initial_game_with_rules(42, Some(rules)).unwrap();
+        game.entities.clear();
+        game.hostiles.clear();
+        game.campfires.clear();
+        game.boats.clear();
+        game.chests.clear();
+        game.tents.clear();
+        game.inventory.wool = 6;
+        action(&mut game, "craft_tent").unwrap();
+        assert_eq!((game.inventory.wool, game.inventory.tent), (1, 1));
+        action(&mut game, "place_tent:17:8").unwrap();
+        assert_eq!((game.inventory.tent, game.tents.len()), (0, 1));
+        assert_eq!((game.tents[0].x, game.tents[0].y, game.tents[0].occupied), (17, 8, false));
+        action(&mut game, "take_tent:17:8").unwrap();
+        assert_eq!((game.inventory.tent, game.tents.len()), (1, 0));
+        assert_eq!(game.message, "Палатка собрана.");
+        action(&mut game, "place_tent:17:8").unwrap();
+        action(&mut game, "enter_tent:17:8").unwrap();
+        assert!(game.in_tent);
+        assert!(game.tents[0].occupied);
+        assert_eq!(game.message, "Вы забрались в палатку.");
+        assert!(action(&mut game, "right").is_err(), "в палатке нельзя ходить");
+        game.sleep_ticks = 240;
+        action(&mut game, "sleep:17:8").unwrap();
+        assert!(!game.in_tent);
+        assert!(!game.tents[0].occupied);
+        assert_eq!(game.ticks, 240);
+        assert_eq!(game.hunger, 94);
+        assert_eq!(game.message, "Вы проснулись утром.");
+    }
+
+    #[test]
+    fn sleeping_melts_snow_by_air_temperature() {
+        let mut rules = configured_rules();
+        rules.world_type = "Плоский".into();
+        let mut game = initial_game_with_rules(42, Some(rules)).unwrap();
+        game.entities.clear();
+        game.hostiles.clear();
+        game.campfires.clear();
+        game.climate_context = Some(ClimateContext {
+            temperature: 5, ambient_temperature: 5, frozen: false, snow_target: 0.0,
+            ..ClimateContext::default()
+        });
+        game.snow.depth = 0.9;
+        game.sleep_ticks = 120;
+        game.inventory.tent = 1;
+        action(&mut game, "place_tent:17:8").unwrap();
+        action(&mut game, "enter_tent:17:8").unwrap();
+        action(&mut game, "sleep:17:8").unwrap();
+        let expected = (0.9 - SNOW_MELT_RATE * 5.0 * 120.0).max(0.0);
+        assert!((game.snow.depth - expected).abs() < 0.001, "за тёплую ночь снег тает");
+
+        // На морозе за ночь снег не тает.
+        game.climate_context.as_mut().unwrap().ambient_temperature = -5;
+        game.climate_context.as_mut().unwrap().temperature = -5;
+        game.snow.depth = 0.9;
+        game.sleep_ticks = 120;
+        action(&mut game, "enter_tent:17:8").unwrap();
+        action(&mut game, "sleep:17:8").unwrap();
+        assert_eq!(game.snow.depth, 0.9);
+
+        // При +10 °C и выше снег исчезает моментально.
+        game.climate_context.as_mut().unwrap().ambient_temperature = 10;
+        game.climate_context.as_mut().unwrap().temperature = 10;
+        game.sleep_ticks = 120;
+        action(&mut game, "enter_tent:17:8").unwrap();
+        action(&mut game, "sleep:17:8").unwrap();
+        assert_eq!(game.snow.depth, 0.0);
+    }
+
+    #[test]
+    fn sleeping_moves_animals_with_c_shift_and_spawns_nothing() {
+        let mut rules = configured_rules();
+        rules.world_type = "Плоский".into();
+        let mut game = initial_game_with_rules(42, Some(rules)).unwrap();
+        game.entities.clear();
+        game.hostiles.clear();
+        game.campfires.clear();
+        game.boats.clear();
+        game.chests.clear();
+        game.tents.clear();
+        game.entities.push(Entity::new(EntityKind::Animal, 18, 8));
+        game.entities[0].id = Some(1);
+        game.next_animal_id = 2;
+        game.inventory.tent = 1;
+        action(&mut game, "place_tent:17:8").unwrap();
+        action(&mut game, "enter_tent:17:8").unwrap();
+        game.sleep_ticks = 240;
+        let before = (game.entities[0].x, game.entities[0].y);
+        action(&mut game, "sleep:17:8").unwrap();
+        assert_ne!((game.entities[0].x, game.entities[0].y), before);
+        assert_eq!(game.entities.len(), 1, "во сне новые мобы не появляются");
+        assert!(game.hostiles.is_empty());
+        assert_eq!(game.entities[0].id, Some(1));
+    }
+
+    #[test]
     fn cached_chunks_are_bounded_around_player() {
         let mut cached: Vec<CachedChunk> = (0..300)
             .map(|index| CachedChunk {
                 x: index, y: 0, data: String::new(),
-                animals: Vec::new(), iron_ore: Vec::new(), tree_colors: Vec::new(), snow_tracks: Vec::new(),
+                animals: Vec::new(), iron_ore: Vec::new(), coal_ore: Vec::new(), tree_colors: Vec::new(), snow_tracks: Vec::new(),
+                canopy_snow: Vec::new(), fallen_leaves: Vec::new(),
             })
             .collect();
         trim_cached_chunks(&mut cached, 150, 0);
@@ -2448,7 +3227,8 @@ mod tests {
         let mut small: Vec<CachedChunk> = (0..5)
             .map(|index| CachedChunk {
                 x: index, y: 0, data: String::new(),
-                animals: Vec::new(), iron_ore: Vec::new(), tree_colors: Vec::new(), snow_tracks: Vec::new(),
+                animals: Vec::new(), iron_ore: Vec::new(), coal_ore: Vec::new(), tree_colors: Vec::new(), snow_tracks: Vec::new(),
+                canopy_snow: Vec::new(), fallen_leaves: Vec::new(),
             })
             .collect();
         trim_cached_chunks(&mut small, 0, 0);
@@ -2558,8 +3338,8 @@ mod tests {
         game.mining.clear();
         game.cached_chunks.retain(|c| (c.x, c.y) != (3, 1));
         game.cached_chunks.push(CachedChunk {
-            x: 3, y: 1, data: "bad".into(), animals: Vec::new(), iron_ore: Vec::new(), tree_colors: Vec::new(),
-            snow_tracks: Vec::new(),
+            x: 3, y: 1, data: "bad".into(), animals: Vec::new(), iron_ore: Vec::new(), coal_ore: Vec::new(), tree_colors: Vec::new(),
+            snow_tracks: Vec::new(), canopy_snow: Vec::new(), fallen_leaves: Vec::new(),
         });
         game.entities.push(Entity::new(EntityKind::Stone, 8, 8));
         GENERATE_NEARBY_CALLS.with(|count| count.set(0));
@@ -2684,6 +3464,20 @@ mod tests {
     }
 
     #[test]
+    fn overheat_starts_at_twenty_five_degrees() {
+        let mut game = initial_game(42).unwrap();
+        game.climate_context = Some(ClimateContext { temperature: 24, frozen: false, ..ClimateContext::default() });
+        for _ in 0..20 { action(&mut game, "tick").unwrap(); }
+        assert_eq!(game.climate_exposure, 0, "при +24 °C перегрева ещё нет");
+        assert_eq!(game.health, 100);
+        game.climate_context = Some(ClimateContext { temperature: 25, frozen: false, ..ClimateContext::default() });
+        for _ in 0..15 { action(&mut game, "tick").unwrap(); }
+        assert_eq!(game.climate_exposure, 15, "с +25 °C начинается перегрев");
+        assert_eq!(game.health, 98);
+        assert_eq!(game.message, "Вы перегреваетесь!");
+    }
+
+    #[test]
     fn frozen_lakes_do_not_drown_players() {
             let mut game = initial_game(42).unwrap();
             let (x, y) = (-400..400).flat_map(|y| (-400..400).map(move |x| (x, y)))
@@ -2724,7 +3518,7 @@ mod tests {
             let mut game = base.clone();
             game.entities.retain(|e| !((17..=20).contains(&e.x) && (6..=10).contains(&e.y)));
             game.entities.push(Entity::new(EntityKind::Stone, 18, 8));
-            game.hostiles.push(Hostile { id: 1, kind, x: 19, y: 8, health: kind.health() });
+            game.hostiles.push(Hostile { id: 1, kind, x: 19, y: 8, health: kind.health(), last_dir: 0 });
             game.next_hostile_id = 2;
             game.spawn_context = Some(hostile_context(true));
             action(&mut game, "tick").unwrap();
@@ -2755,7 +3549,7 @@ mod tests {
         let weights = [5.831189, 4.399809, -0.397546, -0.787944, -0.431677, -13.123958, 0.834763, -0.629557];
         for kind in [HostileKind::Zombie, HostileKind::Skeleton, HostileKind::Spider, HostileKind::Vampire] {
             let mut game = base.clone();
-            game.hostiles.push(Hostile { id: 1, kind, x: 10, y: 8, health: kind.health() });
+            game.hostiles.push(Hostile { id: 1, kind, x: 10, y: 8, health: kind.health(), last_dir: 0 });
             let mut positions = HashSet::new();
             for _ in 0..20 {
                 if game.health < 100 { break; }
@@ -2798,7 +3592,7 @@ mod tests {
         rules.game_mode = "Приключение".into();
         let mut game = initial_game_with_rules(42, Some(rules)).unwrap();
         game.entities.retain(|e| (e.x, e.y) != (17, 8));
-        game.hostiles.push(Hostile { id: 1, kind: HostileKind::Vampire, x: 17, y: 8, health: 9 });
+        game.hostiles.push(Hostile { id: 1, kind: HostileKind::Vampire, x: 17, y: 8, health: 9, last_dir: 0 });
         game.next_hostile_id = 2;
         game.spawn_context = Some(hostile_context(true));
         action(&mut game, "tick").unwrap();
@@ -2816,7 +3610,7 @@ mod tests {
         rules.world_type = "Плоский".into();
         let mut base = initial_game_with_rules(42, Some(rules)).unwrap();
         base.entities.retain(|e| (e.x, e.y) != (17, 8));
-        base.hostiles.push(Hostile { id: 1, kind: HostileKind::Zombie, x: 17, y: 8, health: 3 });
+        base.hostiles.push(Hostile { id: 1, kind: HostileKind::Zombie, x: 17, y: 8, health: 3, last_dir: 0 });
         base.next_hostile_id = 2;
         for (difficulty, expected) in [(Difficulty::Easy, 98), (Difficulty::Normal, 97), (Difficulty::Hard, 96)] {
             let mut game = base.clone();
@@ -2836,7 +3630,7 @@ mod tests {
         game.entities.clear();
         game.hostiles = (0..MAX_HOSTILES).map(|i| Hostile {
             id: i as u64 + 1, kind: HostileKind::Zombie,
-            x: game.x + 3 + i as i32, y: game.y + 3, health: 3
+            x: game.x + 3 + i as i32, y: game.y + 3, health: 3, last_dir: 0
         }).collect();
         game.next_hostile_id = MAX_HOSTILES as u64 + 1;
         game.spawn_context = Some(SpawnContext { density: HostileDensity::High, ..hostile_context(true) });
@@ -2976,6 +3770,156 @@ mod tests {
         assert_eq!(game.mining.iter().find(|m| (m.x, m.y) == (17, 8)).unwrap().hits, 1);
         for _ in 0..4 { action(&mut game, "mine:17:8").unwrap(); }
         assert_eq!((game.inventory.iron, game.inventory.stone), (1, 2));
+    }
+
+    #[test]
+    fn coal_ore_mining_cache_round_trip_and_torch_crafting() {
+        let mut game = initial_game(42).unwrap();
+        game.entities.retain(|e| (e.x, e.y) != (17, 8));
+        game.entities.push(Entity::new(EntityKind::CoalOre, 17, 8));
+        game.inventory.pickaxe = 1;
+        game.x = -100;
+        game.y = -100;
+        action(&mut game, "inspect").unwrap();
+        game = serde_json::from_str(&serde_json::to_string(&game).unwrap()).unwrap();
+        game.x = 16;
+        game.y = 8;
+        action(&mut game, "inspect").unwrap();
+        assert!(game.entities.iter().any(|e| e.kind == EntityKind::CoalOre && (e.x, e.y) == (17, 8)));
+        action(&mut game, "mine_pickaxe:17:8").unwrap();
+        action(&mut game, "mine_pickaxe:17:8").unwrap();
+        assert_eq!((game.inventory.coal, game.inventory.stone), (1, 2));
+        assert_eq!(game.message, "Добыт уголь.");
+        assert!(!game.entities.iter().any(|e| e.kind == EntityKind::CoalOre && (e.x, e.y) == (17, 8)));
+        game.inventory.planks = 1;
+        action(&mut game, "craft_torch").unwrap();
+        assert_eq!((game.inventory.coal, game.inventory.planks, game.inventory.torch), (0, 0, 4));
+        assert_rejected_unchanged(&mut game, "craft_torch");
+    }
+
+    #[test]
+    fn campfire_ignition_and_dousing_toggle_safely() {
+        let mut game = initial_game(42).unwrap();
+        game.entities.retain(|e| (e.x, e.y) != (17, 8));
+        game.campfires.clear();
+        game.campfires.push(Campfire { x: 17, y: 8, lit: false, cooking: None });
+        game.inventory.lighter = 1;
+        action(&mut game, "light_fire:17:8").unwrap();
+        assert!(game.campfires[0].lit);
+        assert_eq!(game.message, "Костёр зажжён.");
+        assert_rejected_unchanged(&mut game, "light_fire:17:8");
+        game.inventory.raw_meat = 1;
+        action(&mut game, "cook_fire:17:8").unwrap();
+        assert_eq!(game.campfires[0].cooking, Some(5));
+        action(&mut game, "douse_fire:17:8").unwrap();
+        assert!(!game.campfires[0].lit);
+        assert_eq!(game.campfires[0].cooking, None);
+        assert_eq!(game.message, "Костёр потушен.");
+        assert_rejected_unchanged(&mut game, "douse_fire:17:8");
+        action(&mut game, "light_fire:17:8").unwrap();
+        assert!(game.campfires[0].lit);
+    }
+
+    #[test]
+    fn hostiles_flee_lit_campfires_and_lit_torch() {
+        let mut rules = configured_rules();
+        rules.world_type = "Плоский".into();
+        let mut base = initial_game_with_rules(42, Some(rules)).unwrap();
+        base.entities.clear();
+        base.campfires.clear();
+        base.boats.clear();
+        (base.x, base.y) = (10, 8);
+        base.spawn_context = Some(hostile_context(true));
+        base.next_hostile_id = 2;
+        base.ticks = 1;
+        let active: HashSet<_> = base.generated_chunks.iter().copied().collect();
+        let weights = DEFAULT_NAVIGATION_WEIGHTS;
+
+        // Моб в зоне страха у костра убегает и больше не входит в неё.
+        let mut guarded = base.clone();
+        guarded.campfires.push(Campfire { x: 11, y: 8, lit: true, cooking: None });
+        guarded.hostiles.push(Hostile { id: 1, kind: HostileKind::Zombie, x: 14, y: 8, health: 3, last_dir: 0 });
+        for _ in 0..4 { tick_hostiles(&mut guarded, &active, &weights).unwrap(); }
+        let mob = &guarded.hostiles[0];
+        assert!((mob.x - 11).abs().max((mob.y - 8).abs()) > CAMPFIRE_FEAR_RADIUS, "моб должен убежать от костра");
+        for _ in 0..30 {
+            tick_hostiles(&mut guarded, &active, &weights).unwrap();
+            let mob = &guarded.hostiles[0];
+            assert!((mob.x - 11).abs().max((mob.y - 8).abs()) > CAMPFIRE_FEAR_RADIUS, "моб не входит в зону костра");
+        }
+        assert_eq!(guarded.health, 100, "у костра игрок в безопасности");
+
+        // Зажжённый факел в руках заставляет мобов убегать.
+        let mut torch = base.clone();
+        torch.player_torch = true;
+        torch.hostiles.push(Hostile { id: 1, kind: HostileKind::Zombie, x: 13, y: 8, health: 3, last_dir: 0 });
+        let distance = |game: &Game| {
+            let mob = &game.hostiles[0];
+            (mob.x - game.x).abs().max((mob.y - game.y).abs())
+        };
+        let before = distance(&torch);
+        tick_hostiles(&mut torch, &active, &weights).unwrap();
+        assert!(distance(&torch) > before, "моб должен убегать от факела");
+        for _ in 0..10 { tick_hostiles(&mut torch, &active, &weights).unwrap(); }
+        assert!(distance(&torch) > TORCH_FEAR_RADIUS);
+        assert_eq!(torch.health, 100);
+
+        // Без огня тот же моб снова преследует игрока и атакует.
+        let mut plain = base.clone();
+        plain.hostiles.push(Hostile { id: 1, kind: HostileKind::Zombie, x: 12, y: 8, health: 3, last_dir: 0 });
+        for _ in 0..5 { tick_hostiles(&mut plain, &active, &weights).unwrap(); }
+        assert!(plain.health < 100, "без огня моб должен атаковать");
+    }
+
+    #[test]
+    fn hostile_fire_escape_uses_model_and_does_not_oscillate() {
+        // C-политика с обученной в Python моделью уводит из света ровно.
+        let weights = DEFAULT_FIRE_WEIGHTS;
+        let d = unsafe { survive_hostile_fire_decide(-2, 0, 4, 0, 0x1fe, weights.as_ptr(), 0) };
+        assert_eq!(d, 6, "модель уводит по диагонали вправо-вверх от костра слева");
+        let kept = unsafe { survive_hostile_fire_decide(-2, 0, 4, 2, 0x1fe, weights.as_ptr(), 0) };
+        assert_eq!(kept, 2, "прошлое направление того же класса света сохраняется");
+        assert_eq!(unsafe { survive_hostile_fire_decide(-2, 0, 4, 0, 0, weights.as_ptr(), 0) }, 0);
+
+        // В мире: моб в зоне костра уходит монотонно, без рывков назад.
+        let mut rules = configured_rules();
+        rules.world_type = "Плоский".into();
+        let mut game = initial_game_with_rules(42, Some(rules)).unwrap();
+        game.entities.clear();
+        game.campfires.clear();
+        game.boats.clear();
+        (game.x, game.y) = (10, 8);
+        game.campfires.push(Campfire { x: 11, y: 8, lit: true, cooking: None });
+        game.hostiles.push(Hostile { id: 1, kind: HostileKind::Zombie, x: 14, y: 8, health: 3, last_dir: 0 });
+        game.spawn_context = Some(hostile_context(true));
+        game.next_hostile_id = 2;
+        game.ticks = 1;
+        let active: HashSet<_> = game.generated_chunks.iter().copied().collect();
+        let weights = DEFAULT_NAVIGATION_WEIGHTS;
+        let mut distances = Vec::new();
+        for _ in 0..6 {
+            tick_hostiles(&mut game, &active, &weights).unwrap();
+            let mob = &game.hostiles[0];
+            distances.push((mob.x - 11).abs().max((mob.y - 8).abs()));
+        }
+        assert!(distances.windows(2).all(|pair| pair[1] >= pair[0]),
+                "уход от костра должен быть без рывков: {distances:?}");
+        assert!(distances.last().unwrap() > &CAMPFIRE_FEAR_RADIUS);
+        assert_eq!(game.health, 100);
+    }
+
+    #[test]
+    fn animals_choose_wander_targets_outside_campfire_fear_zone() {
+        let mut game = initial_game(42).unwrap();
+        game.entities.clear();
+        game.campfires.clear();
+        game.campfires.push(Campfire { x: 16, y: 8, lit: true, cooking: None });
+        let active: HashSet<_> = game.generated_chunks.iter().copied().collect();
+        for id in 1..60u64 {
+            if let Some((x, y)) = choose_wander_target(&game, &active, id, 20, 8) {
+                assert!(!near_lit_campfire(&game, x, y), "животное выбрало цель у костра");
+            }
+        }
     }
 
     #[test]
@@ -3184,9 +4128,9 @@ mod tests {
             entity
         }).collect();
         let mining = vec![MiningProgress { x: -32, y: 24, hits: 3 }];
-        let encoded = encode_chunk(chunk, &entities, &mining, &[]).unwrap();
+        let encoded = encode_chunk(chunk, &entities, &mining, &[], &[]).unwrap();
         assert!(encoded.data.len() < serde_json::to_string(&entities).unwrap().len());
-        let (restored, restored_mining, _) = decode_chunk(&encoded).unwrap();
+        let (restored, restored_mining, _, _) = decode_chunk(&encoded).unwrap();
         assert_eq!(serde_json::to_string(&entities).unwrap(), serde_json::to_string(&restored).unwrap());
         assert_eq!(serde_json::to_string(&mining).unwrap(), serde_json::to_string(&restored_mining).unwrap());
     }
@@ -3344,7 +4288,7 @@ mod tests {
         let animal = game.entities.iter().find(|e| e.kind == EntityKind::Animal).unwrap();
         assert!(animal.grazing);
         assert_eq!((animal.x, animal.y), (17, 8));
-        let encoded = encode_chunk((2, 1), &[animal.clone()], &[], &[]).unwrap();
+        let encoded = encode_chunk((2, 1), &[animal.clone()], &[], &[], &[]).unwrap();
         let decoded = decode_chunk(&encoded).unwrap();
         assert!(decoded.0[0].grazing);
         action(&mut game, "attack:17:8").unwrap();
@@ -3407,16 +4351,16 @@ mod tests {
     fn legacy_cached_animals_get_ids_without_changing_chunk_bytes() {
         let mut animal = Entity::new(EntityKind::Animal, 17, 8);
         animal.id = Some(1);
-        let encoded = encode_chunk((2, 1), &[animal.clone()], &[], &[]).unwrap();
+        let encoded = encode_chunk((2, 1), &[animal.clone()], &[], &[], &[]).unwrap();
         animal.health = 1;
         animal.scared = 5;
-        let damaged = encode_chunk((2, 1), &[animal], &[], &[]).unwrap();
+        let damaged = encode_chunk((2, 1), &[animal], &[], &[], &[]).unwrap();
         assert_eq!(encoded.data, damaged.data);
         let mut legacy = damaged.clone();
         legacy.animals.clear();
-        let (old_entities, _, _) = decode_chunk(&legacy).unwrap();
+        let (old_entities, _, _, _) = decode_chunk(&legacy).unwrap();
         assert_eq!((old_entities[0].id, old_entities[0].health, old_entities[0].scared), (None, 3, 0));
-        let (entities, _, _) = decode_chunk(&damaged).unwrap();
+        let (entities, _, _, _) = decode_chunk(&damaged).unwrap();
         assert_eq!((entities[0].id, entities[0].health, entities[0].scared), (Some(1), 1, 5));
     }
 

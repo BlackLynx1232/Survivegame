@@ -84,6 +84,7 @@ Pakete sind plattformspezifisch (Engine und native Gems werden für Ziel-OS/Arch
 | Nächsten Busch sammeln / Stein abbauen | `I` |
 | Axt aus vorhandenen Ressourcen bauen | `C` |
 | Statistik-Overlay (FPS, GPU, JIT) | `F3` |
+| Kamera-Zoom (maximal doppelte Sichtweite) | `Z` oder Mausrad |
 | Pause / Steuerung / Weltliste | `Escape` |
 
 Tasten werden im Pausemenü neu belegt (Aktion wählen, lateinischen Buchstaben oder Ziffer drücken; `Escape` bricht ab). Bei belegter Taste werden die Belegungen getauscht. Pfeiltasten bleiben immer für Bewegung verfügbar. Datei: `$XDG_CONFIG_HOME/survive/controls.json` (oder `~/.config/survive/controls.json`).
@@ -133,6 +134,8 @@ wood  .  .      stone . stone         stone  .  .    .  planks .      oar    .  
 
 Noch keine separate Werkbank. Das Boot verbraucht das Ruder beim Bau – baue ein weiteres zum Steuern.
 
+Kohleerz sieht wie Eisenerz aus: Mit der Spitzhacke abgebaut liefert es Kohle und Stein. Kohle und ein Brett ergeben im Crafting-Raster vier Fackeln.
+
 ### Schere, Wolle und Rüstung
 
 ```text
@@ -160,23 +163,28 @@ Volles Set: 24 Wolle. Jedes Teil ist einzigartig, passt nur in seinen Slot und w
 - Lagerfeuer per Rechtsklick auf freies Nachbarfeld. Feuerzeug entzündet; rohes Fleisch startet Kochen, nach 5 s fertig und per Rechtsklick entnehmbar. Kochen läuft nur in einem aktiven Chunk nahe dem Spieler.
 - Erkundung erzeugt deterministisch Flüsse, Seen und Ozeane. Flüsse sind zu Fuß passierbar; in Seen/Ozeanen verliert man ohne Boot 5 Gesundheit/s. Pause stoppt den Schaden.
 - Boot per Rechtsklick auf angrenzendes Wasser setzen, Rechtsklick darauf steigt ein, Bewegungstasten rudern, Rechtsklick auf Spieler landt an freiem Ufer. Gefrorenes Wasser verhindert Ertrinken und bremst Laufen um 80 %, Boote bleiben normal steuerbar.
+- Eine in der Hotbar (oder in der Zweithand) gewählte Fackel brennt in der Hand des Spielers: Sie leuchtet den Weg wie ein Lagerfeuer mit kleinerem Radius, wärmt nur leicht (viel schwächer als ein Lagerfeuer) und hält feindliche Mobs fern. Das Feuerzeug löscht ein brennendes Lagerfeuer.
+- Ein Zelt wird aus Wolle als Dreieck gefertigt (drei Wolle in der oberen Reihe, je eine in der Mitte und darunter) und per Rechtsklick auf ein freies Nachbarfeld gestellt; Linksklick sammelt es wieder ein. Rechtsklick auf ein Zelt bringt den Spieler hinein und startet den Schlaf: Der Bildschirm wird dunkel (nur Uhr und Statusleisten oben bleiben sichtbar), die Uhrzeiger laufen schnell bis zum Morgen und der Spieler erwacht. Während des Schlafs spawnen keine neuen Mobs; vorhandene Tiere und Gegner werden von der C-Schlaf-Politik dorthin teleportiert, wo sie ohne Schlaf gelandet wären (eine einzige C-Simulation hält die FPS stabil); Gegner verschwinden am Morgen nach den üblichen Regeln.
 
 ### Mobs und Navigation
 
 - Zombies, Skelette, Spinnen und Vampire erscheinen nachts, verfolgen und greifen im Nahkampf an. Vampire sind am stärksten, Zombies/Skelette am schwächsten. Schwierigkeit ändert Schaden; friedlich verhindert Gegner. Bei Sonnenaufgang oder zu großer Entfernung verschwinden sie.
 - Spawn nur auf voll sichtbaren, freien Landfeldern in aktiven Chunks, mindestens 3 Felder vom Spieler. Tiere max. eines alle 10 s (Limit 8/12/16); Gegner Limit 4/6/8, Intervall 8/5/3 s.
 - Mob-Entscheidungen kommen aus kleinem C11-Modul (lokales Ausweichen, kein globales Pathfinding), Rust prüft und wendet an. Originale gerichtete 2D-Sprites (Gehen, Angriff, Treffer, Tod).
-- Hintergrund-Python-3 trainiert ein gemeinsames Navigationsmodell (5×5-Karten, Dijkstra-Labels, gemittelter Perzeptron). Gewichte im Cache `$XDG_CACHE_HOME/survive/navigation` (oder `~/.cache/survive/navigation`) mit exklusivem Lock, atomarem Ersetzen und Skript-SHA-256. Rust liefert 9×9-Sicht, C sucht erreichbare Zellen, der Ranker wählt gleich teure Wege. Ohne Modell bleibt alte Politik aktiv. Siehe `rust_engine/native/NAVIGATION.md`.
+- Hintergrund-Python-3 trainiert ein gemeinsames Navigationsmodell (5×5-Karten, Dijkstra-Labels, gemittelter Perzeptron). Gewichte im Cache `$XDG_CACHE_HOME/survive/navigation` (oder `~/.cache/survive/navigation`) mit exklusivem Lock, atomarem Ersetzen und Skript-SHA-256. Rust liefert 9×9-Sicht, C sucht erreichbare Zellen, der Ranker wählt gleich teure Wege. Ohne Modell bleibt alte Politik aktiv. Siehe `rust_engine/native/NAVIGATION.md`. Ein zweites Python-Skript trainiert das Feuervermeidungsmodell für feindliche Mobs (Verlassen des Lichts von Lagerfeuern und der Spielerfackel): `rust_engine/native/train_fire_avoidance.py` cacht Gewichte unter `$XDG_CACHE_HOME/survive/fire_avoidance`; die C-Politik wendet die fertigen Gewichte an und glättet die Wahl mit Hysterese, damit Mobs ruhig aus dem Licht fliehen.
+- Feindliche Mobs fürchten Feuer: Sie fliehen vor brennenden Lagerfeuern und vor einem Spieler mit Fackel und betreten die beleuchtete Zone nicht; auch Tiere meiden brennende Lagerfeuer. Die linken Mob-Frames sind echte horizontale Spiegelbilder, daher stehen Mobs in jede Richtung aufrecht.
 
 ### Jahreszeiten, Wetter und Temperatur
 
 - **Uhr**: ein Spieltag = 4 Minuten; Saison standardmäßig 30 Tage (3 Monate); Tagesabschnitt-Längen sind saisonal weich gemischte Gewichte (Morgen im Frühling, Tag im Sommer, Abend im Herbst, Nacht im Winter). Uhr, Kalender und Jahr (ab 1. Januar) werden gespeichert. Pause stoppt die Welt; Tiere und Kochen laufen bei offenem Inventar weiter.
-- **Laub und Niederschlag**: jeder Baum hat feste Herbstfarbe (gelb, orange, rot). Regen häufig März–April; Schnee im Dezember/Januar, nicht im Februar. Wetter deterministisch je Seed und Tag.
-- **Schnee**: im Dezember fällt Schnee, bleibt aber nicht liegen; im Januar/Februar liegt eine dichte Decke (wächst bei Januarschneefall); im März/April schmilzt sie aktiv (schneller bei Regen); im Mai ist sie weg. Schnee ist eine eigene geometrische Modellebene (hellblaue Kacheln, schattierte Wehen, Fußspuren von Spieler, Tieren und Gegnern); Spuren verblassen und verschwinden beim Tauen.
-- **Temperatur**: Luft und Körper schwanken von -35 °C Mitte Januar bis 45 °C Mitte Juli. Nach 15 s unter 0 °C oder über 35 °C nimmt der Spieler alle 5 s 2 Schaden; Kreativ ist immun.
-- **Wollrüstung**: jedes Teil addiert stets Wärme (Helm +5 °C, Brust +10 °C, Hose +7 °C, Stiefel +3 °C). Volles Set +25 °C und Komfort-Untergrenze +5 °C, Aufwärmrate steigt mit dem Set. Bonus gilt bei jeder Lufttemperatur: außerhalb von Frost überhitzt Rüstung über +35 °C; Ausziehen kühlt den Körper. Kein Schutzraum.
+- **Laub und Niederschlag**: jeder Baum hat eine feste Herbstfarbe (gelb, orange, rot). Anfang September ist das Laub noch grün, färbt sich zum Oktober gelb und rot und fällt im Oktober schrittweise; im April kehrt es ebenso allmählich zurück und ist bis Mai wieder voll. Der Winter bleibt gemäßigt (Typ Woronesch: kalte schneereiche Winter, regnerische blühende Frühlinge, windige trockene Herbste), doch der Sommer wird extrem wie in Saudi-Arabien: von Juni bis August fällt kein Tropfen Regen, nur brütende Sonne (+40…+50 °C). Wetter deterministisch je Seed und Tag.
+- **Kronschnee und Falllaub**: Bei Schneefall setzt sich Schnee auch auf Baum- und Buschkronen (bei positiver Lufttemperatur taut er dort, umso schneller je wärmer es ist, und verschwindet bei +10 °C und mehr sofort). Der Laubfall hängt an den Bäumen der Welt statt am Bildschirm; auf den Boden gefallene Blätter liegen 4 Tage, sind weitere 4 Tage welk-braun und verschwinden dann.
+- **Schnee**: im November bleibt Schnee erst liegen, wenn die Luft unter null fällt; im Dezember liegt er und wächst zum Januar hin, im Januar/Februar erreicht er sein Maximum (wächst bei Schneefall); bei positiver Lufttemperatur schmilzt er, je wärmer desto schneller (Regen beschleunigt zusätzlich), und ab +10 °C verschwindet er sofort; im Mai ist er weg. Schnee ist eine eigene geometrische Modellebene (Kacheln, schattierte Wehen, Fußspuren von Spieler, Tieren und Gegnern); Spuren verblassen und verschwinden beim Tauen.
+- **Temperatur**: im Winter fällt die Luft sanft auf -11 °C Mitte Januar; Mai und September bleiben klassisch (+22 °C am letzten Maitag und am 1. September). Am 1. Juni ist die Luft bereits bei +25 °C und steigt sanft, aber schnell bis Anfang Juli auf +45 °C, erreicht Mitte Juli +50 °C, kehrt am 10. August auf +25 °C und am 1. September auf +22 °C zurück. Überhitzung beginnt jetzt schon bei +25 °C (früher +35 °C): nach 15 s unter 0 °C oder ab +25 °C nimmt der Spieler alle 5 s 2 Schaden; Kreativ ist immun.
+- **Wollrüstung**: jedes Teil addiert stets Wärme (Helm +5 °C, Brust +10 °C, Hose +7 °C, Stiefel +3 °C). Volles Set +25 °C und Komfort-Untergrenze +5 °C, Aufwärmrate steigt mit dem Set. Bonus gilt bei jeder Lufttemperatur: außerhalb von Frost überhitzt Rüstung über +25 °C; Ausziehen kühlt den Körper. Kein Schutzraum.
 - **Partikel**: Regen als dichte mehrschichtige diagonale Streifen mit variierter Länge/Tempo/Deckkraft; Schnee als geschichtete Flocken verschiedener Größe mit Schweben und hellem Kern bei nahen. Dichte skaliert mit Fensterfläche und Einstellung «Частицы»; Zeichnung in wenigen Cairo-Pfadfüllungen.
 - **Sonnenschatten**: Aufgang im Osten, Bogen über Süden, Untergang im Westen; höher im Sommer (≈60° Juli), tiefer im Winter (≈30° Januar). Schatten verblassen am Horizont, überlappen nicht und verschwinden nachts.
+- **Nacht und Lagerfeuerlicht**: Morgen und Abend sind Dämmerung, die Nacht ist die dunkelste Zeit. Ein brennendes Lagerfeuer schneidet einen Helligkeitsradius aus der Nachtdunkelheit: rund ums Feuer ist es so hell wie am Tag, und mit der Entfernung kehrt die Dunkelheit sanft zurück (Radius doppelt so groß wie früher, ohne farbigen Fleck über der Szene). Im Vulkan-Pfad berechnen der Fragment-Shader die Nachtdunkelheit und die Lichtkreise der Feuer, daher kostet ein brennendes Lagerfeuer keine zusätzliche Cairo-Arbeit.
 
 ## Speichern und Persistenz
 
@@ -188,7 +196,7 @@ Volles Set: 24 Wolle. Jedes Teil ist einzigartig, passt nur in seinen Slot und w
 
 ## Rendering und Leistung
 
-- **Vulkan-Pfad** (Linux/BSD mit GTK+Cairo und Vulkan): Boden, Wasser/Ufer/Eis und Sprites als instanzierte Quads, Offscreen gerendert und mit einem Cairo-Aufruf geblittet. Atlas-UVs und statische Schichten gecacht, Frame-Speicher wiederverwendet, Schneeschicht pro Zustand/Viewport gecacht.
+- **Vulkan-Pfad** (Linux/BSD mit GTK+Cairo und Vulkan): Boden, Wasser/Ufer/Eis und Sprites als instanzierte Quads, Offscreen gerendert und mit einem Cairo-Aufruf geblittet. Regentropfen, Schneeflocken und Falllaub sind ebenfalls GPU-Instanzen, Nachtdunkelheit und Lichtkreise der Feuer sind Uniforms desselben Shaders – Schneefall und brennende Lagerfeuer ändern die Framekosten nicht. Atlas-UVs und statische Schichten gecacht, Frame-Speicher wiederverwendet, Schneeschicht pro Zustand/Viewport gecacht.
 - **Fallback**: Cairo/Glimmer unter macOS/Windows oder ohne Vulkan; Gameplay bleibt gleich.
 - **Culling**: Rust liefert konservative Indizes sichtbarer Entities/Drops; unter GTK/Cairo überspringt ein zweiter Durchgang Objekte, die vollständig von opaken Sprite-Pixeln verdeckt sind (PNG-Alpha-Cache, Zeichenreihenfolge, Animationen; Spieler bleibt). Nur die Zeichenliste wird gefiltert.
 - **Messungen**: CPU-Durchsatz ≈5× Basis (`bin/bench-cpu`); GPU-Frame ≈2,5× schneller als alter Cairo-Pfad (`bin/bench-frame`: Vulkan 0,77 ms + 1,00 ms Blit vs. Cairo 2,48 ms).

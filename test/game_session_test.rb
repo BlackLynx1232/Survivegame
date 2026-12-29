@@ -13,7 +13,7 @@ class GameSessionTest < Minitest::Test
     assert game.fetch('entities').any? { |entity| entity['x'] < 0 || entity['y'] < 0 || entity['x'] >= 32 || entity['y'] >= 16 }
     positions = game.fetch('entities').map { |entity| [entity['x'], entity['y']] }
     assert_equal positions.uniq, positions
-    assert_equal %w[bush iron_ore stone tree], game.fetch('entities').map { |e| e['kind'] }.uniq.sort
+    assert_equal %w[bush coal_ore iron_ore stone tree], game.fetch('entities').map { |e| e['kind'] }.uniq.sort
   end
 
   def test_gather_craft_eat_and_starvation

@@ -160,3 +160,201 @@ int32_t survive_hostile_decide(int32_t dx_player, int32_t dy_player,
     }
     return result;
 }
+
+struct fire_metrics {
+    double score;
+    int64_t gain_cheb;
+    int64_t gain_manh;
+    int still_lit;
+    int leaves_lit;
+    int same;
+    int orth;
+    int direction;
+};
+
+static int fire_opposite(int direction)
+{
+    switch (direction) {
+        case 1: return 2;
+        case 2: return 1;
+        case 3: return 4;
+        case 4: return 3;
+        case 5: return 8;
+        case 8: return 5;
+        case 6: return 7;
+        case 7: return 6;
+        default: return 0;
+    }
+}
+
+/* Feature layout matches rust_engine/native/train_fire_avoidance.py. */
+static struct fire_metrics fire_evaluate(int32_t dx, int32_t dy, int32_t radius,
+                                         int32_t prev_dir, int direction,
+                                         const double *weights)
+{
+    struct fire_metrics out;
+    int mx = nav_dx[direction], my = nav_dy[direction];
+    int64_t tx = dx, ty = dy;
+    int64_t adx = tx < 0 ? -tx : tx;
+    int64_t ady = ty < 0 ? -ty : ty;
+    int64_t after_x = tx - mx, after_y = ty - my;
+    int64_t aax = after_x < 0 ? -after_x : after_x;
+    int64_t aay = after_y < 0 ? -after_y : after_y;
+    int64_t before_cheb = adx > ady ? adx : ady;
+    int64_t after_cheb = aax > aay ? aax : aay;
+    int64_t before_manh = adx + ady;
+    int64_t after_manh = aax + aay;
+    int sx = (tx > 0) - (tx < 0);
+    int sy = (ty > 0) - (ty < 0);
+    double features[8];
+    out.direction = direction;
+    out.gain_cheb = after_cheb - before_cheb;
+    out.gain_manh = after_manh - before_manh;
+    out.still_lit = after_cheb <= radius;
+    out.leaves_lit = after_cheb > radius && before_cheb <= radius;
+    out.same = prev_dir != 0 && direction == prev_dir;
+    out.orth = !(mx != 0 && my != 0);
+    features[0] = (double)out.gain_cheb;
+    features[1] = (double)out.gain_manh;
+    features[2] = out.still_lit ? 1.0 : 0.0;
+    features[3] = out.leaves_lit ? 1.0 : 0.0;
+    features[4] = (double)(-(mx * sx + my * sy));
+    features[5] = (mx != 0 && my != 0) ? 1.0 : 0.0;
+    features[6] = out.same ? 1.0 : 0.0;
+    features[7] = (prev_dir != 0 && direction == fire_opposite(prev_dir)) ? 1.0 : 0.0;
+    out.score = weights[0] * features[0] + weights[1] * features[1] +
+                weights[2] * features[2] + weights[3] * features[3] +
+                weights[4] * features[4] + weights[5] * features[5] +
+                weights[6] * features[6] + weights[7] * features[7];
+    return out;
+}
+
+/* Порядок сравнения кандидатов: уход из света, класс света, модель, ровность. */
+static int fire_better(const struct fire_metrics *a, const struct fire_metrics *b,
+                       int must_escape, int offset)
+{
+    int a_escape = a->gain_cheb > 0, b_escape = b->gain_cheb > 0;
+    int ra, rb;
+    if (must_escape && a_escape != b_escape) return a_escape;
+    if (a->still_lit != b->still_lit) return !a->still_lit;
+    if (a->leaves_lit != b->leaves_lit) return a->leaves_lit;
+    if (a->score != b->score) return a->score > b->score;
+    if (a->gain_cheb != b->gain_cheb) return a->gain_cheb > b->gain_cheb;
+    if (a->gain_manh != b->gain_manh) return a->gain_manh > b->gain_manh;
+    if (a->same != b->same) return a->same;
+    if (a->orth != b->orth) return a->orth;
+    ra = (a->direction - 1 + 8 - offset) & 7;
+    rb = (b->direction - 1 + 8 - offset) & 7;
+    return ra < rb;
+}
+
+int32_t survive_hostile_fire_decide(int32_t dx, int32_t dy, int32_t radius,
+                                    int32_t prev_dir, uint32_t passable,
+                                    const double *weights, uint32_t random_value)
+{
+    struct fire_metrics best, current, previous;
+    int have_best = 0, have_prev = 0, must_escape, offset;
+    int64_t ax = (int64_t)dx < 0 ? -(int64_t)dx : (int64_t)dx;
+    int64_t ay = (int64_t)dy < 0 ? -(int64_t)dy : (int64_t)dy;
+    int64_t before_cheb;
+    unsigned i;
+    if (!weights) return 0;
+    for (i = 0; i < 8; ++i)
+        if (!isfinite(weights[i]) || fabs(weights[i]) > 10000.0) return 0;
+    passable &= 0x1feU;
+    if (passable == 0U) return 0;
+    if (radius < 0) radius = 0;
+    if (radius > 64) radius = 64;
+    if (prev_dir < 1 || prev_dir > 8) prev_dir = 0;
+    before_cheb = ax > ay ? ax : ay;
+    must_escape = before_cheb <= radius;
+    /* Без прошлого направления первичный выбор детерминированно сдвигается
+       random_value, дальше гистерезис держит выбранное направление. */
+    offset = prev_dir == 0 ? (int)(random_value % 8U) : 0;
+    for (i = 1U; i <= 8U; ++i) {
+        int direction = (int)(((i - 1U) + (unsigned)offset) % 8U) + 1;
+        if ((passable & (1U << (uint32_t)direction)) == 0U) continue;
+        current = fire_evaluate(dx, dy, radius, prev_dir, direction, weights);
+        if (direction == prev_dir) {
+            previous = current;
+            have_prev = 1;
+        }
+        if (!have_best || fire_better(&current, &best, must_escape, offset)) {
+            best = current;
+            have_best = 1;
+        }
+    }
+    if (!have_best) return 0;
+    /* Сглаживание модели: если прошлое направление не хуже по свету и
+       радиальному выигрышу, держим его, чтобы не было хаотичных рывков. */
+    if (have_prev && previous.still_lit == best.still_lit &&
+        previous.leaves_lit >= best.leaves_lit &&
+        previous.gain_cheb >= best.gain_cheb) {
+        return prev_dir;
+    }
+    return best.direction;
+}
+
+static uint32_t sleep_random(uint32_t *state)
+{
+    uint32_t x = *state;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    *state = x ? x : 1U;
+    return *state;
+}
+
+int32_t survive_mob_sleep_shift(const uint8_t *tiles, int32_t dx_player, int32_t dy_player,
+                                uint32_t steps, uint32_t seed, uint32_t pursue)
+{
+    uint32_t state = seed ? seed : 1U;
+    int lx = 0, ly = 0;
+    uint32_t step;
+    if (!tiles) return SURVIVE_SLEEP_CENTER;
+    if (steps > SURVIVE_SLEEP_MAX_STEPS) steps = SURVIVE_SLEEP_MAX_STEPS;
+    for (step = 0; step < steps; ++step) {
+        uint32_t rnd = sleep_random(&state);
+        int moved = 0;
+        if (pursue && rnd % 4U != 0U) {
+            int64_t best_distance = INT64_MAX;
+            int best = 0;
+            unsigned i;
+            for (i = 1; i <= 8; ++i) {
+                int direction = (int)(((i - 1U) + (rnd >> 8)) % 8U) + 1U;
+                int nx = lx + nav_dx[direction], ny = ly + nav_dy[direction];
+                int64_t adx, ady, distance;
+                if (nx < -4 || nx > 4 || ny < -4 || ny > 4 ||
+                    !tiles[(ny + 4) * 9 + nx + 4]) continue;
+                adx = (int64_t)dx_player - nx;
+                ady = (int64_t)dy_player - ny;
+                if (adx < 0) adx = -adx;
+                if (ady < 0) ady = -ady;
+                distance = (adx > ady ? adx : ady) * 2 + adx + ady;
+                if (distance < best_distance) {
+                    best_distance = distance;
+                    best = direction;
+                }
+            }
+            if (best) {
+                lx += nav_dx[best];
+                ly += nav_dy[best];
+                moved = 1;
+            }
+        }
+        if (!moved) {
+            unsigned tries;
+            for (tries = 0; tries < 8; ++tries) {
+                int direction = (int)(sleep_random(&state) % 8U) + 1;
+                int nx = lx + nav_dx[direction], ny = ly + nav_dy[direction];
+                if (nx >= -4 && nx <= 4 && ny >= -4 && ny <= 4 &&
+                    tiles[(ny + 4) * 9 + nx + 4]) {
+                    lx = nx;
+                    ly = ny;
+                    break;
+                }
+            }
+        }
+    }
+    return (int32_t)((ly + 4) * 9 + lx + 4);
+}

@@ -159,6 +159,82 @@ class VulkanRenderTest < Minitest::Test
     end
   end
 
+  def test_renderer_night_overlay_darkens_scene_and_keeps_campfire_radius_bright
+    skip 'Vulkan is unavailable' unless available?
+
+    assert SurviveEngine.renderer_init(80, 60, GROUND, ['player', PLAYER])
+    ground = quad(0, 0, 80, 60, [0, 0, 1, 1], [1, 1, 1, 1])
+    scene = [1, 0].pack('V2') + ground
+    day = SurviveEngine.renderer_frame(scene)
+    brightness = lambda do |frame, x, y|
+      bytes = frame.byteslice((y * 80 + x) * 4, 4).unpack('C4')
+      bytes[0] + bytes[1] + bytes[2]
+    end
+    assert SurviveEngine.renderer_set_night(3 / 255.0, 6 / 255.0, 14 / 255.0, 0.96, [20.0, 30.0, 20.0])
+    night = SurviveEngine.renderer_frame(scene)
+    center = brightness.call(night, 20, 30)
+    halo = brightness.call(night, 30, 30)
+    far = brightness.call(night, 75, 5)
+    assert_operator center, :>=, brightness.call(day, 20, 30) - 12, 'у костра должно быть светло'
+    assert_operator halo, :>, far, 'свет затухает с расстоянием'
+    assert_operator halo, :<, center
+    assert_operator far, :<, brightness.call(day, 75, 5) / 3, 'вдали от костра — ночь'
+
+    assert SurviveEngine.renderer_set_night(3 / 255.0, 6 / 255.0, 14 / 255.0, 0.96, [])
+    dark = SurviveEngine.renderer_frame(scene)
+    assert_operator brightness.call(dark, 20, 30), :<, center, 'без костров вся сцена тёмная'
+
+    assert SurviveEngine.renderer_set_night(0.0, 0.0, 0.0, 0.0, [])
+    again = SurviveEngine.renderer_frame(scene)
+    assert_equal brightness.call(day, 75, 5), brightness.call(again, 75, 5)
+  end
+
+  def test_gpu_frame_draws_campfire_glow_and_snow_without_cairo_particles
+    skip 'Vulkan is unavailable' unless available?
+    skip 'Cairo renderer is unavailable' unless Platform.native_cairo?
+
+    menu = WorldsMenu.allocate
+    menu.instance_variable_set(:@width, 200)
+    menu.instance_variable_set(:@height, 120)
+    menu.instance_variable_set(:@high_contrast, false)
+    menu.instance_variable_set(:@particles, 'Все')
+    menu.instance_variable_set(:@smooth_lighting, true)
+    menu.instance_variable_set(:@game_viewport, [10, 0, 0])
+    assert SurviveEngine.renderer_init(200, 120, GROUND, ['player', PLAYER])
+    menu.instance_variable_set(:@gpu_uvs, JSON.parse(SurviveEngine.renderer_atlas_uvs))
+    menu.instance_variable_set(:@gpu_width, 200)
+    menu.instance_variable_set(:@gpu_height, 120)
+    time = { season: 'Зима', season_fraction: 1.05 / 3, month: 'Январь', absolute_day: 100,
+             part: 'Ночь', part_index: 3, part_fraction: 0.2 }
+    state = { 'seed' => 0, 'fires' => [{ 'x' => 5, 'y' => 6, 'lit' => true }] }
+    ground = [0.0, 0.0, 200.0, 120.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0]
+
+    CairoDraw.with_offscreen_surface(200, 120) do |context|
+      menu.instance_variable_set(:@draw_context, context)
+      list = []
+      menu.send(:prepare_gpu_scene_lighting, list, state, time)
+      assert_operator list.length, :>=, 60 * WorldsMenu::GPU_INSTANCE_FLOATS
+      assert menu.send(:gpu_blit, ground, list)
+      with_snow = CairoDraw.pixels(context, 200, 120)
+      red = ->(pixels, x, y) { pixels[y * 200 + x][2] }
+      fire_center = red.call(with_snow, 55, 65)
+      far_dark = red.call(with_snow, 199, 1)
+      assert_operator fire_center, :>, far_dark + 20, 'у костра должно быть светлее'
+
+      # Без осадков кадр темнее: снежинки действительно попали в GPU-кадр.
+      assert menu.send(:gpu_blit, ground, [])
+      no_snow = CairoDraw.pixels(context, 200, 120)
+      changed = with_snow.each_index.count { |index| (with_snow[index][2] - no_snow[index][2]).abs > 12 }
+      assert_operator changed, :>, 40, 'снег должен рисоваться в GPU-кадре'
+    ensure
+      begin
+        menu.send(:dispose_game_textures)
+      rescue StandardError
+        nil
+      end
+    end
+  end
+
   def test_dispose_releases_renderer_once
     skip 'Vulkan is unavailable' unless available?
 

@@ -84,6 +84,7 @@ Pakiety są zależne od platformy (silnik i natywne gemy budowane dla docelowego
 | Zbierz najbliższy krzak / wykop najbliższy kamień | `I` |
 | Wytwórz topór z dostępnych surowców | `C` |
 | Nakładka statystyk (FPS, GPU, JIT) | `F3` |
+| Zoom kamery (widok ×2 na maksimum) | `Z` lub kółko myszy |
 | Pauza / sterowanie / lista światów | `Escape` |
 
 Klawisze można przypisać w menu pauzy (wybierz akcję i naciśnij literę łacińską lub cyfrę; `Escape` anuluje). Zajęte klawisze są zamieniane. Strzałki zawsze pozostają do ruchu. Plik: `$XDG_CONFIG_HOME/survive/controls.json` (lub `~/.config/survive/controls.json`).
@@ -133,6 +134,8 @@ wood  .  .      stone . stone         stone  .  .    .  planks .      oar    .  
 
 Nie ma jeszcze osobnego stołu rzemieślniczego. Budowa łodzi zużywa wiosło: zrób kolejne do sterowania.
 
+Ruda węgla wygląda jak ruda żelaza: wykopana kilofem daje węgiel i kamień. Węgiel i jedna deska tworzą w siatce rzemiosła cztery pochodnie.
+
 ### Nożyce, wełna i zbroja
 
 ```text
@@ -160,23 +163,28 @@ Pełny zestaw: 24 wełny. Każda część jest unikalna, pasuje tylko do swojego
 - Postaw ognisko prawym klikiem na wolnym sąsiednim polu. Zapalniczka je rozpala; surowe mięso zaczyna pieczenie, gotowe po 5 s i odbierane prawym klikiem. Pieczenie postępuje tylko w aktywnym chunku blisko gracza.
 - Eksploracja generuje deterministycznie rzeki, jeziora i oceany. Rzeki przekracza się pieszo; w jeziorach/oceanach traci się 5 zdrowia/s bez łodzi. Pauza zatrzymuje obrażenia.
 - Łódź stawiasz prawym klikiem na sąsiedniej wodzie, prawym klikiem na niej wsiadasz, klawisze ruchu sterują, prawym klikiem na graczu wysiadasz na wolny brzeg. Zamarznięta woda chroni przed utonięciem i spowalnia chód o 80%; łódź działa normalnie.
+- Pochodnia wybrana na pasku (lub w drugiej ręce) płonie w dłoni gracza: oświetla drogę jak ognisko, ale z mniejszym promieniem, grzeje tylko lekko (znacznie słabiej niż ognisko) i odstrasza wrogie moby. Zapalniczka gasi rozpalone ognisko.
+- Namiot tworzy się z wełny w trójkąt (trzy wełny w górnym rzędzie, po jednej w środku i pod spodem) i stawia prawym przyciskiem na wolnym sąsiednim polu; lewy przycisk go zbiera. Prawy przycisk na namiocie wprowadza gracza do środka i zaczyna sen: ekran ciemnieje (widoczne zostają tylko zegar i paski stanu u góry), wskazówki zegara szybko biegną do rana i gracz się budzi. Podczas snu nowe moby się nie pojawiają; istniejące zwierzęta i wrogowie są teleportowani przez C-politykę snu tam, gdzie by trafili (jedna symulacja C, bez spadku FPS); rano wrogowie znikają według zwykłych zasad.
 
 ### Moby i nawigacja
 
 - Zombie, szkielety, pająki i wampiry pojawiają się nocą, ścigają i atakują w walce wręcz. Wampiry są najsilniejsze, zombie i szkielety najsłabsze. Trudność zmienia obrażenia; pokojowa blokuje wrogów. Znikają o świcie lub daleko od gracza.
 - Spawn tylko na całkowicie widocznych, pustych polach lądu w aktywnych chunkach, co najmniej 3 pola od gracza. Zwierzęta: najwyżej jedno co 10 s (limit 8/12/16); wrogowie: limit 4/6/8, interwał 8/5/3 s.
 - Decyzje mobów pochodzą z małego modułu C11 (unikanie lokalne, brak globalnego pathfindingu), walidowane i stosowane przez Rust. Oryginalne kierunkowe sprite 2D (chód, atak, obrażenia, śmierć).
-- Proces Python 3 w tle trenuje wspólny model nawigacji (mapy 5×5, etykiety Dijkstry, uśredniony perceptron). Wagi w cache `$XDG_CACHE_HOME/survive/navigation` (lub `~/.cache/survive/navigation`) z blokadą wyłączną, atomową podmianą i SHA-256 skryptu. Rust daje widok 9×9, C szuka osiągalnych pól, ranker wybiera trasy o równym koszcie. Bez modelu działa stara polityka. Szczegóły: `rust_engine/native/NAVIGATION.md`.
+- Proces Python 3 w tle trenuje wspólny model nawigacji (mapy 5×5, etykiety Dijkstry, uśredniony perceptron). Wagi w cache `$XDG_CACHE_HOME/survive/navigation` (lub `~/.cache/survive/navigation`) z blokadą wyłączną, atomową podmianą i SHA-256 skryptu. Rust daje widok 9×9, C szuka osiągalnych pól, ranker wybiera trasy o równym koszcie. Bez modelu działa stara polityka. Szczegóły: `rust_engine/native/NAVIGATION.md`. Drugi skrypt Python trenuje model unikania ognia dla wrogich mobów (wyjście ze światła ognisk i pochodni gracza): `rust_engine/native/train_fire_avoidance.py` zapisuje wagi w `$XDG_CACHE_HOME/survive/fire_avoidance`, a polityka C używa gotowych wag i wygładza wybór histerezą, żeby moby wychodziły ze światła bez chaotycznych szarpnięć.
+- Wrogie moby boją się ognia: uciekają przed rozpalonymi ogniskami i graczem z pochodnią i nigdy nie wchodzą w oświetloną strefę; zwierzęta też omijają rozpalone ogniska. Lewe klatki mobów to prawdziwe lustro poziome, więc moby nie chodzą do góry nogami.
 
 ### Pory roku, pogoda i temperatura
 
 - **Zegar**: dzień gry = 4 minuty; sezon domyślnie 30 dni (3 miesiące); długości części dnia to wagi zmieniające się z porą roku (ranek wiosną, dzień latem, wieczór jesienią, noc zimą). Zegar, kalendarz i rok (od 1 stycznia) są zapisywane. Pauza zatrzymuje świat; zwierzęta i pieczenie działają przy otwartym ekwipunku.
-- **Liście i opady**: każde drzewo ma stały kolor jesienny (żółty, pomarańczowy, czerwony). Deszcz częsty w marcu–kwietniu; śnieg w grudniu i styczniu, nie w lutym. Pogoda zależy od seeda i dnia.
-- **Śnieg**: w grudniu pada, ale się nie osadza; w styczniu–lutym leży gęsta warstwa (narasta podczas styczniowych opadów); w marcu–kwietniu aktywnie topnieje (szybciej w deszczu); w maju znika. Śnieg to osobna warstwa geometryczna (jasnoniebieskie kafle, ociosane zaspy z cieniami, ślady gracza, zwierząt i wrogów); ślady bledną i znikają przy topnieniu.
-- **Temperatura**: powietrze i ciało zmieniają się od -35 °C w połowie stycznia do 45 °C w połowie lipca. Po 15 s poniżej 0 °C lub powyżej 35 °C gracz dostaje 2 obrażenia co 5 s; tryb kreatywny jest odporny.
-- **Zbroja wełniana**: każda część zawsze dodaje ciepło (hełm +5 °C, napierśnik +10 °C, spodnie +7 °C, buty +3 °C). Pełny zestaw daje +25 °C i minimum komfortu +5 °C, tempo nagrzewania rośnie z zestawem. Bonus działa przy każdej temperaturze: poza mrozem zbroja przegrzewa powyżej +35 °C i rani; zdjęcie jej pozwala się ochłodzić. Brak schronień.
+- **Liście i opady**: każde drzewo ma stały kolor jesienny (żółty, pomarańczowy, czerwony). Na początku września liście są jeszcze zielone, w październiku żółkną i czerwienieją i stopniowo opadają; w kwietniu liście wracają równie stopniowo i do maja odzyskują pełną objętość. Zima pozostaje umiarkowana (typ woroneski: mroźne śnieżne zimy, deszczowe kwitnące wiosny, wietrzne suche jesienie), ale lato staje się ekstremalne jak w Arabii Saudyjskiej: od czerwca do sierpnia ani kropli deszczu, tylko palące słońce (+40…+50 °C). Pogoda zależy od seeda i dnia.
+- **Śnieg na koronach i opadłe liście**: podczas opadów śnieg osadza się też na koronach drzew i krzewów (topi się przy dodatniej temperaturze powietrza, tym szybciej, im cieplej, a przy +10 °C i wyżej znika natychmiast). Opadanie liści jest powiązane z drzewami w świecie, a nie z ekranem; liście, które spadną na ziemię, leżą 4 dni, potem przez kolejne 4 dni są zwiędłe i brązowe, po czym znikają.
+- **Śnieg**: w listopadzie osadza się dopiero po spadku temperatury poniżej zera, w grudniu już leży i narasta ku styczniowi, w styczniu–lutym osiąga maksimum (narasta podczas opadów); topi się przy dodatniej temperaturze powietrza, tym szybciej, im cieplej (deszcz przyspiesza jeszcze bardziej), a przy +10 °C i wyżej znika natychmiast; w maju znika. Śnieg to osobna warstwa geometryczna (jasnoniebieskie kafle, ociosane zaspy z cieniami, ślady gracza, zwierząt i wrogów); ślady bledną i znikają przy topnieniu.
+- **Temperatura**: zimą powietrze łagodnie spada do -11 °C w połowie stycznia; maj i wrzesień pozostają klasyczne (+22 °C w ostatnim dniu maja i 1 września). 1 czerwca powietrze ma już +25 °C i łagodnie, ale szybko rośnie do +45 °C na początek lipca, osiąga +50 °C w połowie lipca, 10 sierpnia wraca do +25 °C, a 1 września do +22 °C. Przegrzanie zaczyna się już od +25 °C (wcześniej +35 °C): po 15 s poniżej 0 °C lub od +25 °C gracz dostaje 2 obrażenia co 5 s; tryb kreatywny jest odporny.
+- **Zbroja wełniana**: każda część zawsze dodaje ciepło (hełm +5 °C, napierśnik +10 °C, spodnie +7 °C, buty +3 °C). Pełny zestaw daje +25 °C i minimum komfortu +5 °C, tempo nagrzewania rośnie z zestawem. Bonus działa przy każdej temperaturze: poza mrozem zbroja przegrzewa powyżej +25 °C i rani; zdjęcie jej pozwala się ochłodzić. Brak schronień.
 - **Cząsteczki**: deszcz jako gęste wielowarstwowe ukośne smugi o różnej długości/szybkości/przezroczystości; śnieg jako warstwowe płatki różnej wielkości z kołysaniem i jasnym rdzeniem dla bliskich. Gęstość skaluje się z powierzchnią okna i ustawieniem «Частицы», rysowana w kilku wypełnieniach ścieżek Cairo.
 - **Cienie słońca**: wschód na wschodzie, łuk przez południe, zachód na zachodzie; wyżej latem (≈60° w lipcu), niżej zimą (≈30° w styczniu). Znikają przy horyzoncie, nie nakładają się i nie występują nocą.
+- **Noc i światło ogniska**: rano i wieczorem panuje zmierzch, noc jest najciemniejszą częścią doby. Rozpalone ognisko wycina w nocnym przyciemnieniu promień jasności: wokół ognia jest jasno jak w dzień, a z odległością ciemność płynnie powraca (promień dwa razy większy niż wcześniej, bez kolorowej plamy na scenie). W ścieżce Vulkan nocne przyciemnienie i koła światła ognisk liczy shader fragmentów, więc rozpalone ognisko nie dodaje pracy Cairo.
 
 ## Zapis i trwałość
 
@@ -188,7 +196,7 @@ Pełny zestaw: 24 wełny. Każda część jest unikalna, pasuje tylko do swojego
 
 ## Renderowanie i wydajność
 
-- **Ścieżka Vulkan** (Linux/BSD z GTK+Cairo i Vulkanem): ziemia, woda/brzeg/lód i sprite'y wysyłane jako instancjonowane quady, renderowane offscreen i blitowane jednym wywołaniem Cairo. UV atlasu i warstwy statyczne są cachowane, pamięć ramki reużywana, warstwa śniegu cachowana per stan/viewport.
+- **Ścieżka Vulkan** (Linux/BSD z GTK+Cairo i Vulkanem): ziemia, woda/brzeg/lód i sprite'y wysyłane jako instancjonowane quady, renderowane offscreen i blitowane jednym wywołaniem Cairo. Krople deszczu, płatki śniegu i spadające liście to też instancje GPU, a nocne przyciemnienie i koła światła ognisk to uniformy tego samego shadera — opad śniegu i rozpalone ognisko nie zmieniają kosztu klatki. UV atlasu i warstwy statyczne są cachowane, pamięć ramki reużywana, warstwa śniegu cachowana per stan/viewport.
 - **Fallback**: Cairo/Glimmer na macOS/Windows lub bez Vulkanu; rozgrywka bez zmian.
 - **Culling**: Rust zwraca konserwatywne indeksy widocznych encji/dropów; na GTK/Cairo druga passa pomija obiekty całkowicie zakryte nieprzezroczystymi pikselami sprite'ów (cache alfa PNG, kolejność rysowania, animacje; gracz zawsze widoczny). Filtrowane jest tylko rysowanie.
 - **Pomiary**: przepustowość CPU ≈5× bazy (`bin/bench-cpu`); klatka GPU ≈2,5× szybsza niż stara ścieżka Cairo (`bin/bench-frame`: Vulkan 0,77 ms + 1,00 ms blit kontra Cairo 2,48 ms).

@@ -53,4 +53,39 @@ int32_t survive_navigation_decide(const uint8_t *tiles, int32_t goal_x,
                                   int32_t goal_y, const double *weights,
                                   uint32_t passable, uint32_t random_value);
 
+/*
+ * Fire avoidance for a hostile mob. dx and dy are the nearest fire/light
+ * source minus the mob coordinates (lit campfire or the torch-carrying
+ * player), radius is the lit/fear radius in Chebyshev tiles, prev_dir is the
+ * direction the mob moved on the previous tick (0 when none). Legal
+ * directions are bits 1..8 of passable; weights are the Python-trained
+ * eight-feature model (see train_fire_avoidance.py). Returns a direction
+ * 1..8, or 0 when no legal step exists or the weights are invalid.
+ *
+ * The C policy applies the trained model and smooths it: leaving the lit
+ * zone and staying outside it take priority over raw scores, and hysteresis
+ * keeps the previous direction while its light class and radial gain are not
+ * worse than the best candidate, so the mob escapes steadily instead of
+ * dithering.
+ */
+int32_t survive_hostile_fire_decide(int32_t dx, int32_t dy, int32_t radius,
+                                    int32_t prev_dir, uint32_t passable,
+                                    const double *weights, uint32_t random_value);
+
+/*
+ * Fast-forward mob movement while the player sleeps in a tent. tiles is a 9x9
+ * row-major local map centred on the mob (0 blocked, nonzero free), dx_player
+ * and dy_player are the player minus mob coordinates, steps is the skipped
+ * tick count (clamped to SURVIVE_SLEEP_MAX_STEPS), seed keeps the walk
+ * deterministic per mob and pursue makes hostile mobs approach the player
+ * (animals just wander). The whole skipped night is simulated inside one C
+ * call instead of per-tick engine work, and the returned destination is a
+ * local cell 0..80 (41 = centre means the mob stayed); Rust applies it as a
+ * teleport, so the frame budget does not depend on the slept duration.
+ */
+#define SURVIVE_SLEEP_CENTER 40
+#define SURVIVE_SLEEP_MAX_STEPS 4096U
+int32_t survive_mob_sleep_shift(const uint8_t *tiles, int32_t dx_player, int32_t dy_player,
+                                uint32_t steps, uint32_t seed, uint32_t pursue);
+
 #endif

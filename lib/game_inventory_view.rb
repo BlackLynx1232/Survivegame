@@ -10,31 +10,39 @@ module GameInventoryView
     'iron_axe' => 'Железный топор', 'iron_pickaxe' => 'Железная кирка', 'chest' => 'Сундук',
     'shears' => 'Ножницы', 'wool' => 'Шерсть',
     'wool_helmet' => 'Шерстяной шлем', 'wool_chestplate' => 'Шерстяной нагрудник',
-    'wool_leggings' => 'Шерстяные штаны', 'wool_boots' => 'Шерстяные ботинки'
+    'wool_leggings' => 'Шерстяные штаны', 'wool_boots' => 'Шерстяные ботинки',
+    'coal' => 'Уголь', 'torch' => 'Факел', 'tent' => 'Палатка'
   }.freeze
 
-  def draw_game_hud(state)
+  # Верхняя информация (здоровье, сытость, температуры): остаётся видна
+  # даже когда экран гаснет во время сна в палатке.
+  def draw_top_status(state)
     bar_width = [[@width * 0.19, 210].min, 120].max
     status_x = @width - bar_width - 24
     unless state.dig('world_rules', 'game_mode') == 'Творческий'
       draw_status_bar('Здоровье', state.fetch('health'), status_x, 16, bar_width, [190, 65, 53])
       draw_status_bar('Сытость', state.fetch('hunger'), status_x, 60, bar_width, [210, 156, 54])
     end
-    if state.key?('world_seconds') && @game_session.respond_to?(:clock)
-      air_temperature = Climate.at(@game_session.clock.at(state.fetch('world_seconds')), state.fetch('seed')).fetch(:temperature)
-      player_temperature = @game_session.respond_to?(:player_temperature) ? @game_session.player_temperature : air_temperature
-      air_value = "#{format('%+.1f', air_temperature)} °C"
-      player_value = "#{format('%+.1f', player_temperature)} °C"
-      player_shade = if player_temperature < 0
-                       [171, 222, 247]
-                     elsif player_temperature > 35
-                       [246, 93, 29]
-                     else
-                       :text
-                     end
-      draw_text("#{@locale.translate('Воздух')}: #{air_value}", status_x, 101, bar_width, size: 10, shade: :text)
-      draw_text("#{@locale.translate('Игрок')}: #{player_value}", status_x, 117, bar_width, size: 10, shade: player_shade)
-    end
+    return unless state.key?('world_seconds') && @game_session.respond_to?(:clock)
+
+    seconds = @sleep && @sleep[:display_seconds] ? @sleep[:display_seconds].round : state.fetch('world_seconds')
+    air_temperature = Climate.at(@game_session.clock.at(seconds), state.fetch('seed')).fetch(:temperature)
+    player_temperature = @game_session.respond_to?(:player_temperature) ? @game_session.player_temperature : air_temperature
+    air_value = "#{format('%+.1f', air_temperature)} °C"
+    player_value = "#{format('%+.1f', player_temperature)} °C"
+    player_shade = if player_temperature < 0
+                     [171, 222, 247]
+                   elsif player_temperature >= Climate::OVERHEAT_TEMPERATURE
+                     [246, 93, 29]
+                   else
+                     :text
+                   end
+    draw_text("#{@locale.translate('Воздух')}: #{air_value}", status_x, 101, bar_width, size: 10, shade: :text)
+    draw_text("#{@locale.translate('Игрок')}: #{player_value}", status_x, 117, bar_width, size: 10, shade: player_shade)
+  end
+
+  def draw_game_hud(state)
+    draw_top_status(state)
     if @eating
       elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - @eating.fetch(:started_at)
       progress = (elapsed / WorldsMenu::EAT_HOLD_DURATION).clamp(0.0, 1.0)

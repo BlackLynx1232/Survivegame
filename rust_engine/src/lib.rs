@@ -508,6 +508,26 @@ fn renderer_resize(ruby: &Ruby, width: u32, height: u32) -> Result<bool, Error> 
         .map_err(|error| Error::new(ruby.exception_runtime_error(), error))
 }
 
+// Параметры ночного освещения для GPU-шендера: цвет ночи, сила затемнения и
+// плоский список кругов света [x, y, радиус, ...] в пикселях экрана.
+fn renderer_set_night(
+    ruby: &Ruby,
+    red: f64,
+    green: f64,
+    blue: f64,
+    darkness: f64,
+    lights: RArray,
+) -> Result<bool, Error> {
+    let values: Vec<f32> = lights
+        .to_vec::<f64>()
+        .map_err(|error| Error::new(ruby.exception_runtime_error(), error.to_string()))?
+        .into_iter()
+        .map(|value| value as f32)
+        .collect();
+    renderer::set_night_colors([red as f32, green as f32, blue as f32], darkness as f32, &values)
+        .map_err(|error| Error::new(ruby.exception_runtime_error(), error))
+}
+
 fn renderer_frame(ruby: &Ruby, scene: RString) -> Result<Option<RString>, Error> {
     let bytes = unsafe { scene.as_slice() };
     match renderer::frame_visit(bytes, |frame| ruby.str_from_slice(frame)) {
@@ -556,6 +576,7 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
     module.define_singleton_method("new_configured_game", function!(game::new_configured_game, 2))?;
     module.define_singleton_method("game_action", function!(game::game_action, 2))?;
     module.define_singleton_method("set_navigation_model", function!(game::set_navigation_model, 1))?;
+    module.define_singleton_method("set_fire_model", function!(game::set_fire_model, 1))?;
     module.define_singleton_method("compress_chunk_data", function!(game::compress_chunk_data, 1))?;
     module.define_singleton_method("frame_rate", function!(frame_rate, 0))?;
     module.define_singleton_method("reset_frame_rate", function!(reset_frame_rate, 0))?;
@@ -565,6 +586,7 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
     module.define_singleton_method("renderer_available?", function!(renderer_available, 0))?;
     module.define_singleton_method("renderer_init", function!(renderer_init, 4))?;
     module.define_singleton_method("renderer_resize", function!(renderer_resize, 2))?;
+    module.define_singleton_method("renderer_set_night", function!(renderer_set_night, 5))?;
     module.define_singleton_method("renderer_frame", function!(renderer_frame, 1))?;
     module.define_singleton_method("renderer_frame_ptr", function!(renderer_frame_ptr, 1))?;
     module.define_singleton_method("renderer_dispose", function!(renderer_dispose, 0))?;

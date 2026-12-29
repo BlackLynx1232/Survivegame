@@ -84,6 +84,7 @@ I pacchetti sono specifici per piattaforma (motore e gem native compilate per OS
 | Raccogliere cespuglio / estrarre pietra più vicini | `I` |
 | Creare un'ascia con le risorse disponibili | `C` |
 | Overlay statistiche (FPS, GPU, JIT) | `F3` |
+| Zoom della camera (vista ×2 al massimo) | `Z` o rotellina del mouse |
 | Pausa / controlli / elenco mondi | `Escape` |
 
 I tasti si riassegnano nel menu di pausa (scegliere l'azione e premere lettera latina o cifra; `Escape` annulla). Se il tasto è occupato, le assegnazioni si scambiano. Le frecce restano sempre per il movimento. File: `$XDG_CONFIG_HOME/survive/controls.json` (o `~/.config/survive/controls.json`).
@@ -133,6 +134,8 @@ wood  .  .      stone . stone         stone  .  .    .  planks .      oar    .  
 
 Nessun banco di lavoro separato per ora. La barca consuma il remo alla creazione: creane un altro per governarla.
 
+Il minerale di carbone è simile a quello di ferro: estraendolo con il piccone si ottengono carbone e pietra. Un carbone e una tavola creano quattro torce nella griglia di crafting.
+
 ### Cesoie, lana e armatura
 
 ```text
@@ -160,23 +163,28 @@ Set completo: 24 lana. Ogni pezzo è unico, va solo nel suo slot e viene salvato
 - Posiziona un falò con clic destro su una casella libera adiacente. L'accendino lo accende; la carne cruda avvia la cottura, pronta dopo 5 s e raccolta con clic destro. La cottura avanza solo in un chunk attivo vicino al giocatore.
 - L'esplorazione genera fiumi, laghi e oceani in modo deterministico. I fiumi si attraversano a piedi; in laghi/oceani si perdono 5 salute/s senza barca. La pausa ferma il danno.
 - Posiziona la barca con clic destro sull'acqua adiacente, clic destro sulla barca per salire, tasti di movimento per remare, clic destro sul giocatore per sbarcare su una riva libera. L'acqua ghiacciata evita l'annegamento e rallenta la camminata dell'80%; la barca mantiene i comandi normali.
+- Una torcia selezionata nella barra rapida (o nella mano secondaria) brucia nella mano del giocatore: illumina la strada come un falò con raggio minore, riscalda solo un poco (molto meno di un falò) e tiene lontani i mob ostili. L'accendino spegne un falò acceso.
+- La tenda si fabbrica con lana a triangolo (tre lane nella riga superiore, una al centro e una sotto) e si posiziona con clic destro su una casella vicina libera; il clic sinistro la raccoglie. Il clic destro su una tenda fa entrare il giocatore e avvia il sonno: lo schermo si oscura (restano visibili solo orologio e barre di stato in alto), le lancette corrono veloci fino al mattino e il giocatore si sveglia. Durante il sonno non compaiono nuovi mob; animali e ostili esistenti vengono teletrasportati dalla politica C del sonno dove sarebbero finiti (una sola simulazione C, nessun calo di FPS); gli ostili spariscono all'alba secondo le regole abituali.
 
 ### Mob e navigazione
 
 - Zombie, scheletri, ragni e vampiri appaiono di notte, inseguono e attaccano in mischia. I vampiri sono i più forti, zombie e scheletri i più deboli. La difficoltà cambia i danni; la modalità pacifica blocca i nemici. Scompaiono all'alba o se lontani.
 - Lo spawn avviene solo su caselle di terra vuote e visibili nei chunk attivi, ad almeno 3 caselle dal giocatore. Animali: al massimo uno ogni 10 s (limite 8/12/16); nemici: limite 4/6/8, intervallo 8/5/3 s.
 - Le decisioni dei mob vengono da un piccolo modulo C11 (schivata locale, niente pathfinding globale), convalidato da Rust. Sprite 2D direzionali originali (cammino, attacco, danno, morte).
-- Un processo Python 3 in background addestra un modello di navigazione condiviso (mappe 5×5, etichette Dijkstra, percettrone mediato). Pesi in cache in `$XDG_CACHE_HOME/survive/navigation` (o `~/.cache/survive/navigation`), con lock esclusivo, sostituzione atomica e SHA-256 dello script. Rust fornisce la vista 9×9, C cerca le caselle raggiungibili, il ranker sceglie tra percorsi di pari costo. Senza modello resta la politica originale. Vedi `rust_engine/native/NAVIGATION.md`.
+- Un processo Python 3 in background addestra un modello di navigazione condiviso (mappe 5×5, etichette Dijkstra, percettrone mediato). Pesi in cache in `$XDG_CACHE_HOME/survive/navigation` (o `~/.cache/survive/navigation`), con lock esclusivo, sostituzione atomica e SHA-256 dello script. Rust fornisce la vista 9×9, C cerca le caselle raggiungibili, il ranker sceglie tra percorsi di pari costo. Senza modello resta la politica originale. Vedi `rust_engine/native/NAVIGATION.md`. Un secondo script Python addestra il modello di evitamento del fuoco per i mob ostili (uscire dalla luce di falò e torcia del giocatore): `rust_engine/native/train_fire_avoidance.py` salva i pesi in `$XDG_CACHE_HOME/survive/fire_avoidance`, e la politica C applica i pesi addestrati e leviga la scelta con isteresi così i mob escono dalla luce senza scatti caotici.
+- I mob ostili temono il fuoco: fuggono dai falò accesi e dal giocatore con una torcia e non entrano mai nella zona illuminata; anche gli animali evitano i falò accesi. I fotogrammi rivolti a sinistra sono veri specchi orizzontali, quindi i mob restano sempre dritti.
 
 ### Stagioni, meteo e temperatura
 
 - **Orologio**: un giorno = 4 minuti; stagione predefinita 30 giorni (3 mesi); la durata delle parti del giorno è un peso che varia con la stagione (mattina in primavera, giorno d'estate, sera d'autunno, notte d'inverno). Orologio, calendario e anno (avança il 1º gennaio) vengono salvati. La pausa ferma il mondo; animali e cottura proseguono a inventario aperto.
-- **Fogliame e precipitazioni**: ogni albero ha un colore autunnale fisso (giallo, arancio, rosso). Pioggia frequente a marzo–aprile; neve a dicembre e gennaio, non a febbraio. Meteo deterministico per seed e giorno.
-- **Neve**: a dicembre cade ma non attecchisce; a gennaio–febbraio copre densamente il suolo (si accumula con le nevicate di gennaio); a marzo–aprile si scioglie attivamente (più in fretta con pioggia); a maggio è sparita. La neve è un livello geometrico separato (piastrelle azzurre, cumuli ombreggiati, impronte di giocatore, animali e nemici); le impronte svaniscono e spariscono con il disgelo.
-- **Temperatura**: aria e corpo variano da -35 °C a metà gennaio a 45 °C a metà luglio. Dopo 15 s sotto 0 °C o sopra 35 °C si subiscono 2 danni ogni 5 s; Creativa è immune.
-- **Armatura di lana**: ogni pezzo aggiunge sempre calore (elmo +5 °C, corazza +10 °C, pantaloni +7 °C, stivali +3 °C). Il set completo dà +25 °C e un minimo di comfort +5 °C; la velocità di riscaldamento cresce col set. Il bonus vale a ogni temperatura: fuori dal gelo l'armatura surriscalda oltre +35 °C causando danni; togliendola il corpo si raffredda. Nessun riparo.
+- **Fogliame e precipitazioni**: ogni albero ha un colore autunnale fisso (giallo, arancio, rosso). A inizio settembre le foglie sono ancora verdi, verso ottobre ingialliscono e arrossano e cadono gradualmente in ottobre; in aprile tornano altrettanto gradualmente e a maggio il fogliame è pieno. L'inverno resta moderato (tipo Voronež: inverni freddi e nevosi, primavere piovose e fiorite, autunni ventosi e secchi), ma l'estate diventa estrema come in Arabia Saudita: da giugno ad agosto nessuna pioggia, solo sole rovente (+40…+50 °C). Meteo deterministico per seed e giorno.
+- **Neve sulle chiome e foglie cadute**: durante le nevicate la neve si posa anche sulle chiome di alberi e cespugli (si scioglie quando la temperatura dell'aria è sopra zero, tanto più in fretta quanto più fa caldo, e sparisce subito a +10 °C e oltre). La caduta delle foglie è legata agli alberi del mondo, non allo schermo; le foglie cadute a terra restano 4 giorni, poi 4 giorni appassite e marroni e spariscono.
+- **Neve**: a novembre la neve attecchisce solo dopo che la temperatura scende sotto zero, a dicembre è già presente e cresce verso gennaio, a gennaio–febbraio raggiunge il massimo (si accumula con le nevicate); si scioglie con temperatura dell'aria positiva, più in fretta quanto più fa caldo (la pioggia accelera ancora) e a +10 °C o più sparisce subito; a maggio è sparita. La neve è un livello geometrico separato (piastrelle azzurre, cumuli ombreggiati, impronte di giocatore, animali e nemici); le impronte svaniscono e spariscono con il disgelo.
+- **Temperatura**: d'inverno l'aria scende dolcemente a -11 °C a metà gennaio; maggio e settembre restano classici (+22 °C l'ultimo giorno di maggio e il 1 settembre). Il 1 giugno l'aria è già a +25 °C e sale dolcemente ma in fretta fino a +45 °C a inizio luglio, tocca +50 °C a metà luglio, torna a +25 °C il 10 agosto e a +22 °C il 1 settembre. Il surriscaldamento ora inizia già a +25 °C (prima +35 °C): dopo 15 s sotto 0 °C o da +25 °C in su si subiscono 2 danni ogni 5 s; Creativa è immune.
+- **Armatura di lana**: ogni pezzo aggiunge sempre calore (elmo +5 °C, corazza +10 °C, pantaloni +7 °C, stivali +3 °C). Il set completo dà +25 °C e un minimo di comfort +5 °C; la velocità di riscaldamento cresce col set. Il bonus vale a ogni temperatura: fuori dal gelo l'armatura surriscalda oltre +25 °C causando danni; togliendola il corpo si raffredda. Nessun riparo.
 - **Particelle**: pioggia in dense strisce diagonali multistrato con lunghezza/velocità/opacità variabili; neve in fiocchi sovrapposti di dimensioni diverse con oscillazione e nucleo luminoso nei vicini. La densità scala con l'area della finestra e l'impostazione «Частицы» ed è disegnata in pochi riempimenti di tracciati Cairo.
 - **Ombre del sole**: sorgere a est, arco verso sud, tramonto a ovest; più alte d'estate (≈60° in luglio), più basse d'inverno (≈30° in gennaio). Sfumano all'orizzonte, non si sovrappongono e spariscono di notte.
+- **Notte e luce del falò**: mattina e sera sono crepuscolo, la notte è il momento più buio. Un falò acceso ritaglia un raggio di luminosità nell'oscurità notturna: attorno al fuoco è chiaro come di giorno e l'oscurità torna gradualmente con la distanza (raggio doppio rispetto a prima, senza macchia colorata sulla scena). Nel percorso Vulkan l'oscurità notturna e i cerchi di luce dei falò li calcola lo shader di frammenti, quindi un falò acceso non aggiunge lavoro Cairo.
 
 ## Salvataggio e persistenza
 
@@ -188,7 +196,7 @@ Set completo: 24 lana. Ogni pezzo è unico, va solo nel suo slot e viene salvato
 
 ## Rendering e prestazioni
 
-- **Percorso Vulkan** (Linux/BSD con GTK+Cairo e Vulkan): suolo, acqua/riva/ghiaccio e sprite inviati come quad istanziati, renderizzati offscreen e blittati con una sola chiamata Cairo. UV dell'atlante e strati statici in cache, memoria frame riusata, strato neve in cache per stato/viewport.
+- **Percorso Vulkan** (Linux/BSD con GTK+Cairo e Vulkan): suolo, acqua/riva/ghiaccio e sprite inviati come quad istanziati, renderizzati offscreen e blittati con una sola chiamata Cairo. Gocce di pioggia, fiocchi e foglie cadute sono anch'essi istanze GPU, e l'oscurità notturna con i cerchi di luce dei falò sono uniform dello stesso shader: né la neve né un falò acceso cambiano il costo per frame. UV dell'atlante e strati statici in cache, memoria frame riusata, strato neve in cache per stato/viewport.
 - **Fallback**: Cairo/Glimmer su macOS/Windows o senza Vulkan; gameplay identico.
 - **Culling**: Rust restituisce indici conservativi di entità/drop visibili; su GTK/Cairo un secondo passaggio salta oggetti coperti da pixel opachi (cache alpha PNG, ordine di disegno, animazioni; giocatore sempre mantenuto). Si filtra solo il disegno.
 - **Misure**: throughput CPU ≈5× la base (`bin/bench-cpu`); frame GPU ≈2,5× più veloce del vecchio percorso Cairo (`bin/bench-frame`: Vulkan 0,77 ms + 1,00 ms blit contro Cairo 2,48 ms).

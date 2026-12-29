@@ -150,6 +150,60 @@ class SubchunkSaveTest < Minitest::Test
     end
   end
 
+  def test_cached_chunk_coal_ore_is_split_into_subchunk_rows
+    state = JSON.parse(SurviveEngine.new_game(123))
+    state['cached_chunks'] = [{
+      'x' => 2, 'y' => 1,
+      'data' => SurviveEngine.compress_chunk_data('0000000000000000'),
+      'coal_ore' => [9, 44]
+    }]
+    global, payloads = SubchunkStorage.split(state)
+    template = global.fetch(SubchunkStorage::MARKER).fetch('cached').first
+    refute template.key?('coal_ore')
+    rows = payloads.map { |(cx, cy, sub), payload| [cx, cy, sub, payload] }
+    restored = SubchunkStorage.join(global, rows)
+    assert_equal [9, 44], restored.fetch('cached_chunks').first.fetch('coal_ore')
+    parsed = payloads.transform_values { |payload| JSON.parse(Zlib::Inflate.inflate(payload)) }
+    containing = parsed.select { |_, value| value.key?('cached_coal') }.keys.sort
+    assert_equal [[2, 1, 0], [2, 1, 3]], containing
+  end
+
+  def test_tents_are_split_and_restored_by_subchunks
+    state = JSON.parse(SurviveEngine.new_game(123))
+    state['tents'] = [{ 'x' => 17, 'y' => 8 }, { 'x' => 22, 'y' => 13 }]
+    global, payloads = SubchunkStorage.split(state)
+    refute global.key?('tents')
+    rows = payloads.map { |(cx, cy, sub), payload| [cx, cy, sub, payload] }
+    restored = SubchunkStorage.join(global, rows)
+    assert_equal state['tents'], restored['tents']
+  end
+
+  def test_cached_chunk_canopy_snow_and_fallen_leaves_split_into_subchunk_rows
+    state = JSON.parse(SurviveEngine.new_game(123))
+    leaves = [
+      { 'x' => 17, 'y' => 8, 'color' => 'red', 'born' => 10 },
+      { 'x' => 22, 'y' => 13, 'color' => 'yellow', 'born' => 12 }
+    ]
+    state['cached_chunks'] = [{
+      'x' => 2, 'y' => 1,
+      'data' => SurviveEngine.compress_chunk_data('0000000000000000'),
+      'canopy_snow' => [[9, 128], [44, 255]],
+      'fallen_leaves' => leaves
+    }]
+    global, payloads = SubchunkStorage.split(state)
+    template = global.fetch(SubchunkStorage::MARKER).fetch('cached').first
+    refute template.key?('canopy_snow')
+    refute template.key?('fallen_leaves')
+    rows = payloads.map { |(cx, cy, sub), payload| [cx, cy, sub, payload] }
+    restored = SubchunkStorage.join(global, rows)
+    chunk = restored.fetch('cached_chunks').first
+    assert_equal [[9, 128], [44, 255]], chunk.fetch('canopy_snow')
+    assert_equal leaves, chunk.fetch('fallen_leaves')
+    parsed = payloads.transform_values { |payload| JSON.parse(Zlib::Inflate.inflate(payload)) }
+    containing = parsed.select { |_, value| value.key?('cached_canopy') && value.key?('cached_leaves') }.keys.sort
+    assert_equal [[2, 1, 0], [2, 1, 3]], containing
+  end
+
   def test_cached_chunk_snow_tracks_are_split_into_subchunk_rows
     state = JSON.parse(SurviveEngine.new_game(123))
     state['cached_chunks'] = [{

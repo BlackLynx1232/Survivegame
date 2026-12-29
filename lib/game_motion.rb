@@ -6,6 +6,7 @@ module GameMotion
   MOVEMENT_ACTIONS = %w[up down left right].freeze
 
   def movement_key_down(key, action)
+    return if @sleep
     @held_movement ||= {}
     return if @held_movement.key?(key)
 
@@ -14,11 +15,13 @@ module GameMotion
   end
 
   def handle_key_up(event)
+    return false if @sleep
     update_run_modifier(event)
     key = event[:ext_key]&.to_s
     key = event[:key].to_s.downcase if key.nil? || key.empty?
     ui_key = @inventory_key_held == key
     @inventory_key_held = nil if ui_key
+    @zoom_key_held = false if key == 'z'
     !!@held_movement&.delete(key) || ui_key
   end
 

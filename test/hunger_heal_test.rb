@@ -27,14 +27,15 @@ class HungerHealTest < Minitest::Test
   end
 
   def test_satiated_player_regenerates_health_over_time_in_safe_climate
-    with_world({ 'season' => 'Лето', 'month' => 'Июнь' }) do |session|
+    # Май — безопасный по температуре месяц (лето теперь экстремально жаркое).
+    with_world({ 'season' => 'Весна', 'month' => 'Май' }) do |session|
       state = JSON.parse(JSON.generate(session.state))
       state['health'] = 50
       state['hunger'] = 80
-      with_world({ 'season' => 'Лето', 'month' => 'Июнь' }, state) do |satiated, _|
+      with_world({ 'season' => 'Весна', 'month' => 'Май' }, state) do |satiated, _|
         ambient = satiated.send(:ambient_temperature)
         assert_operator ambient, :>=, 0
-        assert_operator ambient, :<=, 35
+        assert_operator ambient, :<, Climate::OVERHEAT_TEMPERATURE
         5.times { satiated.perform('tick') }
         assert_equal 51, satiated.state.fetch('health')
       end

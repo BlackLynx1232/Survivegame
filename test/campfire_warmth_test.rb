@@ -89,4 +89,40 @@ class CampfireWarmthTest < Minitest::Test
     refute_empty disks
     assert_includes disks.map { |entry| entry[3] }, [255, 168, 80]
   end
+
+  def test_campfire_light_radius_is_doubled_and_evening_is_dark
+    menu = WorldsMenu.new
+    menu.instance_variable_set(:@width, 800)
+    menu.instance_variable_set(:@height, 600)
+    menu.instance_variable_set(:@game_viewport, [50, 0, 0])
+    menu.define_singleton_method(:rectangle) { |*, &_| }
+    menu.define_singleton_method(:draw_disk) { |*| }
+    menu.define_singleton_method(:draw_leaf_sprite) { |*| }
+    day = (0..100).find do |d|
+      Climate.at({ season: 'Осень', season_fraction: 0.5, absolute_day: d }, 0)[:weather] == :clear
+    end
+    alphas = { day: 1, evening: 2, morning: 0, night: 3 }.to_h do |name, part|
+      darkness = nil
+      menu.define_singleton_method(:fill_rectangle) do |_x, _y, width, height, _shade, value|
+        darkness = value if width == 800 && height == 600
+      end
+      time = { season: 'Осень', season_fraction: 0.5, part_index: part, part_fraction: 0,
+               absolute_day: day }
+      menu.define_singleton_method(:clock_data) { |_| time }
+      menu.send(:draw_world_lighting, { 'seed' => 0, 'fires' => [] })
+      [name, darkness]
+    end
+    assert_nil alphas[:day], 'днём затемнения нет'
+    assert_operator alphas[:evening], :>, 0, 'вечером уже сумерки'
+    assert_operator alphas[:night], :>, alphas[:evening], 'ночью темнее всего'
+    assert_in_delta 0.96, alphas[:night], 0.001
+    assert_in_delta 0.60, alphas[:morning], 0.001
+
+    lights = menu.send(:campfire_lights,
+                       { 'fires' => [{ 'x' => 2, 'y' => 3, 'lit' => true },
+                                     { 'x' => 4, 'y' => 3, 'lit' => false }] })
+    assert_equal 1, lights.length, 'светит только горящий костёр'
+    assert_in_delta 50 * WorldsMenu::CAMPFIRE_LIGHT_RADIUS, lights.first.last, 0.05 * 50 * WorldsMenu::CAMPFIRE_LIGHT_RADIUS
+    assert_operator WorldsMenu::CAMPFIRE_LIGHT_RADIUS, :>=, 10.0
+  end
 end

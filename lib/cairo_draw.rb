@@ -51,8 +51,79 @@ module CairoDraw
       extern 'void cairo_scale(void*, double, double)'
       extern 'void cairo_set_source_surface(void*, void*, double, double)'
         extern 'void cairo_paint(void*)'
+      extern 'void cairo_paint_with_alpha(void*, double)'
+      extern 'void cairo_push_group(void*)'
+      extern 'void cairo_pop_group_to_source(void*)'
+      extern 'void cairo_set_operator(void*, int)'
+      extern 'void cairo_set_source(void*, void*)'
+      extern 'void* cairo_pattern_create_radial(double, double, double, double, double, double)'
+      extern 'void cairo_pattern_add_color_stop_rgba(void*, double, double, double, double, double)'
+      extern 'void cairo_pattern_destroy(void*)'
+      extern 'void* cairo_get_target(void*)'
+      extern 'void cairo_surface_flush(void*)'
+      extern 'void* cairo_image_surface_get_data(void*)'
       end
     end
+  end
+
+  CAIRO_OPERATOR_OVER = 2
+  CAIRO_OPERATOR_DEST_OUT = 9
+  # Профиль ночного света костра: [доля радиуса, доля стираемой темноты].
+  # У огня темнота исчезает полностью, к краю радиуса плавно возвращается.
+  DARKNESS_FALLOFF_STOPS = [
+    [0.0, 1.0], [0.12, 0.94], [0.26, 0.8], [0.42, 0.6],
+    [0.6, 0.38], [0.78, 0.18], [0.92, 0.05], [1.0, 0.0]
+  ].freeze
+
+  # Доля оставшейся темноты (0 — светло как днём, 1 — полная ночь) на расстоянии
+  # distance (0..1 радиуса света) от костра.
+  def darkness_remaining(distance)
+    clamped = distance.to_f.clamp(0.0, 1.0)
+    DARKNESS_FALLOFF_STOPS.each_cons(2) do |(left_offset, left_light), (right_offset, right_light)|
+      next unless clamped <= right_offset
+
+      span = right_offset - left_offset
+      return 1.0 - (left_light + (right_light - left_light) * ((clamped - left_offset) / span))
+    end
+    1.0
+  end
+
+  # Пиксели offscreen-поверхности в формате Cairo ARGB32 (по 4 байта на пиксель):
+  # массив [blue, green, red, alpha] по строкам сверху вниз.
+  def pixels(context, width, height)
+    cr = context_pointer(context)
+    surface = cairo.cairo_get_target(cr)
+    cairo.cairo_surface_flush(surface)
+    data = cairo.cairo_image_surface_get_data(surface)
+    bytes = data.is_a?(Fiddle::Pointer) ? data[0, width * height * 4] : Fiddle::Pointer.new(data)[0, width * height * 4]
+    bytes.unpack('C*').each_slice(4).to_a
+  end
+
+  # Ночное затемнение с «окнами» света от костров: кадр заливается цветом ночи,
+  # затем вокруг каждого костра радиальным градиентом стирается темнота и
+  # результат выводится с силой darkness. Свет — это отсутствие темноты,
+  # а не цветное пятно поверх сцены.
+  def darkness_with_lights(context, width, height, shade, darkness, lights)
+    cr = context_pointer(context)
+    cairo.cairo_push_group(cr)
+    set_color(cr, { r: shade[0], g: shade[1], b: shade[2], a: 1.0 })
+    cairo.cairo_new_path(cr)
+    cairo.cairo_rectangle(cr, 0.0, 0.0, width.to_f, height.to_f)
+    cairo.cairo_fill(cr)
+    cairo.cairo_set_operator(cr, CAIRO_OPERATOR_DEST_OUT)
+    lights.each do |center_x, center_y, radius|
+      pattern = cairo.cairo_pattern_create_radial(center_x.to_f, center_y.to_f, 0.0,
+                                                  center_x.to_f, center_y.to_f, radius.to_f)
+      DARKNESS_FALLOFF_STOPS.each do |offset, light|
+        cairo.cairo_pattern_add_color_stop_rgba(pattern, offset, 0.0, 0.0, 0.0, light)
+      end
+      cairo.cairo_set_source(cr, pattern)
+      cairo.cairo_paint(cr)
+      cairo.cairo_pattern_destroy(pattern)
+    end
+    cairo.cairo_set_operator(cr, CAIRO_OPERATOR_OVER)
+    cairo.cairo_pop_group_to_source(cr)
+    cairo.cairo_paint_with_alpha(cr, darkness.to_f)
   end
 
   def set_color(cr, color)

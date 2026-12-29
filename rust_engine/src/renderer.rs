@@ -21,6 +21,9 @@ const INSTANCE_BYTES: usize = INSTANCE_FLOATS * 4;
 const INITIAL_INSTANCE_CAPACITY: usize = 4096;
 const ATLAS_PADDING: u32 = 2;
 const MAX_INSTANCE_DIMENSION: u32 = 4096;
+// Uniform-блок экрана: size, night и до 8 источников света (vec4 каждый).
+const MAX_LIGHTS: usize = 8;
+const SCREEN_BYTES: usize = 16 + 16 + MAX_LIGHTS * 16;
 
 fn spirv_words(bytes: &[u8]) -> Vec<u32> {
     bytes
@@ -121,6 +124,8 @@ pub struct Renderer {
     screen_buffer: vk::Buffer,
     screen_memory: vk::DeviceMemory,
     screen_mapped: *mut u8,
+    night: [f32; 4],
+    lights: Vec<[f32; 4]>,
 
     color_image: vk::Image,
     color_memory: vk::DeviceMemory,
@@ -250,6 +255,8 @@ impl Renderer {
         screen_buffer: vk::Buffer::null(),
         screen_memory: vk::DeviceMemory::null(),
         screen_mapped: ptr::null_mut(),
+        night: [0.0; 4],
+        lights: Vec::new(),
         color_image: vk::Image::null(),
         color_memory: vk::DeviceMemory::null(),
         color_view: vk::ImageView::null(),
@@ -386,23 +393,49 @@ fn init_descriptors(&mut self) -> Result<(), String> {
 }
 
 fn init_screen_buffer(&mut self) -> Result<(), String> {
-    let (buffer, memory, mapped) = self.create_host_buffer(16, vk::BufferUsageFlags::UNIFORM_BUFFER)?;
+    let (buffer, memory, mapped) =
+        self.create_host_buffer(SCREEN_BYTES as u64, vk::BufferUsageFlags::UNIFORM_BUFFER)?;
     self.screen_buffer = buffer;
     self.screen_memory = memory;
     self.screen_mapped = mapped;
-    self.write_screen_size();
+    self.write_screen_uniforms();
     Ok(())
 }
 
-fn write_screen_size(&self) {
+// Пишет uniform-блок целиком: размер окна, параметры ночи и источники света.
+fn write_screen_uniforms(&self) {
     if self.screen_mapped.is_null() {
         return;
     }
-    let data = [self.width as f32, self.height as f32, 0.0, 0.0];
-    let bytes = unsafe { std::slice::from_raw_parts_mut(self.screen_mapped, 16) };
-    for (index, value) in data.iter().enumerate() {
+    let mut values = [0.0f32; SCREEN_BYTES / 4];
+    values[0] = self.width as f32;
+    values[1] = self.height as f32;
+    values[2] = self.lights.len() as f32;
+    values[4..8].copy_from_slice(&self.night);
+    for (index, light) in self.lights.iter().enumerate() {
+        let base = 8 + index * 4;
+        values[base..base + 4].copy_from_slice(light);
+    }
+    let bytes = unsafe { std::slice::from_raw_parts_mut(self.screen_mapped, SCREEN_BYTES) };
+    for (index, value) in values.iter().enumerate() {
         bytes[index * 4..index * 4 + 4].copy_from_slice(&value.to_le_bytes());
     }
+}
+
+// Ночное освещение для GPU: цвет ночи, сила затемнения и круги света
+// (x, y, радиус в пикселях экрана) — шейдер растворяет темноту вокруг них.
+pub fn set_night(&mut self, night: [f32; 3], darkness: f32, lights: &[[f32; 4]]) {
+    self.night = [
+        night[0].clamp(0.0, 1.0),
+        night[1].clamp(0.0, 1.0),
+        night[2].clamp(0.0, 1.0),
+        darkness.clamp(0.0, 1.0),
+    ];
+    self.lights.clear();
+    for light in lights.iter().take(MAX_LIGHTS) {
+        self.lights.push([light[0], light[1], light[2].max(1.0), 0.0]);
+    }
+    self.write_screen_uniforms();
 }
 
 fn init_render_pass(&mut self) -> Result<(), String> {
@@ -909,7 +942,7 @@ fn update_descriptors(&self) -> Result<(), String> {
     let buffer_info = [vk::DescriptorBufferInfo::default()
         .buffer(self.screen_buffer)
         .offset(0)
-        .range(16)];
+        .range(SCREEN_BYTES as u64)];
     let writes = [
         vk::WriteDescriptorSet::default()
             .dst_set(self.set_ground)
@@ -987,7 +1020,7 @@ pub fn resize(&mut self, width: u32, height: u32) -> Result<(), String> {
     self.destroy_size_resources();
     self.width = width;
     self.height = height;
-    self.write_screen_size();
+    self.write_screen_uniforms();
     self.init_size_resources()
 }
 
@@ -1021,6 +1054,7 @@ pub fn render_into(&mut self, scene: &[u8]) -> Result<(), String> {
         return Err("пустая сцена".to_owned());
     }
     self.ensure_instance_capacity(total)?;
+    self.write_screen_uniforms();
     self.write_instances(scene, ground_count, total);
 
     let device = self.device.as_ref().expect("device initialized");
@@ -1530,6 +1564,26 @@ pub fn resize(width: u32, height: u32) -> Result<bool, String> {
     Ok(true)
 }
 
+// Параметры ночного освещения для шейдера: цвет ночи (0..1), сила затемнения
+// и плоский список кругов света [x, y, радиус, ...] в пикселях экрана.
+pub fn set_night_colors(
+    night: [f32; 3],
+    darkness: f32,
+    lights: &[f32],
+) -> Result<bool, String> {
+    let mut guard = global().lock().map_err(|_| "renderer mutex poisoned".to_owned())?;
+    let Some(renderer) = guard.as_mut() else {
+        return Ok(false);
+    };
+    let circles: Vec<[f32; 4]> = lights
+        .chunks_exact(3)
+        .take(MAX_LIGHTS)
+        .map(|chunk| [chunk[0], chunk[1], chunk[2], 0.0])
+        .collect();
+    renderer.set_night(night, darkness, &circles);
+    Ok(true)
+}
+
 // Колбэк получает срез последнего отрендеренного кадра в памяти staging-буфера,
 // что позволяет скопировать пиксели в Ruby-строку без промежуточной Vec-копии.
 pub fn frame_visit<R>(scene: &[u8], visit: impl FnOnce(&[u8]) -> R) -> Result<Option<R>, String> {
@@ -1657,6 +1711,46 @@ mod tests {
         let uv = regions["player"];
         assert!(uv[0] > 0.0 && uv[2] > uv[0] && uv[3] > uv[1]);
         assert!(white[0] > 0.0 && white[0] == white[2]);
+    }
+
+    #[test]
+    fn night_overlay_darkens_scene_and_keeps_campfire_radius_bright() {
+        if !Renderer::available() {
+            return;
+        }
+        let sprites = player_sprites();
+        let mut renderer = Renderer::create(100, 80, &ground_path(), &sprites).unwrap();
+        let ground = [quad(0.0, 0.0, 100.0, 80.0, [0.0, 0.0, 1.0, 1.0], [1.0; 4], 0.0)];
+        let day = renderer.render(&scene(&ground, &[])).unwrap();
+        let day_pixel = pixel(&day, 100, 5, 5);
+        let day_far = pixel(&day, 100, 90, 10);
+
+        // Без света вся сцена затемняется цветом ночи.
+        renderer.set_night([0.012, 0.024, 0.055], 0.96, &[]);
+        let dark = renderer.render(&scene(&ground, &[])).unwrap();
+        let dark_pixel = pixel(&dark, 100, 5, 5);
+        assert!(
+            dark_pixel[0] < day_pixel[0] / 3,
+            "ночью земля должна заметно темнеть: {day_pixel:?} -> {dark_pixel:?}"
+        );
+
+        // Костёр в (20, 40) с радиусом 24: в центре светло как днём,
+        // на краю — плавный переход, вдали — темень.
+        renderer.set_night([0.012, 0.024, 0.055], 0.96, &[[20.0, 40.0, 24.0, 0.0]]);
+        let lit = renderer.render(&scene(&ground, &[])).unwrap();
+        let center = pixel(&lit, 100, 20, 40);
+        let halo = pixel(&lit, 100, 32, 40);
+        let far = pixel(&lit, 100, 90, 10);
+        assert!(center[0] as i32 >= day_pixel[0] as i32 - 4, "в центре света должно быть светло");
+        assert!(halo[0] > far[0], "свет должен затухать постепенно");
+        assert!(halo[0] < center[0], "на краю радиуса ещё сумерки");
+        assert!(far[0] < day_far[0] / 3, "вдали от костра — полная ночь");
+
+        // Сброс освещения возвращает дневную картинку.
+        renderer.set_night([0.0, 0.0, 0.0], 0.0, &[]);
+        let again = renderer.render(&scene(&ground, &[])).unwrap();
+        assert_eq!(pixel(&again, 100, 5, 5), day_pixel);
+        renderer.dispose();
     }
 
     #[test]

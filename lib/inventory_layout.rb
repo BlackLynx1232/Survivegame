@@ -2,7 +2,7 @@
 
 # Validates and edits a detached, JSON-compatible inventory layout.
 module InventoryLayout
-  ITEMS = %w[wood stone apples berries axe pickaxe planks campfire lighter raw_meat cooked_meat oar boat iron iron_axe iron_pickaxe chest shears wool wool_helmet wool_chestplate wool_leggings wool_boots].freeze
+  ITEMS = %w[wood stone apples berries axe pickaxe planks campfire lighter raw_meat cooked_meat oar boat iron iron_axe iron_pickaxe chest shears wool wool_helmet wool_chestplate wool_leggings wool_boots coal torch tent].freeze
   UNIQUE_ITEMS = %w[axe pickaxe lighter iron_axe iron_pickaxe shears wool_helmet wool_chestplate wool_leggings wool_boots].freeze
   # Полный сет шерстяной брони: слоты идут в порядке шлем, нагрудник, штаны, ботинки.
   ARMOR_SLOT_ITEMS = %w[wool_helmet wool_chestplate wool_leggings wool_boots].freeze
@@ -31,12 +31,16 @@ module InventoryLayout
                            6 => 'wool', 7 => 'wool', 8 => 'wool' }.freeze,
     'wool_leggings' => { 0 => 'wool', 1 => 'wool', 2 => 'wool', 3 => 'wool', 5 => 'wool',
                          6 => 'wool', 8 => 'wool' }.freeze,
-    'wool_boots' => { 0 => 'wool', 2 => 'wool', 3 => 'wool', 5 => 'wool' }.freeze
+    'wool_boots' => { 0 => 'wool', 2 => 'wool', 3 => 'wool', 5 => 'wool' }.freeze,
+    # Факел: уголь над доской — четыре штуки, как в Minecraft.
+    'torch' => { 1 => 'coal', 4 => 'planks' }.freeze,
+    # Палатка: пять шерсти треугольником — три сверху и по одной вниз.
+    'tent' => { 0 => 'wool', 1 => 'wool', 2 => 'wool', 4 => 'wool', 7 => 'wool' }.freeze
   }.freeze
   RECIPE_OUTPUTS = { 'axe' => 1, 'pickaxe' => 1, 'planks' => 4, 'campfire' => 1, 'lighter' => 1,
                      'oar' => 1, 'boat' => 1, 'iron_axe' => 1, 'iron_pickaxe' => 1, 'chest' => 1,
                      'shears' => 1, 'wool_helmet' => 1, 'wool_chestplate' => 1,
-                     'wool_leggings' => 1, 'wool_boots' => 1 }.freeze
+                     'wool_leggings' => 1, 'wool_boots' => 1, 'torch' => 4, 'tent' => 1 }.freeze
   MAX_U32 = (2**32) - 1
 
   class FullError < StandardError; end

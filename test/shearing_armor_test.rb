@@ -259,10 +259,13 @@ class ShearingArmorTest < Minitest::Test
       session.send(:update_player_temperature!, session.state)
       assert_in_delta GameSession::PLAYER_HEAT_RATE * 1.2, session.player_temperature - ambient, 0.001
 
-      # Полный сет: комфорт +5 °C и двойная скорость согревания.
+      # Полный сет: суммарное тепло по частям, комфортный минимум +5 °C
+      # и двойная скорость согревания.
       session.instance_variable_set(:@state, armor_state(session, ARMOR_PIECES))
       target = session.send(:campfire_warmth_target, session.state, ambient)
-      assert_in_delta GameSession::WOOL_ARMOR_COMFORT_TEMPERATURE, target, 0.001
+      assert_in_delta [ambient + GameSession::WOOL_ARMOR_WARMTH_BONUS,
+                       GameSession::WOOL_ARMOR_COMFORT_TEMPERATURE].max, target, 0.001
+      assert_operator target, :>=, GameSession::WOOL_ARMOR_COMFORT_TEMPERATURE
       session.instance_variable_set(:@player_temperature, ambient)
       session.send(:update_player_temperature!, session.state)
       assert_in_delta GameSession::PLAYER_HEAT_RATE * 2, session.player_temperature - ambient, 0.001
@@ -274,7 +277,7 @@ class ShearingArmorTest < Minitest::Test
     with_session(settings: settings) do |session, _world|
       ambient = session.send(:ambient_temperature)
       assert_operator ambient, :>=, 0
-      assert_operator ambient, :<, 35
+      assert_operator ambient, :<, Climate::OVERHEAT_TEMPERATURE
 
       # Без брони температура остаётся на уровне воздуха.
       assert_in_delta ambient, session.send(:campfire_warmth_target, session.state, ambient), 0.001
@@ -292,14 +295,14 @@ class ShearingArmorTest < Minitest::Test
       session.send(:update_player_temperature!, partial_state)
       assert_operator session.player_temperature, :>, ambient
 
-      # Полный сет вне мороза поднимает температуру выше порога перегрева +35 °C.
+      # Полный сет вне мороза поднимает температуру выше порога перегрева +25 °C.
       full_state = armor_state(session, ARMOR_PIECES)
       full_target = session.send(:campfire_warmth_target, full_state, ambient)
-      assert_operator full_target, :>, 35.0
+      assert_operator full_target, :>=, Climate::OVERHEAT_TEMPERATURE
       session.instance_variable_set(:@state, full_state)
       session.instance_variable_set(:@player_temperature, ambient)
       30.times { session.perform('tick') }
-      assert_operator session.player_temperature, :>, 35.0
+      assert_operator session.player_temperature, :>=, Climate::OVERHEAT_TEMPERATURE
       assert_equal 'Вы перегреваетесь!', session.state.fetch('message')
       assert_operator session.state.fetch('health'), :<, 100
 

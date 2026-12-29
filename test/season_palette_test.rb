@@ -21,7 +21,8 @@ class SeasonPaletteTest < Minitest::Test
     assert_operator sample.call('Весна', 2.0 / 3)[3], :>, sample.call('Весна', 0)[3]
     assert_operator sample.call('Лето', 1.0 / 3)[2], :>, sample.call('Лето', 0)[2]
     assert_operator sample.call('Осень', 2.0 / 3)[1], :>, sample.call('Осень', 0)[1]
-    assert_equal 0, sample.call('Зима', 0)[0]
+    assert_equal 0, sample.call('Осень', 0)[0]
+    assert_operator sample.call('Зима', 0)[0], :>, 0.4
     assert_operator sample.call('Зима', 2.0 / 3)[0], :>, 0.7
     %w[Весна Лето Осень Зима].each_with_index do |season, index|
       following = %w[Весна Лето Осень Зима][(index + 1) % 4]

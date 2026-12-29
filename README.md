@@ -120,6 +120,7 @@ target OS/architecture and Ruby ABI). Build each package on that OS:
 | Gather nearest bush / mine nearest stone | `I` |
 | Craft an axe from available resources | `C` |
 | Debug stats overlay (FPS, GPU, JIT) | `F3` |
+| Zoom out / zoom in (view twice as far at max) | `Z` or mouse wheel |
 | Pause menu / controls / worlds list | `Escape` |
 
 Controls can be rebound in the pause menu: select an action and press a Latin
@@ -205,6 +206,9 @@ The 3×3 crafting grid is available directly in the inventory; there is no
 separate crafting table yet. Crafting the boat consumes that oar; craft another
 oar and keep it in the inventory to steer the boat.
 
+Coal ore looks like iron ore: mining it with a pickaxe yields coal and stone.
+Coal and one plank craft four torches in the crafting grid.
+
 ### Shears, Wool and Armor
 
 ```text
@@ -245,6 +249,19 @@ slot and is saved with the inventory.
   use movement keys on water, and right-click the player to disembark onto a free
   adjacent shore. Frozen water prevents drowning and slows walking by 80%;
   boats retain normal controls.
+- A torch selected in the hotbar (or held in the off-hand) burns in the
+  player's hand: it lights the way like a campfire with a smaller radius, warms
+  the player only slightly (much weaker than a campfire) and keeps hostile mobs at a distance. Using the lighter
+  on a lit campfire douses it.
+- A tent is crafted from wool as a triangle (three wool in the top row, one in
+  the centre and one below) and placed with right-click on an adjacent free
+  tile; left-click picks it up again. Right-click on a tent puts the player
+  inside and starts sleeping: the screen darkens (only the top clocks and
+  status bars stay visible), the clock hands spin quickly to the next morning
+  and the player wakes up. During sleep no new mobs spawn, existing animals and
+  hostiles are teleported by the C sleep-shift policy to where they would have
+  gone (a single C simulation bounds the cost, so FPS does not drop), and
+  hostiles follow the usual dawn rule.
 
 ### Mobs and Navigation
 
@@ -265,7 +282,11 @@ slot and is saved with the inventory.
   an exclusive lock, atomic replacement and script SHA-256 invalidation. Rust
   supplies a 9×9 tile view; C searches reachable cells and the ranker picks
   between equal-cost routes. Without a model (or on Python/cache errors) the
-  original policy remains active. See `rust_engine/native/NAVIGATION.md`.
+  original policy remains active. See `rust_engine/native/NAVIGATION.md`. A second Python script trains the hostile fire-avoidance model (leaving the light of campfires and the player's torch): `rust_engine/native/train_fire_avoidance.py` caches weights under `$XDG_CACHE_HOME/survive/fire_avoidance`; the C policy applies the trained weights and smooths the choice with hysteresis so mobs escape steadily without chaotic jitter.
+- Hostile mobs are afraid of fire: they flee from lit campfires and from a
+  player holding a torch and never step into the fire-lit area; animals avoid
+  lit campfires too. Mob left-facing frames are true horizontal mirrors, so mobs
+  stay upright in every direction.
 
 ### Seasons, Weather and Temperature
 
@@ -276,22 +297,37 @@ slot and is saved with the inventory.
   pauses in the pause menu or after death; animals and cooking continue while
   the inventory is open.
 - **Foliage and precipitation**: each tree has a persistent autumn foliage color
-  (yellow, orange or red). Rain is common in March and April; snowfall occurs in
-  December and January but not February. Weather is deterministic per seed and
-  game day.
-- **Snow**: in December snow falls but does not settle; in January and February
-  a dense snow layer covers the ground (accumulating during January snowfalls);
-  in March and April it actively melts (faster in rain); in May it is gone.
+  (yellow, orange or red). Leaves stay green in early September, turn yellow,
+  orange and red through October and drop gradually during October; in April
+  foliage returns just as gradually and reaches full volume by May. The climate
+  keeps a moderate winter (Voronezh-like: cold snowy winters, rainy blooming
+  springs, windy dry autumns) and turns summer into a Saudi-like hell: June–August
+  are scorching hot (+40…+50 °C) with no rain at all, only blazing sun. Weather is deterministic per seed and game
+  day.
+- **Canopy snow and fallen leaves**: during snowfall snow also settles on tree
+  and bush crowns (and melts there at positive air temperature — faster the warmer it is,
+  disappearing instantly at +10 °C and above). Falling leaves are tied to trees in the world rather than to the
+  screen; leaves that fall to the ground stay for 4 days, then turn withered
+  brown for another 4 days and disappear.
+- **Snow**: snow settles in November only after the air drops below zero, lies
+  through December and grows towards January, reaches its full depth in January
+  and February (accumulating during snowfalls); it melts whenever the air is
+  above zero, faster the warmer it is (rain speeds it up too), and at +10 °C
+  and above it disappears instantly; in May it is gone.
   Snow is a separate geometric model layer with tiles, shaded drifts and
   footprint trails from the player, animals and hostiles; footprints fade and
   disappear with the melting snow.
-- **Temperature**: air and body temperatures vary smoothly from -35 °C in
-  mid-January to 45 °C in mid-July. After 15 seconds below 0 °C or above 35 °C,
-  the player takes 2 damage every 5 seconds; creative mode is immune.
+- **Temperature**: in winter the air cools smoothly to -11 °C in
+  mid-January; May and September stay classic (+22 °C on the last day of May and
+  on 1 September). On 1 June the air is already +25 °C and rises smoothly but
+  fast to +45 °C by July, peaks at +50 °C in mid-July, returns to +25 °C on
+  10 August and to +22 °C by 1 September. Overheating now starts at +25 °C
+  (used to be +35 °C): after 15 seconds below 0 °C or at +25 °C and above, the
+  player takes 2 damage every 5 seconds; creative mode is immune.
 - **Wool armor warmth**: each worn piece always adds warmth (helmet +5 °C,
   chestplate +10 °C, leggings +7 °C, boots +3 °C). A full set gives +25 °C and a
   +5 °C comfort floor, and heating speed scales with the set. Because the bonus
-  applies at any air temperature, wool armor heats the player above +35 °C
+  applies at any air temperature, wool armor heats the player above +25 °C
   outside freezing weather and can cause overheating damage; removing it lets
   the body cool down. Shelter is not implemented.
 - **Particles**: rain uses dense multi-layer diagonal streaks with varied
@@ -302,6 +338,13 @@ slot and is saved with the inventory.
   sunset in the west, higher in summer (≈60° in July) and lower in winter (≈30°
   in January). Shadows fade near the horizon, do not overlap, and disappear at
   night.
+- **Night and campfire light**: morning and evening are twilight, night is the
+  darkest part of the day. Lit campfires cut a radius of brightness out of the
+  night overlay: the area around a fire is as bright as day and darkness
+  smoothly returns with distance (the radius is twice the old glow, with no
+  coloured spot over the scene). On the Vulkan path the night overlay and the
+  campfire light circles are applied by the fragment shader, so a lit campfire
+  adds no Cairo work.
 
 ## Saving and Persistence
 
@@ -332,9 +375,12 @@ slot and is saved with the inventory.
 
 - **Vulkan path** (Linux/BSD with GTK+Cairo when Vulkan is available): ground
   texture, water/shore/ice cells and alpha-blended sprites are submitted as
-  instanced quads, rendered offscreen and blitted once with Cairo. Atlas UVs and
-  the static ground layer are cached, frame memory is reused, and the snow layer
-  is cached per state/viewport between frames.
+  instanced quads, rendered offscreen and blitted once with Cairo. Rain and snow
+  particles and falling leaves are GPU instances, night darkness and campfire
+  light circles are uniforms of the same shader, so snowfall and lit campfires
+  do not change frame cost. Atlas UVs and the static ground layer are cached,
+  frame memory is reused, and the snow layer is cached per state/viewport
+  between frames.
 - **Fallback path**: Cairo/Glimmer rendering on macOS/Windows or without Vulkan;
   gameplay is identical.
 - **Culling**: Rust returns conservatively visible entity/drop indices; on

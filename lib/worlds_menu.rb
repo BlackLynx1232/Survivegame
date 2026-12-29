@@ -60,6 +60,19 @@ class WorldsMenu
   BARK_TEXTURE_PATH = File.expand_path('../assets/textures/bark.png', __dir__).freeze
   ROCK_TEXTURE_PATH = File.expand_path('../assets/textures/rock.png', __dir__).freeze
   LEAF_SPRITES = %w[leaf_gold leaf_red leaf_yellow].freeze
+  # Листва рисуется полупрозрачной, чтобы весной зеленеть, а осенью
+  # терять листья постепенно, без рывков на пороге 0.5.
+  MIN_FOLIAGE_OPACITY = 0.06
+  # Свет костра: мягкое ядро у огня и широкий плавный ореол, чтобы освещение
+  # не слепило, а вокруг оставалось темно.
+  CAMPFIRE_LIGHT_RADIUS = 10.4
+  # Факел в руке освещает меньше костра, но следует за игроком.
+  TORCH_LIGHT_RADIUS = 7.4
+  CAMPFIRE_LIGHT_CORE_RATIO = 0.16
+  CAMPFIRE_LIGHT_LAYERS = 22
+  CAMPFIRE_LIGHT_COLOR = [255, 168, 80].freeze
+  # Цвет ночного затемнения, из которого вокруг костра «вырезается» свет.
+  NIGHT_SHADE = [3, 6, 14].freeze
   # Covers the largest sprite offsets below, including tree crowns and campfire contents.
   ENTITY_CULL_BOUNDS = [-0.2, -0.65, 1.2, 1.05].freeze
   # Геометрия спрайтов (в долях тайла) — те же прямоугольники, что при отрисовке.
@@ -78,7 +91,8 @@ class WorldsMenu
     %w[zombie skeleton spider vampire].product(%w[left right], %w[idle walk1 walk2 attack hurt death])
     .map { |kind, direction, pose| "#{kind}_#{direction}_#{pose}" } + ['player_dead']).freeze
   SPRITE_PATHS = (%w[player animal tree bush stone wood apples berries axe pickaxe planks campfire chest
-                     campfire_lit lighter raw_meat cooked_meat oar boat iron_ore iron iron_axe iron_pickaxe
+                     campfire_lit lighter raw_meat cooked_meat oar boat iron_ore coal_ore iron
+                     coal torch tent iron_axe iron_pickaxe
                      shears wool wool_helmet wool_chestplate wool_leggings wool_boots
                      tree_autumn tree_autumn_yellow tree_autumn_orange tree_autumn_red
                      tree_winter tree_spring tree_bare zombie skeleton spider vampire
@@ -116,6 +130,14 @@ class WorldsMenu
     'Нормальная' => [242, 194, 69],
     'Сложная' => [220, 79, 74]
   }.freeze
+
+  # Зум камеры: 0.0 — обычный обзор, 1.0 — максимальное отдаление.
+  # На максимуме плитка вдвое меньше, поэтому вокруг видно в 2 раза дальше.
+  ZOOM_WHEEL_STEP = 0.1
+  ZOOM_SCALE_RANGE = 0.5
+  ZOOM_TOGGLE_THRESHOLD = 0.5
+  ZOOM_SMOOTHING = 14.0
+  ZOOM_EPSILON = 0.001
 
   COLORS = {
     background: [16, 77, 61],
@@ -162,7 +184,7 @@ class WorldsMenu
   }.freeze
 
   attr_accessor :canvas, :native_icon_overlay, :logo_path
-  attr_reader :raster_positions
+  attr_reader :raster_positions, :zoom_level, :zoom_target
 
   def initialize(key_bindings: KeyBindings.new, settings_manager: SettingsManager.new)
     @screen = :main
@@ -198,6 +220,10 @@ class WorldsMenu
     @key_bindings = key_bindings
     @game_overlay = nil
     @binding_action = nil
+    @zoom_level = 0.0
+    @zoom_target = 0.0
+    @zoom_key_held = false
+    @zoom_updated_at = nil
     @mouse_x = @mouse_y = 0
     @chest_open = nil
     @chest_drag = nil
@@ -277,6 +303,7 @@ class WorldsMenu
   end
 
   def handle_click(x, y, button: 1)
+    return if @sleep
     return if @screen == :game && @rendered_overlay != @game_overlay
     if @screen == :settings
       @settings_window.handle_click(x, y)
@@ -295,7 +322,7 @@ class WorldsMenu
           warn 'Boat action unavailable: no free shore'
         end
       elsif !hit_target(x, y) && !player_hit?(x, y)
-        interact_with_fire(x, y)
+        interact_with_tent(x, y) || interact_with_fire(x, y)
       end
       @canvas&.queue_redraw_all
       return
@@ -312,6 +339,7 @@ class WorldsMenu
   end
 
   def handle_mouse_down(x, y, button)
+    return if @sleep
     @mouse_x, @mouse_y = x, y
     if button == 1 && @screen == :game && @game_overlay == :chest && @rendered_overlay == :chest
       target = hit_target(x, y)
@@ -352,6 +380,7 @@ class WorldsMenu
   end
 
   def handle_mouse_up(x, y, button)
+    return if @sleep
     @mouse_x, @mouse_y = x, y
     if button == 1 && @screen == :game && @game_overlay == :chest && @rendered_overlay == :chest && @chest_drag
       drag = @chest_drag
@@ -404,6 +433,7 @@ class WorldsMenu
   end
 
   def handle_mouse_move(x, y)
+    return if @sleep
     @mouse_x, @mouse_y = x, y
     if @screen == :settings
       @settings_window.handle_mouse_move(x, y)
@@ -431,6 +461,7 @@ class WorldsMenu
     @drag_can_drop = nil
     @chest_drag = nil
     @inventory_key_held = nil
+    @zoom_key_held = false
     if @pause_when_unfocused != false && @screen == :game && @game_session && @game_overlay.nil?
       @paused_by_focus = true
       @game_overlay = :pause
@@ -447,6 +478,11 @@ class WorldsMenu
   end
 
   def handle_mouse_wheel(x, y, steps)
+    if @screen == :game
+      # Колесо вниз отдаляет камеру, колесо вверх — приближает.
+      change_zoom(steps * ZOOM_WHEEL_STEP)
+      return
+    end
     return unless @screen == :settings
 
     # Прокрутка списка языков колесом мыши без звука нажатия.
@@ -454,8 +490,53 @@ class WorldsMenu
     @canvas&.queue_redraw_all
   end
 
+  public
+
+  # Зум камеры: 0.0 — обычный обзор, 1.0 — отдаление с обзором в 2 раза дальше.
+  def change_zoom(delta)
+    return false unless zoom_allowed?
+
+    @zoom_target = (@zoom_target + delta).clamp(0.0, 1.0)
+    @canvas&.queue_redraw_all
+    true
+  end
+
+  # Клавиша Z переключает камеру между обычным обзором и максимальным отдалением.
+  def toggle_zoom
+    return false unless zoom_allowed?
+
+    @zoom_target = @zoom_target >= ZOOM_TOGGLE_THRESHOLD ? 0.0 : 1.0
+    @canvas&.queue_redraw_all
+    true
+  end
+
+  def zoom_allowed?
+    @screen == :game && @game_overlay.nil? && @sleep.nil? && !@game_session.nil?
+  end
+
+  def zoom_scale(level = @zoom_level)
+    1.0 - ZOOM_SCALE_RANGE * level.clamp(0.0, 1.0)
+  end
+
+  def update_zoom(now = Process.clock_gettime(Process::CLOCK_MONOTONIC))
+    previous = @zoom_updated_at || now
+    @zoom_updated_at = now
+    return if (@zoom_target - @zoom_level).abs < ZOOM_EPSILON
+
+    elapsed = (now - previous).clamp(0.0, 0.25)
+    @zoom_level += (@zoom_target - @zoom_level) * (1.0 - Math.exp(-ZOOM_SMOOTHING * elapsed))
+    @zoom_level = @zoom_target if (@zoom_target - @zoom_level).abs < ZOOM_EPSILON
+  end
+
   def handle_key(event)
     return false unless @screen == :game
+    if @sleep
+      if event[:key].to_s.downcase == 'f3'
+        @show_fps_overlay = !@show_fps_overlay
+        @canvas&.queue_redraw_all
+      end
+      return true
+    end
     return true if @game_overlay == :save_error
 
     show_death_if_needed
@@ -466,6 +547,12 @@ class WorldsMenu
     key = event[:key].to_s.downcase if key.nil? || key.empty?
     if key.downcase == 'f3'
       @show_fps_overlay = !@show_fps_overlay
+      @canvas&.queue_redraw_all
+      return true
+    end
+    if key.downcase == 'z'
+      toggle_zoom unless @zoom_key_held
+      @zoom_key_held = true
       @canvas&.queue_redraw_all
       return true
     end
@@ -561,12 +648,19 @@ class WorldsMenu
   def update_game(now = Process.clock_gettime(Process::CLOCK_MONOTONIC))
     return if check_background_save_failed(now)
 
+    if @sleep
+      @world_tick_at = nil
+      @eating = nil
+      update_sleep(now)
+      return
+    end
     if @screen == :game && @canvas && (@game_overlay.nil? || %i[inventory chest].include?(@game_overlay))
       @canvas.queue_redraw_all
     end
     @settings_window.commit_if_dirty(now)
     show_death_if_needed if @screen == :game
     update_animation(now)
+    update_zoom(now)
     update_world_time(now)
     show_death_if_needed if @screen == :game
     update_mob_animation(now)
@@ -701,7 +795,8 @@ class WorldsMenu
   end
 
   def update_world_time(now)
-    unless @screen == :game && (@game_overlay.nil? || %i[inventory chest].include?(@game_overlay)) && !@simulation_failed
+    unless @screen == :game && (@game_overlay.nil? || %i[inventory chest].include?(@game_overlay)) &&
+           !@simulation_failed && !@sleep
       @world_tick_at = nil
       pause_mob_animation(now) if @screen == :game
       return
@@ -789,8 +884,9 @@ class WorldsMenu
         perform_selected_action("place_fire:#{world_x}:#{world_y}", item)
       end
     elsif fire && item == 'lighter'
+      # Зажигалка по горящему костру гасит его, а не выдаёт ошибку.
       if fire['lit']
-        warn 'Campfire action unavailable: already lit'
+        perform_game_action("douse_fire:#{fire.fetch('x')}:#{fire.fetch('y')}")
       else
         perform_game_action("light_fire:#{fire.fetch('x')}:#{fire.fetch('y')}")
       end
@@ -803,6 +899,150 @@ class WorldsMenu
     elsif fire && item.nil?
       warn 'Campfire action unavailable: no cooked meat'
     end
+  end
+
+  # Палатка и сон: ПКМ по палатке — игрок забирается внутрь и засыпает,
+  # экран гаснет (кроме верхней информации), стрелки часов быстро летят к утру.
+  SLEEP_DARKEN_DURATION = 0.6
+  SLEEP_SPIN_DURATION = 2.4
+  SLEEP_WAKE_DURATION = 0.6
+  SLEEP_DARKNESS = 0.94
+
+  def interact_with_tent(x, y)
+    return false unless @game_viewport
+
+    tile, map_x, map_y = @game_viewport
+    state = @game_session.state
+    return false if state.fetch('health').zero? || state['in_tent']
+
+    player_x = state.fetch('x')
+    player_y = state.fetch('y')
+    tents = state.fetch('tents', [])
+    tent = tents.find { |entry| state_object_hit?(:tent, entry, x, y, tile, map_x, map_y) }
+    if tent
+      return false unless (tent.fetch('x') - player_x).abs + (tent.fetch('y') - player_y).abs == 1
+      return false if tent['occupied']
+
+      begin_sleep(tent)
+      return true
+    end
+    layout = @game_session.inventory_layout
+    selected = layout.fetch('slots')[layout.fetch('selected_hotbar')]
+    item = selected && selected.fetch('item')
+    return false unless item == 'tent'
+
+    world_x = ((x - map_x) / tile).floor
+    world_y = ((y - map_y) / tile).floor
+    return false unless (world_x - player_x).abs + (world_y - player_y).abs == 1
+
+    occupied = state.fetch('water', []).any? { |wx, wy, _| wx == world_x && wy == world_y } ||
+               (state.fetch('entities') + state.fetch('hostiles', []) +
+                state.fetch('fires', []) + state.fetch('boats', []) +
+                state.fetch('chests', []) + tents).any? { |entry| entry['x'] == world_x && entry['y'] == world_y } ||
+               (state['x'] == world_x && state['y'] == world_y)
+    if occupied
+      warn 'Tent action unavailable: position occupied'
+    else
+      perform_selected_action("place_tent:#{world_x}:#{world_y}", item)
+    end
+    true
+  end
+
+  # Ближайшее утро — начало следующего игрового дня.
+  def morning_seconds(seconds)
+    day = WorldClock::DAY_SECONDS
+    ((seconds.to_i / day) + 1) * day
+  end
+
+  def begin_sleep(tent)
+    return if @sleep
+
+    state = @game_session.state
+    return if state.fetch('health').zero? || state['in_tent']
+
+    x = tent.fetch('x')
+    y = tent.fetch('y')
+    perform_game_action("enter_tent:#{x}:#{y}")
+    return unless @game_session.state['in_tent']
+
+    stop_movement
+    @eating = nil
+    @mob_movements = {}
+    @mob_directions = {}
+    @mob_deaths = []
+    now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    from = @game_session.state.fetch('world_seconds')
+    @sleep = { tent: [x, y], phase: :darkening, started_at: now,
+               from_seconds: from, to_seconds: morning_seconds(from),
+               display_seconds: from, fast_forwarded: false }
+    @canvas&.queue_redraw_all
+  end
+
+  def update_sleep(now)
+    sleep_state = @sleep
+    return unless sleep_state
+
+    elapsed = now - sleep_state.fetch(:started_at)
+    case sleep_state.fetch(:phase)
+    when :darkening
+      if elapsed >= SLEEP_DARKEN_DURATION
+        fast_forward_sleep(sleep_state)
+        sleep_state[:phase] = :spinning
+        sleep_state[:started_at] = now
+      end
+    when :spinning
+      progress = (elapsed / SLEEP_SPIN_DURATION).clamp(0.0, 1.0)
+      from = sleep_state.fetch(:from_seconds)
+      to = sleep_state.fetch(:to_seconds)
+      sleep_state[:display_seconds] = from + (to - from) * progress
+      if progress >= 1.0
+        sleep_state[:phase] = :waking
+        sleep_state[:started_at] = now
+        sleep_state[:display_seconds] = to
+      end
+    when :waking
+      @sleep = nil if elapsed >= SLEEP_WAKE_DURATION
+    end
+    @canvas&.queue_redraw_all
+  end
+
+  # Сам сон просчитывается в движке одним действием (C-симуляция мобов),
+  # поэтому длительность сна не влияет на FPS.
+  def fast_forward_sleep(sleep_state)
+    return if sleep_state[:fast_forwarded]
+
+    sleep_state[:fast_forwarded] = true
+    x, y = sleep_state.fetch(:tent)
+    @game_session.sleep_in_tent(x, y, sleep_state.fetch(:from_seconds), sleep_state.fetch(:to_seconds))
+    @mob_movements = {}
+    @mob_directions = {}
+  rescue StandardError => error
+    msg_box(@locale.translate('Ошибка сохранения игры'), error.message)
+  end
+
+  def sleep_overlay_alpha(now)
+    sleep_state = @sleep
+    return 0.0 unless sleep_state
+
+    elapsed = now - sleep_state.fetch(:started_at)
+    alpha = case sleep_state.fetch(:phase)
+            when :darkening then elapsed / SLEEP_DARKEN_DURATION
+            when :spinning then 1.0
+            else 1.0 - elapsed / SLEEP_WAKE_DURATION
+            end
+    (alpha.clamp(0.0, 1.0) * SLEEP_DARKNESS).to_f
+  end
+
+  # Затемнение сна поверх всего, кроме верхней информации (часы и статусы).
+  def draw_sleep_overlay(state, now)
+    return unless @sleep
+
+    alpha = sleep_overlay_alpha(now)
+    return unless alpha.positive?
+
+    fill_rectangle(0, 0, @width, @height, [3, 5, 10], alpha)
+    draw_top_status(state)
+    draw_world_clocks(state)
   end
 
   def shore_available?(state)
@@ -919,6 +1159,12 @@ class WorldsMenu
     state = @game_session.state
     player_x = state.fetch('x')
     player_y = state.fetch('y')
+    tents = state.fetch('tents', [])
+    tent = tents.find { |entry| state_object_hit?(:tent, entry, x, y, tile, map_x, map_y) }
+    if tent && !tent['occupied'] && (tent.fetch('x') - player_x).abs + (tent.fetch('y') - player_y).abs == 1
+      perform_game_action("take_tent:#{tent.fetch('x')}:#{tent.fetch('y')}")
+      return
+    end
     drops = state.fetch('drops', [])
     drop_index = drops.each_index.find do |index|
       drop = drops[index]
@@ -947,7 +1193,7 @@ class WorldsMenu
       return
     end
     resources = (state.fetch('entities') + state.fetch('hostiles', [])).select do |entity|
-      %w[tree bush stone iron_ore animal zombie skeleton spider vampire].include?(entity['kind']) &&
+      %w[tree bush stone iron_ore coal_ore animal zombie skeleton spider vampire].include?(entity['kind']) &&
         (entity.fetch('x') - player_x).abs + (entity.fetch('y') - player_y).abs <= 1
     end
     now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
@@ -984,7 +1230,7 @@ class WorldsMenu
                %w[axe pickaxe iron_axe iron_pickaxe].include?(item) ? "attack_#{item}" : 'attack'
              elsif resource['kind'] == 'bush'
                'harvest'
-             elsif %w[stone iron_ore].include?(resource['kind']) && %w[pickaxe iron_pickaxe].include?(item)
+             elsif %w[stone iron_ore coal_ore].include?(resource['kind']) && %w[pickaxe iron_pickaxe].include?(item)
                "mine_#{item}"
              else
                'mine'
@@ -1117,7 +1363,7 @@ class WorldsMenu
   def draw_game_screen
     state = @game_session.state
     now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    tile = [@width / 18.0, @height / 11.0, 35].max
+    tile = [@width / 18.0, @height / 11.0, 35].max * zoom_scale
     player_x, player_y = visual_position(state, now)
     map_x = @width / 2.0 - (player_x + 0.5) * tile
     map_y = @height / 2.0 - (player_y + 0.5) * tile
@@ -1234,6 +1480,8 @@ class WorldsMenu
         draw_snow_model(state, time, tile, map_x, map_y, min_row, max_row, min_column, max_column)
       end
     end
+    draw_fallen_leaves(gpu, gpu_atlas, state, tile, map_x, map_y,
+                       min_row, max_row, min_column, max_column)
     entities = state.fetch('entities').map do |entity|
       x, y = entity['kind'] == 'animal' ? mob_visual_position(entity, now) : entity.values_at('x', 'y')
       [y, entity, x]
@@ -1249,6 +1497,10 @@ class WorldsMenu
       entities << [fire.fetch('y'), { 'kind' => fire.fetch('lit') ? 'campfire_lit' : 'campfire',
                                        'x' => fire.fetch('x'), 'y' => fire.fetch('y'),
                                        'cooking' => fire.fetch('cooking') }, fire.fetch('x')]
+    end
+    state.fetch('tents', []).each do |tent|
+      entities << [tent.fetch('y'), { 'kind' => 'tent',
+                                       'x' => tent.fetch('x'), 'y' => tent.fetch('y') }, tent.fetch('x')]
     end
     state.fetch('chests', []).each do |chest|
       entities << [chest.fetch('y'), { 'kind' => 'chest',
@@ -1293,6 +1545,8 @@ class WorldsMenu
         x = map_x + visual_x * tile
         y = map_y + visual_y * tile
         rect = entity_shadow_rect(entity, x, y, tile, now)
+        next if entity['kind'] == 'player' && state['in_tent']
+
         draw_sprite_shadow(gpu, gpu_atlas, *rect) if rect
       end
     end
@@ -1312,7 +1566,10 @@ class WorldsMenu
         else
           draw_game_sprite(kind, x - tile * 0.2, y - tile * 0.65, tile * 1.4, tile * 1.7)
         end
+        draw_canopy_snow(gpu, gpu_atlas, 'tree', x, y, tile, entity['snow'])
       elsif kind == 'player'
+        next if state['in_tent']
+
         phase = @movement_animation && (now - @movement_animation.fetch(:started_at)) / @movement_animation.fetch(:duration)
         bob = phase ? Math.sin(Math::PI * phase.clamp(0, 1)) * tile * 0.04 : 0
         sprite = player_sprite(now)
@@ -1348,6 +1605,7 @@ class WorldsMenu
         else
           draw_game_sprite(kind, x - tile * 0.1, y - tile * 0.05, tile * 1.2, tile * 1.05)
         end
+        draw_canopy_snow(gpu, gpu_atlas, kind, x, y, tile, entity['snow']) if kind == 'bush'
         if %w[campfire campfire_lit].include?(kind) && !entity['cooking'].nil?
           meat = entity['cooking'].zero? ? 'cooked_meat' : 'raw_meat'
           if gpu
@@ -1372,6 +1630,9 @@ class WorldsMenu
         draw_game_sprite(item, x + tile * 0.25, y + tile * 0.42, tile * 0.5, tile * 0.5)
       end
     end
+    if gpu
+      prepare_gpu_scene_lighting(gpu_atlas, state, time)
+    end
     if gpu && !gpu_blit(gpu_ground, gpu_atlas, static_count, static_packed)
       unless @gpu_retry
         @gpu_retry = true
@@ -1379,10 +1640,11 @@ class WorldsMenu
       end
     end
     @gpu_retry = false
-    draw_world_lighting(state)
+    draw_world_lighting(state, gpu_scene: gpu)
     draw_climate_vignette(state)
     draw_game_hud(state)
     draw_world_clocks(state)
+    draw_sleep_overlay(state, now)
   end
 
   GPU_INSTANCE_FLOATS = 16
@@ -1706,9 +1968,10 @@ class WorldsMenu
     [['tree', (1 - climate[:autumn]) * climate[:leaves]],
      ["tree_autumn_#{autumn_color}", climate[:autumn] * climate[:leaves]],
      ['tree_spring', climate[:buds] * climate[:leaves] * 0.45]].each do |sprite, strength|
-      next unless strength >= 0.5
+      next unless strength >= MIN_FOLIAGE_OPACITY
 
-      gpu_emit_sprite(list, sprite, x - tile * 0.2, y - tile * 0.65, tile * 1.4, tile * 1.7, strength)
+      gpu_emit_sprite(list, sprite, x - tile * 0.2, y - tile * 0.65, tile * 1.4, tile * 1.7,
+                      strength.clamp(0.0, 1.0))
     end
     return unless climate[:buds].positive?
 
@@ -1799,7 +2062,12 @@ class WorldsMenu
   def clock_data(state)
     return unless state.key?('world_seconds') && @game_session.respond_to?(:clock)
 
-    @game_session.clock.at(state.fetch('world_seconds'))
+    seconds = if @sleep && @sleep[:display_seconds]
+                @sleep[:display_seconds].round
+              else
+                state.fetch('world_seconds')
+              end
+    @game_session.clock.at(seconds)
   end
 
   # Снежный слой — отдельная геометрическая модель поверх земли: плитки
@@ -2076,36 +2344,196 @@ class WorldsMenu
               rotation.to_f, 0.0, 0.0, 0.0)
   end
 
-  def draw_world_lighting(state)
+  NIGHT_LEVELS = [0.60, 0.0, 0.45, 0.96, 0.60].freeze
+  MAX_GPU_LIGHTS = 8
+
+  # Утро, день, вечер, ночь (+ утро): вечер и утро сумеречные, ночь тёмная.
+  def night_darkness(time)
+    i = time.fetch(:part_index)
+    p = time.fetch(:part_fraction)
+    return NIGHT_LEVELS[i] if @smooth_lighting == false
+
+    NIGHT_LEVELS[i] * (1 - p) + NIGHT_LEVELS[i + 1] * p
+  end
+
+  def particle_scale_setting
+    { 'Минимум' => 0.3, 'Уменьшено' => 0.6, 'Все' => 1.0 }.fetch(@particles, 1.0)
+  end
+
+  def particle_area_scale
+    ((@width * @height) / 480_000.0).clamp(0.6, 1.8)
+  end
+
+  def draw_world_lighting(state, gpu_scene: false)
     time = clock_data(state)
     return unless time
 
+    # В Vulkan-кадре ночное затемнение, свет костров, осадки и листопад уже
+    # посчитаны шейдером и инстансами — Cairo здесь ничего не рисует.
+    return if gpu_scene
+
     climate = climate_at(time, state.fetch('seed'))
-    levels = [0.60, 0.0, 0.0, 0.96, 0.60]
-    i = time.fetch(:part_index)
-    p = time.fetch(:part_fraction)
-    darkness = if @smooth_lighting == false
-                 levels[i]
-               else
-                 levels[i] * (1 - p) + levels[i + 1] * p
-               end
-    if darkness.positive?
-      fill_rectangle(0, 0, @width, @height, [3, 6, 14], darkness)
-      draw_campfire_lights(state, darkness)
-    end
+    darkness = night_darkness(time)
+    draw_night_darkness(state, darkness) if darkness.positive?
     phase = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    particle_scale = { 'Минимум' => 0.3, 'Уменьшено' => 0.6, 'Все' => 1.0 }.fetch(@particles, 1.0)
+    particle_scale = particle_scale_setting
     draw_weather_particles(climate.fetch(:weather), phase, particle_scale)
-    if climate[:falling_leaves].positive?
-      leaf_count = [(18 * particle_scale).round, 3].max
-      leaf_count.times do |index|
-        speed = 16 + (index % 4) * 5
-        x = (index * 127 + phase * 9 + Math.sin(phase * 1.4 + index) * 18) % @width
-        y = (index * 79 + phase * speed) % @height
-        size = 12 + (index % 3) * 3
-        draw_leaf_sprite(LEAF_SPRITES[index % LEAF_SPRITES.length], x, y, size, size,
-                         climate[:falling_leaves], Math.sin(phase * 2 + index) * 0.8 + index)
+    draw_falling_leaves(state, climate, phase, particle_scale) if climate[:falling_leaves].positive?
+  end
+
+  # Снег на кроне дерева или куста: несколько белых «шапок», тем заметнее,
+  # чем больше снега накопилось (0..1).
+  CANOPY_SNOW_CAPS = {
+    'tree' => [[0.5, -0.15, 0.36], [0.24, 0.05, 0.27], [0.76, 0.05, 0.27], [0.5, -0.44, 0.25]],
+    'bush' => [[0.5, 0.42, 0.32], [0.28, 0.6, 0.24], [0.72, 0.6, 0.24]]
+  }.freeze
+
+  def draw_canopy_snow(gpu, list, kind, x, y, tile, amount)
+    amount = amount.to_f
+    return unless amount > 0.04
+
+    caps = CANOPY_SNOW_CAPS[kind]
+    return unless caps
+
+    alpha = (0.25 + 0.65 * amount).clamp(0.0, 0.9)
+    scale = 0.55 + 0.45 * amount
+    caps.each do |dx, dy, radius|
+      cx = x + dx * tile
+      cy = y + dy * tile
+      r = radius * tile * scale
+      if gpu
+        gpu_emit_disk(list, cx, cy, r, SNOW_MOUND, alpha)
+      else
+        draw_disk(cx, cy, r, SNOW_MOUND, alpha)
       end
+    end
+  end
+
+  # Опавшие листья на земле: свежие окрашены в цвет дерева, через 4 дня
+  # становятся жухлыми коричневыми, ещё через 4 дня исчезают (движок чистит).
+  FALLEN_LEAF_FRESH_TICKS = 4 * 240
+  FALLEN_LEAF_LIFETIME_TICKS = 8 * 240
+  FALLEN_LEAF_COLORS = { 'yellow' => 'leaf_yellow', 'orange' => 'leaf_gold', 'red' => 'leaf_red' }.freeze
+
+  def draw_fallen_leaves(gpu, list, state, tile, map_x, map_y, min_row, max_row, min_column, max_column)
+    leaves = state['fallen_leaves']
+    return if leaves.nil? || leaves.empty?
+
+    ticks = state.fetch('ticks', 0).to_i
+    leaves.each do |leaf|
+      lx = leaf.fetch('x')
+      ly = leaf.fetch('y')
+      next if lx < min_column || lx > max_column || ly < min_row || ly > max_row
+
+      age = ticks - leaf.fetch('born', 0).to_i
+      next if age.negative? || age >= FALLEN_LEAF_LIFETIME_TICKS
+
+      withered = age >= FALLEN_LEAF_FRESH_TICKS
+      sprite = withered ? 'leaf_brown' : FALLEN_LEAF_COLORS.fetch(leaf['color'], 'leaf_gold')
+      opacity = if withered
+                  [1.0 - (age - (FALLEN_LEAF_LIFETIME_TICKS - 120)) / 120.0, 0.15].max
+                else
+                  0.95
+                end
+      width = tile * 0.34
+      height = tile * 0.24
+      jitter_x = ((lx * 37 + ly * 17) % 41) / 100.0
+      jitter_y = ((lx * 13 + ly * 53) % 31) / 100.0
+      sx = map_x + (lx + 0.12 + jitter_x * 0.5) * tile
+      sy = map_y + (ly + 0.42 + jitter_y * 0.4) * tile
+      rotation = (((lx * 37 + ly * 91) % 24) - 12) * 0.11
+      if gpu
+        gpu_emit_sprite(list, sprite, sx, sy, width, height, opacity, rotation)
+      else
+        draw_leaf_sprite(sprite, sx, sy, width, height, opacity, rotation)
+      end
+    end
+  end
+
+  # Листопад привязан к деревьям: листья срываются с видимых крон, а не
+  # летят по экрану за игроком.
+  LEAF_FALL_CYCLE = 2.8
+
+  def falling_leaf_sources(state)
+    return [] unless @game_viewport
+
+    tile, map_x, map_y = @game_viewport
+    state.fetch('entities', []).filter_map do |entity|
+      next unless entity['kind'] == 'tree'
+
+      sx = map_x + (entity.fetch('x') + 0.5) * tile
+      sy = map_y + (entity.fetch('y') - 0.25) * tile
+      next if sx < -tile * 1.5 || sx > @width + tile * 1.5
+      next if sy < -tile * 2.5 || sy > @height + tile * 1.5
+
+      [entity, sx, sy]
+    end.first(32)
+  end
+
+  def falling_leaf_sprites(state, climate, phase, particle_scale)
+    sources = falling_leaf_sources(state)
+    return [] if sources.empty? || @game_viewport.nil?
+
+    fall = climate[:falling_leaves].to_f.clamp(0.0, 1.0)
+    return [] unless fall.positive?
+
+    tile = @game_viewport[0]
+    per_tree = [(particle_scale * 2).round, 1].max
+    wind = 0.4 + climate.fetch(:wind, 0.5)
+    leaves = []
+    sources.each_with_index do |(tree, sx, sy), index|
+      seed = weather_seed(index, tree.fetch('x') * 7919 + tree.fetch('y') * 104_729)
+      per_tree.times do |slot|
+        cycle = LEAF_FALL_CYCLE + ((seed >> (slot * 4)) % 9) * 0.18
+        offset = ((seed >> (slot * 3 + 1)) % 100) / 100.0
+        progress = ((phase / cycle) + offset) % 1.0
+        x = sx + Math.sin(progress * Math::PI * 2 + seed % 11) * tile * 0.32 +
+            progress * tile * 0.45 * wind
+        y = sy + tile * 1.35 * progress
+        opacity = fall * [progress * 6.0, (1.0 - progress) * 5.0, 1.0].min.clamp(0.0, 1.0)
+        next if opacity <= 0.05
+
+        size = tile * (0.26 + ((seed >> (slot * 2 + 5)) % 5) * 0.03)
+        rotation = Math.sin(phase * 2 + index + slot) * 0.9 + progress * 3.0
+        sprite = LEAF_SPRITES[(seed + slot) % LEAF_SPRITES.length]
+        leaves << [sprite, x - size * 0.5, y - size * 0.5, size, size, opacity, rotation]
+      end
+    end
+    leaves
+  end
+
+  def draw_falling_leaves(state, climate, phase, particle_scale)
+    falling_leaf_sprites(state, climate, phase, particle_scale).each do |sprite, x, y, width, height, opacity, rotation|
+      draw_leaf_sprite(sprite, x, y, width, height, opacity, rotation)
+    end
+  end
+
+  # Всё ночное освещение, осадки и листопад для Vulkan-кадра: параметры ночи
+  # уходят в uniform-блок шейдера, частицы и листья — в инстансы атласа.
+  def prepare_gpu_scene_lighting(list, state, time)
+    darkness = time ? night_darkness(time) : 0.0
+    emit_gpu_night_parameters(state, darkness)
+    return unless time
+
+    climate = climate_at(time, state.fetch('seed'))
+    phase = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    particle_scale = particle_scale_setting
+    gpu_emit_weather_particles(list, climate.fetch(:weather), phase, particle_scale)
+    gpu_emit_falling_leaves(list, state, climate, phase, particle_scale) if climate[:falling_leaves].positive?
+  end
+
+  # Цвет ночи, сила затемнения и круги света от костров для шейдера.
+  def emit_gpu_night_parameters(state, darkness)
+    return unless SurviveEngine.respond_to?(:renderer_set_night)
+
+    lights = darkness.positive? ? campfire_lights(state).first(MAX_GPU_LIGHTS).flatten : []
+    SurviveEngine.renderer_set_night(NIGHT_SHADE[0] / 255.0, NIGHT_SHADE[1] / 255.0,
+                                     NIGHT_SHADE[2] / 255.0, darkness.to_f, lights)
+  end
+
+  def gpu_emit_falling_leaves(list, state, climate, phase, particle_scale)
+    falling_leaf_sprites(state, climate, phase, particle_scale).each do |sprite, x, y, width, height, opacity, rotation|
+      gpu_emit_sprite(list, sprite, x, y, width, height, opacity, rotation)
     end
   end
 
@@ -2123,11 +2551,32 @@ class WorldsMenu
   def draw_weather_particles(weather, phase, particle_scale)
     return if weather == :clear
 
-    area_scale = ((@width * @height) / 480_000.0).clamp(0.6, 1.8)
+    area_scale = particle_area_scale
     if weather == :rain
       draw_rain_particles(phase, particle_scale, area_scale)
     else
       draw_snow_particles(phase, particle_scale, area_scale)
+    end
+  end
+
+  # GPU-вариант осадков: те же частицы, но инстансами атласа (диски-снежинки
+  # и прямоугольники-капли), без растеризации на CPU.
+  def gpu_emit_weather_particles(list, weather, phase, particle_scale)
+    return if weather == :clear
+
+    area_scale = particle_area_scale
+    if weather == :rain
+      rain_depth_rectangles(phase, particle_scale, area_scale).each do |style, rectangles|
+        rectangles.each do |x, y, width, height|
+          gpu_emit_rect(list, x, y, width, height, style[:shade], style[:alpha])
+        end
+      end
+    else
+      buckets, cores = snow_flake_buckets(phase, particle_scale, area_scale)
+      buckets.each do |alpha, circles|
+        circles.each { |x, y, radius| gpu_emit_disk(list, x, y, radius, [245, 249, 255], alpha) }
+      end
+      cores.each { |x, y, radius| gpu_emit_disk(list, x, y, radius, [255, 255, 255], 0.9) }
     end
   end
 
@@ -2148,7 +2597,8 @@ class WorldsMenu
     end
   end
 
-  def draw_rain_particles(phase, particle_scale, area_scale)
+  # Капли дождя по слоям глубины: [[стиль, [[x, y, width, height], ...]], ...]
+  def rain_depth_rectangles(phase, particle_scale, area_scale)
     count = [(RAIN_BASE_COUNT * particle_scale * area_scale).ceil, 16].max
     wrap_height = @height + 80
     wrap_width = @width + 120
@@ -2171,13 +2621,11 @@ class WorldsMenu
         buckets[depth] << [segment_x, y + length * segment / segments, width, segment_height]
       end
     end
-    buckets.each_with_index do |rectangles, depth|
-      style = RAIN_DEPTH_STYLES[depth]
-      draw_weather_rectangles(rectangles, style[:shade], style[:alpha])
-    end
+    buckets.each_with_index.map { |rectangles, depth| [RAIN_DEPTH_STYLES[depth], rectangles] }
   end
 
-  def draw_snow_particles(phase, particle_scale, area_scale)
+  # Снежинки, сгруппированные по прозрачности: [buckets, cores]
+  def snow_flake_buckets(phase, particle_scale, area_scale)
     count = [(SNOW_BASE_COUNT * particle_scale * area_scale).ceil, 12].max
     wrap_height = @height + 40
     wrap_width = @width + 40
@@ -2199,6 +2647,17 @@ class WorldsMenu
       # У крупных ближних снежинок — светлое ядро для объёма.
       cores << [x - radius * 0.25, y - radius * 0.25, radius * 0.45] if layer == 3
     end
+    [buckets, cores]
+  end
+
+  def draw_rain_particles(phase, particle_scale, area_scale)
+    rain_depth_rectangles(phase, particle_scale, area_scale).each do |style, rectangles|
+      draw_weather_rectangles(rectangles, style[:shade], style[:alpha])
+    end
+  end
+
+  def draw_snow_particles(phase, particle_scale, area_scale)
+    buckets, cores = snow_flake_buckets(phase, particle_scale, area_scale)
     buckets.each do |alpha, circles|
       draw_weather_circles(circles, [245, 249, 255], alpha)
     end
@@ -2215,35 +2674,68 @@ class WorldsMenu
     end
   end
 
-  def draw_campfire_lights(state, darkness)
-    return unless @game_viewport
+  # Ночное затемнение: у горящих костров темнота растворяется полностью
+  # (радиус яркости), и с расстоянием плавно возвращается ночь.
+  def draw_night_darkness(state, darkness)
+    lights = campfire_lights(state)
+    if lights.empty?
+      fill_rectangle(0, 0, @width, @height, NIGHT_SHADE, darkness)
+    elsif Platform.native_cairo? && @draw_context && CairoDraw.respond_to?(:darkness_with_lights)
+      CairoDraw.darkness_with_lights(@draw_context, @width, @height, NIGHT_SHADE, darkness, lights)
+    else
+      draw_fallback_darkness_lights(lights, darkness)
+    end
+  end
 
-    fires = state.fetch('fires', [])
-    return if fires.empty?
+  # Центры и радиусы освещения: в два раза шире прежнего, с лёгким мерцанием
+  # и отсечением костров, которые не попадают в окно.
+  def campfire_lights(state)
+    return [] unless @game_viewport
 
     tile, map_x, map_y = @game_viewport
     phase = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    fires.each do |fire|
+    lights = []
+    # Факел в руке игрока — подвижный источник света.
+    if torch_light_active?
+      cx = map_x + (state.fetch('x', 0) + 0.5) * tile
+      cy = map_y + (state.fetch('y', 0) + 0.5) * tile
+      flicker = 1.0 + 0.05 * Math.sin(phase * 7.0)
+      radius = tile * TORCH_LIGHT_RADIUS * flicker
+      lights << [cx, cy, radius] if cx + radius >= 0 && cy + radius >= 0 && cx - radius <= @width && cy - radius <= @height
+    end
+    state.fetch('fires', []).each do |fire|
       next unless fire['lit']
 
       cx = map_x + (fire.fetch('x') + 0.5) * tile
       cy = map_y + (fire.fetch('y') + 0.5) * tile
       flicker = 1.0 + 0.04 * Math.sin(phase * 6.0 + fire.fetch('x') * 1.3 + fire.fetch('y') * 2.1)
-      radius = tile * 5.2 * flicker
+      radius = tile * CAMPFIRE_LIGHT_RADIUS * flicker
       next if cx + radius < 0 || cy + radius < 0 || cx - radius > @width || cy - radius > @height
 
-      strength = (0.22 + darkness * 0.45).clamp(0.0, 0.72)
-      core_ratio = 0.58
-      layers = 14
+      lights << [cx, cy, radius]
+    end
+    lights
+  end
+
+  def torch_light_active?
+    @game_session.respond_to?(:holding_torch?) && @game_session.holding_torch?
+  end
+
+  # Платформы без нативного Cairo: тёплое пятно поверх затемнения.
+  def draw_fallback_darkness_lights(lights, darkness)
+    fill_rectangle(0, 0, @width, @height, NIGHT_SHADE, darkness)
+    strength = (0.08 + darkness * 0.30).clamp(0.0, 0.38)
+    lights.each do |cx, cy, radius|
       previous = 0.0
-      layers.times do |index|
-        t = (index + 1) / layers.to_f
-        ring_radius = radius * (1.0 - (1.0 - core_ratio) * t)
+      CAMPFIRE_LIGHT_LAYERS.times do |index|
+        t = (index + 1) / CAMPFIRE_LIGHT_LAYERS.to_f
+        ring_radius = radius * (1.0 - (1.0 - CAMPFIRE_LIGHT_CORE_RATIO) * t)
         smooth = t * t * (3.0 - 2.0 * t)
-        target = strength * smooth
+        # Квадратичное затухание: ярко только у огня, дальше — мягкий полутон.
+        target = strength * smooth * smooth
         alpha = (target - previous) / [1.0 - previous, 0.001].max
         previous = target
-        draw_disk(cx, cy, ring_radius, [255, 168, 80], alpha.clamp(0.0, 0.85))
+        draw_disk(cx, cy, ring_radius, CAMPFIRE_LIGHT_COLOR, alpha.clamp(0.0, 0.85))
       end
     end
   end
@@ -2266,12 +2758,12 @@ class WorldsMenu
       next unless strength.positive?
 
       if Platform.native_cairo? && @draw_context
-        next if strength < 0.5
+        next if strength < MIN_FOLIAGE_OPACITY
 
         @game_sprites ||= {}
         @game_sprites[sprite] ||= GroundTexture.new(SPRITE_PATHS.fetch(sprite))
         @game_sprites[sprite].draw_object(@draw_context, x - tile * 0.2, y - tile * 0.65,
-                                          tile * 1.4, tile * 1.7, opacity: strength)
+                                          tile * 1.4, tile * 1.7, opacity: strength.clamp(0.0, 1.0))
       elsif strength >= 0.5
         draw_game_sprite(sprite, x - tile * 0.2, y - tile * 0.65, tile * 1.4, tile * 1.7)
       end
@@ -2466,6 +2958,8 @@ class WorldsMenu
       end
       draw_text('Нажмите букву или цифру; Esc отменяет выбор. Стрелки работают всегда.',
                 x + 25, y + height - 90, width - 50, size: 10, shade: :muted)
+      draw_text('Z — зум, колесо мыши — приближение и отдаление.',
+                x + 25, y + height - 74, width - 50, size: 10, shade: :muted)
       button('Назад', x + 35, y + height - 48, width - 70, 38) { @binding_action = nil; @game_overlay = :pause }
     end
   end
@@ -2854,6 +3348,11 @@ class WorldsMenu
     dispose_game_textures
     @game_session = GameSession.new(world)
     stop_movement
+    @sleep = nil
+    @zoom_level = 0.0
+    @zoom_target = 0.0
+    @zoom_key_held = false
+    @zoom_updated_at = nil
     @world_tick_at = nil
     @simulation_failed = false
     @save_error_message = nil

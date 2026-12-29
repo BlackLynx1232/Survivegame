@@ -11,9 +11,12 @@ module MobNavigation
   class Worker
     attr_reader :installed_digest
 
-    def initialize(script: SCRIPT, cache_root: nil, model_sink: nil)
+    def initialize(script: SCRIPT, cache_root: nil, model_sink: nil,
+                   cache_name: 'navigation', label: 'Mob navigation')
       @script = script
       @cache_root = cache_root
+      @cache_name = cache_name
+      @label = label
       @model_sink = model_sink || ->(model) { SurviveEngine.set_navigation_model(model) }
       @mutex = Mutex.new
       @worker = nil
@@ -37,7 +40,7 @@ module MobNavigation
       @installed_digest = nil
       root = @cache_root || Platform.cache_home
       root = Platform.cache_home if !root || root.empty? || (Platform.unix? && !root.start_with?('/'))
-      cache = File.join(root, 'survive', 'navigation')
+      cache = File.join(root, 'survive', @cache_name)
       pid = @mutex.synchronize do
         return if @stopping
 
@@ -88,9 +91,9 @@ module MobNavigation
       begin
         @model_sink.call('')
       rescue StandardError => reset_error
-        warn "Mob navigation: could not reset model: #{reset_error.message}"
+        warn "#{@label}: could not reset model: #{reset_error.message}"
       end
-      warn "Mob navigation: #{e.message}; using existing policy"
+      warn "#{@label}: #{e.message}; using existing policy"
     ensure
       @mutex.synchronize { @pid = nil }
     end

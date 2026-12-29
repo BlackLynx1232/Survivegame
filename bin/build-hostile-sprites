@@ -71,7 +71,10 @@ end
     image = kind == 'spider' ? spider(base_pose) : humanoid(kind, base_pose)
     image = image.rotate_right if pose == 'death'
     %w[left right].each do |direction|
-      frame = direction == 'left' ? image.flip_horizontally : image
+      # ChunkyPNG называет методы по оси отражения: flip_vertically
+      # реверсирует строки (зеркало слева-направо), а flip_horizontally
+      # переворачивает изображение вверх ногами.
+      frame = direction == 'left' ? image.flip_vertically : image
       frame.save(File.join(DIRECTORY, "#{kind}_#{direction}_#{pose}.png"))
     end
   end

@@ -112,12 +112,22 @@ class GameViewTest < Minitest::Test
     clock = WorldClock.new('season' => 'Зима', 'month' => 'Январь')
     january = clock.at(clock.initial_seconds)
 
-    # Декабрь: снега на земле нет.
-    december = clock.at(clock.initial_seconds - 40 * WorldClock::DAY_SECONDS)
-    assert_equal 0, Climate.snow_at(december)
-    menu.send(:draw_snow_model, { 'seed' => 0 }, december, 50, 0, 0, 0, 5, 0, 5)
+    # Сентябрь: снега на земле нет.
+    september = clock.at(clock.initial_seconds - 40 * WorldClock::DAY_SECONDS)
+    assert_equal 0, Climate.snow_at(september)
+    menu.send(:draw_snow_model, { 'seed' => 0 }, september, 50, 0, 0, 0, 5, 0, 5)
     assert_empty rects
     assert_empty disks
+
+    # Декабрь: снег уже лежит — модель рисует покрытые плитки.
+    december = clock.at(clock.initial_seconds - 10 * WorldClock::DAY_SECONDS)
+    assert_operator Climate.snow_at(december), :>, 0.5
+    menu.send(:draw_snow_model,
+              { 'seed' => 0, 'snow' => { 'depth' => Climate.snow_at(december) }, 'snow_tracks' => [] },
+              december, 50, 0, 0, 0, 5, 0, 5)
+    assert_operator rects.count { |rect| rect[2] == 51 && rect[3] == 51 }, :>, 0
+    rects.clear
+    disks.clear
 
     # Январь: плотный слой отдельными плитками-моделями поверх земли.
     state = { 'seed' => 0, 'world_seconds' => clock.initial_seconds,
@@ -205,10 +215,11 @@ class GameViewTest < Minitest::Test
     end
   end
 
-  def test_autumn_leaf_fall_uses_animated_sprites
+  def test_autumn_leaf_fall_is_anchored_to_visible_trees
     menu = WorldsMenu.new
     menu.instance_variable_set(:@width, 800)
     menu.instance_variable_set(:@height, 600)
+    menu.instance_variable_set(:@game_viewport, [50, 100, 100])
     time = { season: 'Осень', season_fraction: 0.5, part_index: 1, part_fraction: 0,
              absolute_day: (0..100).find { |day| Climate.at({ season: 'Осень', season_fraction: 0.5, absolute_day: day }, 0)[:weather] == :clear } }
     menu.define_singleton_method(:clock_data) { |_| time }
@@ -216,10 +227,32 @@ class GameViewTest < Minitest::Test
     menu.define_singleton_method(:draw_disk) { |*| flunk 'falling leaves should use sprites' }
     leaves = []
     menu.define_singleton_method(:draw_leaf_sprite) { |*args| leaves << args }
-    menu.send(:draw_world_lighting, { 'seed' => 0 })
-    assert_equal 18, leaves.length
+    state = { 'seed' => 0, 'entities' => [
+      { 'kind' => 'tree', 'x' => 4, 'y' => 4, 'autumn_color' => 'red' },
+      { 'kind' => 'tree', 'x' => 10, 'y' => 7, 'autumn_color' => 'yellow' }
+    ] }
+    menu.send(:draw_world_lighting, state)
+    refute_empty leaves
     assert leaves.all? { |leaf| WorldsMenu::LEAF_SPRITES.include?(leaf[0]) && leaf[5].positive? }
-    assert_operator leaves.map(&:last).uniq.length, :>, 1
+    [[100 + 4.5 * 50, 100 + 3.75 * 50], [100 + 10.5 * 50, 100 + 6.75 * 50]].each do |cx, cy|
+      nearby = leaves.select do |_, x, y, w, h, _|
+        ((x + w / 2) - cx).abs <= 50 * 2 && ((y + h / 2) - cy).abs <= 50 * 2
+      end
+      refute_empty nearby, "у дерева (#{cx}, #{cy}) должны быть свои падающие листья"
+    end
+
+    # При сдвиге камеры (игрок идёт) листья сдвигаются вместе с деревом, а не летят за экраном.
+    climate = Climate.at(time, 0)
+    fixed = menu.send(:falling_leaf_sprites, state, climate, 1.234, 1.0)
+    refute_empty fixed
+    menu.instance_variable_set(:@game_viewport, [50, 140, 80])
+    shifted = menu.send(:falling_leaf_sprites, state, climate, 1.234, 1.0)
+    assert_equal fixed.length, shifted.length
+    fixed.zip(shifted).each do |before_leaf, after_leaf|
+      assert_equal before_leaf[0], after_leaf[0]
+      assert_in_delta before_leaf[1] + 40, after_leaf[1], 0.001
+      assert_in_delta before_leaf[2] - 20, after_leaf[2], 0.001
+    end
   end
 
   def test_rain_particles_are_dense_varied_and_scale_with_setting
@@ -308,6 +341,166 @@ class GameViewTest < Minitest::Test
     menu.send(:draw_snow_model_gpu, again, state, time, 50, 0, 0, 0, 5, 0, 5)
     assert_same cached[2], menu.instance_variable_get(:@snow_layer_cache)[2]
     assert_equal layer, again
+  end
+
+  def test_foliage_fades_gradually_in_october_and_returns_in_april
+    menu = WorldsMenu.new
+    uvs = %w[tree tree_bare tree_spring tree_autumn_yellow].to_h { |name| [name, [0.0, 0.0, 1.0, 1.0]] }
+    menu.instance_variable_set(:@gpu_uvs, uvs)
+    foliage = lambda do |season, fraction|
+      list = []
+      menu.send(:gpu_draw_seasonal_tree, list, 0, 0, 50, { season: season, season_fraction: fraction }, 'yellow')
+      opacities = list.each_slice(WorldsMenu::GPU_INSTANCE_FLOATS).map { |entry| entry[11] }
+      [opacities.length - 1, opacities.drop(1).sum]
+    end
+    early = foliage.call('Осень', 1.05 / 3)
+    middle = foliage.call('Осень', 1.5 / 3)
+    late = foliage.call('Осень', 1.95 / 3)
+    assert_operator early.first, :>, 1, 'в начале октября есть и зелёная, и осенняя листва'
+    assert_operator early.last, :>, middle.last
+    assert_operator middle.last, :>, late.last
+    assert_operator late.last, :>, 0, 'в конце октября листва должна быть ещё полупрозрачной, а не исчезать рывком'
+
+    april = foliage.call('Весна', 1.2 / 3)
+    april_middle = foliage.call('Весна', 1.5 / 3)
+    may = foliage.call('Весна', 2.5 / 3)
+    assert_operator april.last, :>, 0
+    assert_operator april_middle.last, :>, april.last
+    assert_operator may.last, :>, april_middle.last
+  end
+
+  def test_campfire_light_is_absence_of_darkness_with_soft_falloff
+    skip 'native Cairo is unavailable' unless Platform.native_cairo?
+
+    menu = WorldsMenu.new
+    menu.instance_variable_set(:@width, 200)
+    menu.instance_variable_set(:@height, 200)
+    menu.instance_variable_set(:@game_viewport, [10, 0, 0])
+    time = { season: 'Осень', season_fraction: 0.5, part_index: 3, part_fraction: 0,
+             absolute_day: (0..100).find do |day|
+               Climate.at({ season: 'Осень', season_fraction: 0.5, absolute_day: day }, 0)[:weather] == :clear
+             end }
+    menu.define_singleton_method(:clock_data) { |_| time }
+    state = { 'seed' => 0, 'fires' => [{ 'x' => 9, 'y' => 10, 'lit' => true }] }
+    lights = menu.send(:campfire_lights, state)
+    assert_equal 1, lights.length
+    cx, cy, radius = lights.first
+    # Радиус света в два раза больше прежнего (tile * 5.2) — несколько тайлов вокруг костра.
+    assert_in_delta 104.0, radius, 5.0
+
+    CairoDraw.with_offscreen_surface(200, 200) do |context|
+      menu.instance_variable_set(:@draw_context, context)
+      CairoDraw.rectangle(context, 0, 0, 200, 200, { r: 255, g: 255, b: 255, a: 1.0 })
+      menu.send(:draw_night_darkness, state, 0.96)
+      pixels = CairoDraw.pixels(context, 200, 200)
+      red = ->(x, y) { pixels[y * 200 + x][2] }
+      near = red.call(cx.round, cy.round)
+      edge = red.call((cx + radius * 0.5).round, cy.round)
+      far_ring = red.call((cx + radius * 0.85).round, cy.round)
+      corner = red.call(5, 5)
+      assert_operator near, :>, 245, 'у костра темнота должна исчезать полностью'
+      assert_operator edge, :<, near
+      assert_operator edge, :>, far_ring
+      assert_operator far_ring, :>, corner
+      assert_operator corner, :<, 40, 'за пределами радиуса должно оставаться темно'
+      assert_in_delta 128, edge, 30, 'середина радиуса должна быть освещена наполовину'
+      # Свет — это отсутствие темноты, а не оранжевое пятно поверх сцены.
+      center_pixel = pixels[cy.round * 200 + cx.round]
+      assert_operator (center_pixel[0] - center_pixel[2]).abs, :<, 6
+    end
+  end
+
+  def test_gpu_weather_particles_and_leaves_use_instances_instead_of_cairo
+    menu = WorldsMenu.new
+    menu.instance_variable_set(:@width, 800)
+    menu.instance_variable_set(:@height, 600)
+    menu.instance_variable_set(:@particles, 'Все')
+    menu.instance_variable_set(:@gpu_uvs, { '__disk' => [0.0, 0.0, 1.0, 1.0] })
+    menu.define_singleton_method(:draw_disk) { |*| flunk 'частицы должны идти GPU-инстансами' }
+    menu.define_singleton_method(:draw_leaf_sprite) { |*| flunk 'листва должна идти GPU-инстансами' }
+
+    snow = []
+    menu.send(:gpu_emit_weather_particles, snow, :snow, 1.0, 1.0)
+    snow_entries = snow.each_slice(WorldsMenu::GPU_INSTANCE_FLOATS).to_a
+    assert_operator snow_entries.length, :>=, 130
+    assert snow_entries.all? { |entry| entry[4].zero? && entry[5].zero? && entry[6] == 1.0 }
+    assert snow_entries.any? { |entry| entry[9] > 0.9 && entry[10] > 0.9 }, 'у снежинок есть светлые ядра'
+
+    rain = []
+    menu.send(:gpu_emit_weather_particles, rain, :rain, 1.0, 1.0)
+    assert_operator rain.length / WorldsMenu::GPU_INSTANCE_FLOATS, :>=, 300
+    clear = []
+    menu.send(:gpu_emit_weather_particles, clear, :clear, 1.0, 1.0)
+    assert_empty clear
+  end
+
+  def test_draw_world_lighting_draws_nothing_in_cairo_when_gpu_scene_rendered
+    menu = WorldsMenu.new
+    menu.instance_variable_set(:@width, 800)
+    menu.instance_variable_set(:@height, 600)
+    menu.instance_variable_set(:@game_viewport, [50, 0, 0])
+    time = { season: 'Зима', season_fraction: 1.05 / 3, month: 'Январь', absolute_day: 100,
+             part: 'Ночь', part_index: 3, part_fraction: 0.2 }
+    menu.define_singleton_method(:clock_data) { |_| time }
+    menu.define_singleton_method(:fill_rectangle) { |*| flunk 'темнота уже в шейдере' }
+    menu.define_singleton_method(:draw_disk) { |*| flunk 'частицы уже в GPU-инстансах' }
+    menu.define_singleton_method(:draw_leaf_sprite) { |*| flunk 'листва уже в GPU-инстансах' }
+    menu.define_singleton_method(:rectangle) { |*, &_| flunk 'Cairo-рисование не нужно' }
+    state = { 'seed' => 0, 'fires' => [{ 'x' => 4, 'y' => 3, 'lit' => true }] }
+    assert_nil menu.send(:draw_world_lighting, state, gpu_scene: true)
+  end
+
+  def test_prepare_gpu_scene_lighting_emits_particles_leaves_and_night_parameters
+    menu = WorldsMenu.new
+    menu.instance_variable_set(:@width, 800)
+    menu.instance_variable_set(:@height, 600)
+    menu.instance_variable_set(:@game_viewport, [50, 0, 0])
+    menu.instance_variable_set(:@particles, 'Все')
+    uvs = %w[__disk leaf_gold leaf_red leaf_yellow].to_h { |name| [name, [0.0, 0.0, 1.0, 1.0]] }
+    menu.instance_variable_set(:@gpu_uvs, uvs)
+    menu.define_singleton_method(:draw_disk) { |*| flunk 'частицы должны идти GPU-инстансами' }
+    menu.define_singleton_method(:draw_leaf_sprite) { |*| flunk 'листва должна идти GPU-инстансами' }
+    night = { season: 'Зима', season_fraction: 1.05 / 3, month: 'Январь', absolute_day: 100,
+              part: 'Ночь', part_index: 3, part_fraction: 0.2 }
+    state = { 'seed' => 0, 'fires' => [{ 'x' => 4, 'y' => 3, 'lit' => true }] }
+    captured = []
+    capture = ->(*args) { captured << args; true }
+    SurviveEngine.stub(:renderer_set_night, capture) do
+      list = []
+      menu.send(:prepare_gpu_scene_lighting, list, state, night)
+      assert_equal 1, captured.length
+      red, green, blue, darkness, lights = captured.first
+      assert_in_delta 3 / 255.0, red, 1e-6
+      assert_in_delta 6 / 255.0, green, 1e-6
+      assert_in_delta 14 / 255.0, blue, 1e-6
+      assert_in_delta menu.send(:night_darkness, night), darkness, 1e-6
+      assert_operator darkness, :>, 0.5
+      assert_equal 3, lights.length
+      assert_in_delta 4 * 50 + 25, lights[0], 0.001
+      assert_in_delta 3 * 50 + 25, lights[1], 0.001
+      assert_in_delta 50 * WorldsMenu::CAMPFIRE_LIGHT_RADIUS, lights[2], 50 * 0.5
+      assert_operator list.length, :>=, 130 * WorldsMenu::GPU_INSTANCE_FLOATS
+      assert_equal 0, list.length % WorldsMenu::GPU_INSTANCE_FLOATS
+
+      captured.clear
+      day = (0..100).find do |value|
+        Climate.at({ season: 'Осень', season_fraction: 1.5 / 3, absolute_day: value }, 0)[:weather] == :clear
+      end
+      autumn = { season: 'Осень', season_fraction: 1.5 / 3, month: 'Октябрь', absolute_day: day,
+                 part: 'День', part_index: 1, part_fraction: 0.0 }
+      leaves = []
+      autumn_state = { 'seed' => 0, 'fires' => [], 'entities' => [
+        { 'kind' => 'tree', 'x' => 4, 'y' => 4, 'autumn_color' => 'red' },
+        { 'kind' => 'tree', 'x' => 6, 'y' => 5, 'autumn_color' => 'orange' },
+        { 'kind' => 'tree', 'x' => 8, 'y' => 3, 'autumn_color' => 'yellow' }
+      ] }
+      menu.send(:prepare_gpu_scene_lighting, leaves, autumn_state, autumn)
+      assert_equal 0.0, captured.first[3]
+      assert_empty captured.first[4]
+      assert_operator leaves.length, :>=, 2 * WorldsMenu::GPU_INSTANCE_FLOATS
+      assert_equal 0, leaves.length % WorldsMenu::GPU_INSTANCE_FLOATS
+      assert_operator leaves.length, :<=, 6 * WorldsMenu::GPU_INSTANCE_FLOATS
+    end
   end
 
   def test_batched_cairo_weather_particles_draw_without_errors
@@ -456,7 +649,9 @@ class GameViewTest < Minitest::Test
       end
       assert_equal frames.length, frames.values.map(&:pixels).uniq.length, kind
       left = ChunkyPNG::Image.from_file(WorldsMenu::SPRITE_PATHS.fetch("#{kind}_left_walk1"))
-      assert_equal frames.fetch('walk1').flip_horizontally.pixels, left.pixels
+      # ChunkyPNG#flip_vertically реверсирует строки — это зеркало слева-направо.
+      assert_equal frames.fetch('walk1').flip_vertically.pixels, left.pixels
+      refute_equal frames.fetch('walk1').flip_horizontally.pixels, left.pixels
     end
   end
 

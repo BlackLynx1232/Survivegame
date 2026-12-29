@@ -244,9 +244,7 @@ class SurvivalLoopTest < Minitest::Test
       assert_equal before, session.state
       select.call('lighter')
       click.call(15)
-      before = session.state
-      capture_io { click.call(15) }
-      assert_equal before, session.state
+      assert session.state.fetch('fires').first.fetch('lit'), 'костёр должен зажечься'
       select.call('raw_meat')
       click.call(15)
       before = session.state
@@ -257,6 +255,12 @@ class SurvivalLoopTest < Minitest::Test
       assert_equal 1, session.state.dig('inventory', 'raw_meat')
       assert_equal 1, session.state.dig('inventory', 'cooked_meat')
       assert_nil session.state.fetch('fires').first.fetch('cooking')
+      # Зажигалка по уже горящему костру гасит его, а не ругается в консоль.
+      select.call('lighter')
+      output = capture_io { click.call(15) }.first
+      refute session.state.fetch('fires').first.fetch('lit')
+      assert_equal 'Костёр потушен.', session.state.fetch('message')
+      refute_includes output, 'already lit'
       assert_empty messages
       assert_equal session.state, GameSession.new(world).state
     end
