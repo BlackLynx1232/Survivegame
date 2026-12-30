@@ -144,6 +144,37 @@ class PlatformTest < Minitest::Test
     end
   end
 
+  def test_readme_download_buttons_for_linux_and_windows
+    root = File.expand_path('..', __dir__)
+    files = %w[README.md README.ru.md README.zh.md README.ja.md README.fr.md README.es.md
+               README.de.md README.it.md README.pl.md README.ko.md README.ar.md]
+    linux_url = 'releases/latest/download/SurviveGame-linux-x86_64.tar.gz'
+    windows_url = 'releases/latest/download/SurviveGame-windows-x86_64.zip'
+    files.each do |file|
+      content = File.read(File.join(root, file), encoding: 'UTF-8')
+      assert content.valid_encoding?, "invalid encoding in #{file}"
+      assert_includes content, linux_url, "#{file}: missing Linux download button"
+      assert_includes content, windows_url, "#{file}: missing Windows download button"
+      assert_includes content, 'assets/platform/linux.svg', "#{file}: missing Linux logo"
+      assert_includes content, 'assets/platform/windows.svg', "#{file}: missing Windows logo"
+      assert_includes content, '> [!NOTE]', "#{file}: missing platform support note"
+      assert_operator content.scan('img.shields.io/badge/').size, :>=, 2,
+                      "#{file}: download buttons must be badges"
+      first_section = content.index(/^## /)
+      logo_index = content.index('assets/platform/linux.svg')
+      assert_operator logo_index, :<, first_section, "#{file}: logos must be above the first section"
+    end
+
+    %w[assets/platform/linux.svg assets/platform/windows.svg].each do |asset|
+      path = File.join(root, asset)
+      assert File.file?(path), "missing logo #{asset}"
+      svg = File.read(path, encoding: 'UTF-8')
+      assert_includes svg, '<svg'
+      assert_includes svg, 'viewBox'
+      refute_includes svg, "\uFFFD"
+    end
+  end
+
   def test_platform_test_helpers_do_not_leak_developer_paths
     script = File.expand_path('../bin/package-release', __dir__)
     assert File.file?(script), 'bin/package-release должен существовать'

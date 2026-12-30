@@ -4,6 +4,21 @@
 
 > ترجمة عربية للتوثيق الإنجليزي. تبقى الأوامر والمسارات وأسماء الملفات كما هي.
 
+<p align="center">
+  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-linux-x86_64.tar.gz" title="تنزيل لنظام Linux"><img src="assets/platform/linux.svg" alt="Linux" width="56" height="56"></a>
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-windows-x86_64.zip" title="تنزيل لنظام Windows"><img src="assets/platform/windows.svg" alt="Windows" width="56" height="56"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-linux-x86_64.tar.gz"><img src="https://img.shields.io/badge/%D8%AA%D9%86%D8%B2%D9%8A%D9%84_%D9%84%D9%86%D8%B8%D8%A7%D9%85_Linux-x86__64-1f6f43?style=for-the-badge&logo=linux&logoColor=white" alt="تنزيل لنظام Linux"></a>
+  &nbsp;
+  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-windows-x86_64.zip"><img src="https://img.shields.io/badge/%D8%AA%D9%86%D8%B2%D9%8A%D9%84_%D9%84%D9%86%D8%B8%D8%A7%D9%85_Windows-x86__64-0078d6?style=for-the-badge&logo=windows11&logoColor=white" alt="تنزيل لنظام Windows"></a>
+</p>
+
+> [!NOTE]
+> **المنصات المدعومة: Linux و Windows.** تحتوي الحزم المحمولة على محرك Rust المُجمَّع مسبقًا (وتتضمن نسخة Windows أيضًا بيئة Ruby 3.3 محمولة). اضغط على أحد الزرين أعلاه لتنزيل الأرشيف المناسب لنظامك.
+
 ## المحتويات
 
 - [البدء السريع](#البدء-السريع)

@@ -4,6 +4,21 @@
 
 > Traduction française de la documentation anglaise. Les commandes, chemins et noms de fichiers restent inchangés.
 
+<p align="center">
+  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-linux-x86_64.tar.gz" title="Télécharger pour Linux"><img src="assets/platform/linux.svg" alt="Linux" width="56" height="56"></a>
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-windows-x86_64.zip" title="Télécharger pour Windows"><img src="assets/platform/windows.svg" alt="Windows" width="56" height="56"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-linux-x86_64.tar.gz"><img src="https://img.shields.io/badge/T%C3%A9l%C3%A9charger_pour_Linux-x86__64-1f6f43?style=for-the-badge&logo=linux&logoColor=white" alt="Télécharger pour Linux"></a>
+  &nbsp;
+  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-windows-x86_64.zip"><img src="https://img.shields.io/badge/T%C3%A9l%C3%A9charger_pour_Windows-x86__64-0078d6?style=for-the-badge&logo=windows11&logoColor=white" alt="Télécharger pour Windows"></a>
+</p>
+
+> [!NOTE]
+> **Plateformes prises en charge : Linux et Windows.** Les paquets portables contiennent déjà le moteur Rust précompilé (la version Windows inclut aussi un runtime Ruby 3.3 portable). Cliquez sur un bouton ci-dessus pour télécharger l’archive correspondant à votre système.
+
 ## Sommaire
 
 - [Démarrage rapide](#démarrage-rapide)

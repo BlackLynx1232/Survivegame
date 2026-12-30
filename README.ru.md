@@ -4,6 +4,21 @@
 
 > Перевод английской документации. Команды, пути и имена файлов не переводятся.
 
+<p align="center">
+  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-linux-x86_64.tar.gz" title="Скачать для Linux"><img src="assets/platform/linux.svg" alt="Linux" width="56" height="56"></a>
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-windows-x86_64.zip" title="Скачать для Windows"><img src="assets/platform/windows.svg" alt="Windows" width="56" height="56"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-linux-x86_64.tar.gz"><img src="https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C_%D0%B4%D0%BB%D1%8F_Linux-x86__64-1f6f43?style=for-the-badge&logo=linux&logoColor=white" alt="Скачать для Linux"></a>
+  &nbsp;
+  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-windows-x86_64.zip"><img src="https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C_%D0%B4%D0%BB%D1%8F_Windows-x86__64-0078d6?style=for-the-badge&logo=windows11&logoColor=white" alt="Скачать для Windows"></a>
+</p>
+
+> [!NOTE]
+> **Поддерживаемые платформы: Linux и Windows.** В переносимых пакетах уже есть собранный движок Rust (в Windows-сборку также входит портативный Ruby 3.3). Нажмите кнопку выше, чтобы скачать архив для своей системы.
+
 ## Содержание
 
 - [Быстрый старт](#быстрый-старт)

@@ -7,6 +7,21 @@ interface has a dark emerald theme and custom-drawn panels; the world is rendere
 by a **Rust (Magnus) engine** using a Vulkan offscreen renderer with an automatic
 Cairo/CPU fallback. Russian is the default interface language.
 
+<p align="center">
+  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-linux-x86_64.tar.gz" title="Download for Linux"><img src="assets/platform/linux.svg" alt="Linux" width="56" height="56"></a>
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-windows-x86_64.zip" title="Download for Windows"><img src="assets/platform/windows.svg" alt="Windows" width="56" height="56"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-linux-x86_64.tar.gz"><img src="https://img.shields.io/badge/Download_for_Linux-x86__64-1f6f43?style=for-the-badge&logo=linux&logoColor=white" alt="Download for Linux"></a>
+  &nbsp;
+  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-windows-x86_64.zip"><img src="https://img.shields.io/badge/Download_for_Windows-x86__64-0078d6?style=for-the-badge&logo=windows11&logoColor=white" alt="Download for Windows"></a>
+</p>
+
+> [!NOTE]
+> **Supported platforms: Linux and Windows.** The portable packages already include the prebuilt Rust engine (the Windows build also ships a portable Ruby 3.3 runtime). Click a button above to download the archive for your system.
+
 ## Contents
 
 - [Quick Start](#quick-start)

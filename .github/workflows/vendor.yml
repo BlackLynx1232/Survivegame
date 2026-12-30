@@ -70,3 +70,28 @@ jobs:
             dist/SurviveGame-${{ matrix.tag }}.tar.gz
             dist/SurviveGame-${{ matrix.tag }}.zip
           if-no-files-found: warn
+
+  release:
+    name: Publish Linux and Windows archives
+    needs: vendor
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Collect Linux and Windows archives
+        run: |
+          mkdir -p release
+          cp artifacts/SurviveGame-linux-x86_64/dist/SurviveGame-linux-x86_64.tar.gz release/
+          cp artifacts/SurviveGame-windows-x86_64/dist/SurviveGame-windows-x86_64.zip release/
+          ls -l release
+
+      - name: Attach archives to the release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release/*
+          generate_release_notes: true

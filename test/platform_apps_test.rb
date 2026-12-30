@@ -136,5 +136,8 @@ class PlatformAppsTest < Minitest::Test
     %w[windows-latest macos-13 macos-latest ubuntu-latest].each do |runner|
       assert_includes workflow, runner
     end
+    assert_includes workflow, 'softprops/action-gh-release'
+    assert_includes workflow, 'SurviveGame-linux-x86_64.tar.gz'
+    assert_includes workflow, 'SurviveGame-windows-x86_64.zip'
   end
 end

@@ -4,6 +4,21 @@
 
 > 英語版ドキュメントの日本語訳です。コマンド・パス・ファイル名は原文のままです。
 
+<p align="center">
+  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-linux-x86_64.tar.gz" title="Linux 版をダウンロード"><img src="assets/platform/linux.svg" alt="Linux" width="56" height="56"></a>
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-windows-x86_64.zip" title="Windows 版をダウンロード"><img src="assets/platform/windows.svg" alt="Windows" width="56" height="56"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-linux-x86_64.tar.gz"><img src="https://img.shields.io/badge/Linux_%E7%89%88%E3%82%92%E3%83%80%E3%82%A6%E3%83%B3%E3%83%AD%E3%83%BC%E3%83%89-x86__64-1f6f43?style=for-the-badge&logo=linux&logoColor=white" alt="Linux 版をダウンロード"></a>
+  &nbsp;
+  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-windows-x86_64.zip"><img src="https://img.shields.io/badge/Windows_%E7%89%88%E3%82%92%E3%83%80%E3%82%A6%E3%83%B3%E3%83%AD%E3%83%BC%E3%83%89-x86__64-0078d6?style=for-the-badge&logo=windows11&logoColor=white" alt="Windows 版をダウンロード"></a>
+</p>
+
+> [!NOTE]
+> **対応プラットフォーム：Linux と Windows。** ポータブルパッケージにはビルド済みの Rust エンジンが含まれています（Windows 版はポータブル版 Ruby 3.3 ランタイムも同梱）。上のボタンからお使いのシステム用のアーカイブをダウンロードできます。
+
 ## 目次
 
 - [クイックスタート](#クイックスタート)

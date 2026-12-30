@@ -4,6 +4,21 @@
 
 > 英文文档的中文翻译。命令、路径和文件名保持原样。
 
+<p align="center">
+  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-linux-x86_64.tar.gz" title="下载 Linux 版"><img src="assets/platform/linux.svg" alt="Linux" width="56" height="56"></a>
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-windows-x86_64.zip" title="下载 Windows 版"><img src="assets/platform/windows.svg" alt="Windows" width="56" height="56"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-linux-x86_64.tar.gz"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD_Linux_%E7%89%88-x86__64-1f6f43?style=for-the-badge&logo=linux&logoColor=white" alt="下载 Linux 版"></a>
+  &nbsp;
+  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-windows-x86_64.zip"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD_Windows_%E7%89%88-x86__64-0078d6?style=for-the-badge&logo=windows11&logoColor=white" alt="下载 Windows 版"></a>
+</p>
+
+> [!NOTE]
+> **支持的平台：Linux 和 Windows。** 便携包中已包含预编译的 Rust 引擎（Windows 版本还附带便携式 Ruby 3.3 运行时）。点击上方按钮即可下载对应系统的压缩包。
+
 ## 目录
 
 - [快速开始](#快速开始)
