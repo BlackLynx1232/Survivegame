@@ -13,11 +13,11 @@
 <p align="center">
   <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-linux-x86_64.tar.gz"><img src="https://img.shields.io/badge/Linux%EC%9A%A9_%EB%8B%A4%EC%9A%B4%EB%A1%9C%EB%93%9C-x86__64-1f6f43?style=for-the-badge&logo=linux&logoColor=white" alt="Linux용 다운로드"></a>
   &nbsp;
-  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-windows-x86_64.zip"><img src="https://img.shields.io/badge/Windows%EC%9A%A9_%EB%8B%A4%EC%9A%B4%EB%A1%9C%EB%93%9C-x86__64-0078d6?style=for-the-badge&logo=windows11&logoColor=white" alt="Windows용 다운로드"></a>
+  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-windows-x86_64.zip"><img src="https://img.shields.io/badge/Windows%EC%9A%A9_%EB%8B%A4%EC%9A%B4%EB%A1%9C%EB%93%9C-x86__64-0078d6?style=for-the-badge&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyBmaWxsPSIjZmZmZmZmIiByb2xlPSJpbWciIHZpZXdCb3g9IjAgMCAyNCAyNCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48dGl0bGU%2BV2luZG93cyAxMTwvdGl0bGU%2BPHBhdGggZD0iTTAsMEgxMS4zNzdWMTEuMzcySDBaTTEyLjYyMywwSDI0VjExLjM3MkgxMi42MjNaTTAsMTIuNjIzSDExLjM3N1YyNEgwWm0xMi42MjMsMEgyNFYyNEgxMi42MjMiLz48L3N2Zz4%3D&logoColor=white" alt="Windows용 다운로드"></a>
 </p>
 
 > [!NOTE]
-> **지원 플랫폼: Linux 및 Windows.** 포터블 패키지에는 미리 빌드된 Rust 엔진이 포함되어 있습니다(Windows 빌드에는 포터블 Ruby 3.3 런타임도 함께 들어 있습니다). 위 버튼을 눌러 해당 시스템용 압축 파일을 내려받으세요.
+> **지원 플랫폼: <img src="assets/platform/linux.svg" alt="Linux" width="20" height="20"> 및 <img src="assets/platform/windows.svg" alt="Windows" width="20" height="20">.** 포터블 패키지에는 미리 빌드된 Rust 엔진이 포함되어 있습니다(Windows 빌드에는 포터블 Ruby 3.3 런타임도 함께 들어 있습니다). 위 버튼을 눌러 해당 시스템용 압축 파일을 내려받으세요.
 
 ## 목차
 

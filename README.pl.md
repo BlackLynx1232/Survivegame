@@ -13,11 +13,11 @@
 <p align="center">
   <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-linux-x86_64.tar.gz"><img src="https://img.shields.io/badge/Pobierz_dla_Linux-x86__64-1f6f43?style=for-the-badge&logo=linux&logoColor=white" alt="Pobierz dla Linux"></a>
   &nbsp;
-  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-windows-x86_64.zip"><img src="https://img.shields.io/badge/Pobierz_dla_Windows-x86__64-0078d6?style=for-the-badge&logo=windows11&logoColor=white" alt="Pobierz dla Windows"></a>
+  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-windows-x86_64.zip"><img src="https://img.shields.io/badge/Pobierz_dla_Windows-x86__64-0078d6?style=for-the-badge&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyBmaWxsPSIjZmZmZmZmIiByb2xlPSJpbWciIHZpZXdCb3g9IjAgMCAyNCAyNCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48dGl0bGU%2BV2luZG93cyAxMTwvdGl0bGU%2BPHBhdGggZD0iTTAsMEgxMS4zNzdWMTEuMzcySDBaTTEyLjYyMywwSDI0VjExLjM3MkgxMi42MjNaTTAsMTIuNjIzSDExLjM3N1YyNEgwWm0xMi42MjMsMEgyNFYyNEgxMi42MjMiLz48L3N2Zz4%3D&logoColor=white" alt="Pobierz dla Windows"></a>
 </p>
 
 > [!NOTE]
-> **Obsługiwane platformy: Linux i Windows.** Pakiety przenośne zawierają już skompilowany silnik Rust (wersja dla Windows ma też przenośny runtime Ruby 3.3). Kliknij przycisk powyżej, aby pobrać archiwum dla swojego systemu.
+> **Obsługiwane platformy: <img src="assets/platform/linux.svg" alt="Linux" width="20" height="20"> i <img src="assets/platform/windows.svg" alt="Windows" width="20" height="20">.** Pakiety przenośne zawierają już skompilowany silnik Rust (wersja dla Windows ma też przenośny runtime Ruby 3.3). Kliknij przycisk powyżej, aby pobrać archiwum dla swojego systemu.
 
 ## Spis treści
 

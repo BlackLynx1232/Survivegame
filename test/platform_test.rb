@@ -158,6 +158,13 @@ class PlatformTest < Minitest::Test
       assert_includes content, 'assets/platform/linux.svg', "#{file}: missing Linux logo"
       assert_includes content, 'assets/platform/windows.svg', "#{file}: missing Windows logo"
       assert_includes content, '> [!NOTE]', "#{file}: missing platform support note"
+      assert_includes content, '<img src="assets/platform/linux.svg" alt="Linux" width="20" height="20">',
+                      "#{file}: OS names in the note must be replaced by logos"
+      assert_includes content, '<img src="assets/platform/windows.svg" alt="Windows" width="20" height="20">',
+                      "#{file}: OS names in the note must be replaced by logos"
+      assert_includes content, 'logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64',
+                      "#{file}: Windows badge must embed the Windows 11 logo"
+      refute_includes content, 'logo=windows11', "#{file}: shields.io has no windows11 slug"
       assert_operator content.scan('img.shields.io/badge/').size, :>=, 2,
                       "#{file}: download buttons must be badges"
       first_section = content.index(/^## /)

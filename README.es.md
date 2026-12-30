@@ -13,11 +13,11 @@
 <p align="center">
   <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-linux-x86_64.tar.gz"><img src="https://img.shields.io/badge/Descargar_para_Linux-x86__64-1f6f43?style=for-the-badge&logo=linux&logoColor=white" alt="Descargar para Linux"></a>
   &nbsp;
-  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-windows-x86_64.zip"><img src="https://img.shields.io/badge/Descargar_para_Windows-x86__64-0078d6?style=for-the-badge&logo=windows11&logoColor=white" alt="Descargar para Windows"></a>
+  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-windows-x86_64.zip"><img src="https://img.shields.io/badge/Descargar_para_Windows-x86__64-0078d6?style=for-the-badge&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyBmaWxsPSIjZmZmZmZmIiByb2xlPSJpbWciIHZpZXdCb3g9IjAgMCAyNCAyNCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48dGl0bGU%2BV2luZG93cyAxMTwvdGl0bGU%2BPHBhdGggZD0iTTAsMEgxMS4zNzdWMTEuMzcySDBaTTEyLjYyMywwSDI0VjExLjM3MkgxMi42MjNaTTAsMTIuNjIzSDExLjM3N1YyNEgwWm0xMi42MjMsMEgyNFYyNEgxMi42MjMiLz48L3N2Zz4%3D&logoColor=white" alt="Descargar para Windows"></a>
 </p>
 
 > [!NOTE]
-> **Plataformas compatibles: Linux y Windows.** Los paquetes portables ya incluyen el motor Rust precompilado (la versión de Windows también trae un entorno Ruby 3.3 portátil). Pulsa un botón de arriba para descargar el archivo de tu sistema.
+> **Plataformas compatibles: <img src="assets/platform/linux.svg" alt="Linux" width="20" height="20"> y <img src="assets/platform/windows.svg" alt="Windows" width="20" height="20">.** Los paquetes portables ya incluyen el motor Rust precompilado (la versión de Windows también trae un entorno Ruby 3.3 portátil). Pulsa un botón de arriba para descargar el archivo de tu sistema.
 
 ## Índice
 
