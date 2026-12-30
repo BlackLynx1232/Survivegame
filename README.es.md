@@ -5,9 +5,9 @@
 > Traducción al español de la documentación inglesa. Los comandos, rutas y nombres de archivo no se traducen.
 
 <p align="center">
-  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-linux-x86_64.tar.gz" title="Descargar para Linux"><img src="assets/platform/linux.svg" alt="Linux" width="56" height="56"></a>
+  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-linux-x86_64.tar.gz" title="Descargar para Linux"><img src="https://upload.wikimedia.org/wikipedia/commons/3/35/Tux.svg" alt="Linux" width="56" height="56"></a>
   &nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-windows-x86_64.zip" title="Descargar para Windows"><img src="assets/platform/windows.svg" alt="Windows" width="56" height="56"></a>
+  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-windows-x86_64.zip" title="Descargar para Windows"><img src="https://upload.wikimedia.org/wikipedia/commons/8/87/Windows_logo_-_2021.svg" alt="Windows" width="56" height="56"></a>
 </p>
 
 <p align="center">
@@ -17,7 +17,7 @@
 </p>
 
 > [!NOTE]
-> **Plataformas compatibles: <img src="assets/platform/linux.svg" alt="Linux" width="20" height="20"> y <img src="assets/platform/windows.svg" alt="Windows" width="20" height="20">.** Los paquetes portables ya incluyen el motor Rust precompilado (la versión de Windows también trae un entorno Ruby 3.3 portátil). Pulsa un botón de arriba para descargar el archivo de tu sistema.
+> **Plataformas compatibles: <img src="https://upload.wikimedia.org/wikipedia/commons/3/35/Tux.svg" alt="Linux" width="20" height="20"> y <img src="https://upload.wikimedia.org/wikipedia/commons/8/87/Windows_logo_-_2021.svg" alt="Windows" width="20" height="20">.** Los paquetes portables ya incluyen el motor Rust precompilado (la versión de Windows también trae un entorno Ruby 3.3 portátil). Pulsa un botón de arriba para descargar el archivo de tu sistema.
 
 ## Índice
 

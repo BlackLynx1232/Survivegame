@@ -5,9 +5,9 @@
 > ترجمة عربية للتوثيق الإنجليزي. تبقى الأوامر والمسارات وأسماء الملفات كما هي.
 
 <p align="center">
-  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-linux-x86_64.tar.gz" title="تنزيل لنظام Linux"><img src="assets/platform/linux.svg" alt="Linux" width="56" height="56"></a>
+  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-linux-x86_64.tar.gz" title="تنزيل لنظام Linux"><img src="https://upload.wikimedia.org/wikipedia/commons/3/35/Tux.svg" alt="Linux" width="56" height="56"></a>
   &nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-windows-x86_64.zip" title="تنزيل لنظام Windows"><img src="assets/platform/windows.svg" alt="Windows" width="56" height="56"></a>
+  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-windows-x86_64.zip" title="تنزيل لنظام Windows"><img src="https://upload.wikimedia.org/wikipedia/commons/8/87/Windows_logo_-_2021.svg" alt="Windows" width="56" height="56"></a>
 </p>
 
 <p align="center">
@@ -17,7 +17,7 @@
 </p>
 
 > [!NOTE]
-> **المنصات المدعومة: <img src="assets/platform/linux.svg" alt="Linux" width="20" height="20"> و <img src="assets/platform/windows.svg" alt="Windows" width="20" height="20">.** تحتوي الحزم المحمولة على محرك Rust المُجمَّع مسبقًا (وتتضمن نسخة Windows أيضًا بيئة Ruby 3.3 محمولة). اضغط على أحد الزرين أعلاه لتنزيل الأرشيف المناسب لنظامك.
+> **المنصات المدعومة: <img src="https://upload.wikimedia.org/wikipedia/commons/3/35/Tux.svg" alt="Linux" width="20" height="20"> و <img src="https://upload.wikimedia.org/wikipedia/commons/8/87/Windows_logo_-_2021.svg" alt="Windows" width="20" height="20">.** تحتوي الحزم المحمولة على محرك Rust المُجمَّع مسبقًا (وتتضمن نسخة Windows أيضًا بيئة Ruby 3.3 محمولة). اضغط على أحد الزرين أعلاه لتنزيل الأرشيف المناسب لنظامك.
 
 ## المحتويات
 

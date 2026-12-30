@@ -150,25 +150,29 @@ class PlatformTest < Minitest::Test
                README.de.md README.it.md README.pl.md README.ko.md README.ar.md]
     linux_url = 'releases/latest/download/SurviveGame-linux-x86_64.tar.gz'
     windows_url = 'releases/latest/download/SurviveGame-windows-x86_64.zip'
+    linux_logo = 'https://upload.wikimedia.org/wikipedia/commons/3/35/Tux.svg'
+    windows_logo = 'https://upload.wikimedia.org/wikipedia/commons/8/87/Windows_logo_-_2021.svg'
     files.each do |file|
       content = File.read(File.join(root, file), encoding: 'UTF-8')
       assert content.valid_encoding?, "invalid encoding in #{file}"
       assert_includes content, linux_url, "#{file}: missing Linux download button"
       assert_includes content, windows_url, "#{file}: missing Windows download button"
-      assert_includes content, 'assets/platform/linux.svg', "#{file}: missing Linux logo"
-      assert_includes content, 'assets/platform/windows.svg', "#{file}: missing Windows logo"
+      assert_includes content, linux_logo, "#{file}: missing Linux logo"
+      assert_includes content, windows_logo, "#{file}: missing Windows logo"
       assert_includes content, '> [!NOTE]', "#{file}: missing platform support note"
-      assert_includes content, '<img src="assets/platform/linux.svg" alt="Linux" width="20" height="20">',
+      assert_includes content, "<img src=\"#{linux_logo}\" alt=\"Linux\" width=\"20\" height=\"20\">",
                       "#{file}: OS names in the note must be replaced by logos"
-      assert_includes content, '<img src="assets/platform/windows.svg" alt="Windows" width="20" height="20">',
+      assert_includes content, "<img src=\"#{windows_logo}\" alt=\"Windows\" width=\"20\" height=\"20\">",
                       "#{file}: OS names in the note must be replaced by logos"
       assert_includes content, 'logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64',
                       "#{file}: Windows badge must embed the Windows 11 logo"
       refute_includes content, 'logo=windows11', "#{file}: shields.io has no windows11 slug"
+      refute_includes content, 'src="assets/platform/',
+                      "#{file}: logo paths must be absolute URLs, otherwise viewers show alt text"
       assert_operator content.scan('img.shields.io/badge/').size, :>=, 2,
                       "#{file}: download buttons must be badges"
       first_section = content.index(/^## /)
-      logo_index = content.index('assets/platform/linux.svg')
+      logo_index = content.index(linux_logo)
       assert_operator logo_index, :<, first_section, "#{file}: logos must be above the first section"
     end
 

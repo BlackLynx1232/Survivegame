@@ -5,9 +5,9 @@
 > 英語版ドキュメントの日本語訳です。コマンド・パス・ファイル名は原文のままです。
 
 <p align="center">
-  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-linux-x86_64.tar.gz" title="Linux 版をダウンロード"><img src="assets/platform/linux.svg" alt="Linux" width="56" height="56"></a>
+  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-linux-x86_64.tar.gz" title="Linux 版をダウンロード"><img src="https://upload.wikimedia.org/wikipedia/commons/3/35/Tux.svg" alt="Linux" width="56" height="56"></a>
   &nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-windows-x86_64.zip" title="Windows 版をダウンロード"><img src="assets/platform/windows.svg" alt="Windows" width="56" height="56"></a>
+  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-windows-x86_64.zip" title="Windows 版をダウンロード"><img src="https://upload.wikimedia.org/wikipedia/commons/8/87/Windows_logo_-_2021.svg" alt="Windows" width="56" height="56"></a>
 </p>
 
 <p align="center">
@@ -17,7 +17,7 @@
 </p>
 
 > [!NOTE]
-> **対応プラットフォーム：<img src="assets/platform/linux.svg" alt="Linux" width="20" height="20"> と <img src="assets/platform/windows.svg" alt="Windows" width="20" height="20">。** ポータブルパッケージにはビルド済みの Rust エンジンが含まれています（Windows 版はポータブル版 Ruby 3.3 ランタイムも同梱）。上のボタンからお使いのシステム用のアーカイブをダウンロードできます。
+> **対応プラットフォーム：<img src="https://upload.wikimedia.org/wikipedia/commons/3/35/Tux.svg" alt="Linux" width="20" height="20"> と <img src="https://upload.wikimedia.org/wikipedia/commons/8/87/Windows_logo_-_2021.svg" alt="Windows" width="20" height="20">。** ポータブルパッケージにはビルド済みの Rust エンジンが含まれています（Windows 版はポータブル版 Ruby 3.3 ランタイムも同梱）。上のボタンからお使いのシステム用のアーカイブをダウンロードできます。
 
 ## 目次
 

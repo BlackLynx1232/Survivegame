@@ -5,9 +5,9 @@
 > Traduction française de la documentation anglaise. Les commandes, chemins et noms de fichiers restent inchangés.
 
 <p align="center">
-  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-linux-x86_64.tar.gz" title="Télécharger pour Linux"><img src="assets/platform/linux.svg" alt="Linux" width="56" height="56"></a>
+  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-linux-x86_64.tar.gz" title="Télécharger pour Linux"><img src="https://upload.wikimedia.org/wikipedia/commons/3/35/Tux.svg" alt="Linux" width="56" height="56"></a>
   &nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-windows-x86_64.zip" title="Télécharger pour Windows"><img src="assets/platform/windows.svg" alt="Windows" width="56" height="56"></a>
+  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-windows-x86_64.zip" title="Télécharger pour Windows"><img src="https://upload.wikimedia.org/wikipedia/commons/8/87/Windows_logo_-_2021.svg" alt="Windows" width="56" height="56"></a>
 </p>
 
 <p align="center">
@@ -17,7 +17,7 @@
 </p>
 
 > [!NOTE]
-> **Plateformes prises en charge : <img src="assets/platform/linux.svg" alt="Linux" width="20" height="20"> et <img src="assets/platform/windows.svg" alt="Windows" width="20" height="20">.** Les paquets portables contiennent déjà le moteur Rust précompilé (la version Windows inclut aussi un runtime Ruby 3.3 portable). Cliquez sur un bouton ci-dessus pour télécharger l’archive correspondant à votre système.
+> **Plateformes prises en charge : <img src="https://upload.wikimedia.org/wikipedia/commons/3/35/Tux.svg" alt="Linux" width="20" height="20"> et <img src="https://upload.wikimedia.org/wikipedia/commons/8/87/Windows_logo_-_2021.svg" alt="Windows" width="20" height="20">.** Les paquets portables contiennent déjà le moteur Rust précompilé (la version Windows inclut aussi un runtime Ruby 3.3 portable). Cliquez sur un bouton ci-dessus pour télécharger l’archive correspondant à votre système.
 
 ## Sommaire
 

@@ -5,9 +5,9 @@
 > 英文文档的中文翻译。命令、路径和文件名保持原样。
 
 <p align="center">
-  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-linux-x86_64.tar.gz" title="下载 Linux 版"><img src="assets/platform/linux.svg" alt="Linux" width="56" height="56"></a>
+  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-linux-x86_64.tar.gz" title="下载 Linux 版"><img src="https://upload.wikimedia.org/wikipedia/commons/3/35/Tux.svg" alt="Linux" width="56" height="56"></a>
   &nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-windows-x86_64.zip" title="下载 Windows 版"><img src="assets/platform/windows.svg" alt="Windows" width="56" height="56"></a>
+  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-windows-x86_64.zip" title="下载 Windows 版"><img src="https://upload.wikimedia.org/wikipedia/commons/8/87/Windows_logo_-_2021.svg" alt="Windows" width="56" height="56"></a>
 </p>
 
 <p align="center">
@@ -17,7 +17,7 @@
 </p>
 
 > [!NOTE]
-> **支持的平台：<img src="assets/platform/linux.svg" alt="Linux" width="20" height="20"> 和 <img src="assets/platform/windows.svg" alt="Windows" width="20" height="20">。** 便携包中已包含预编译的 Rust 引擎（Windows 版本还附带便携式 Ruby 3.3 运行时）。点击上方按钮即可下载对应系统的压缩包。
+> **支持的平台：<img src="https://upload.wikimedia.org/wikipedia/commons/3/35/Tux.svg" alt="Linux" width="20" height="20"> 和 <img src="https://upload.wikimedia.org/wikipedia/commons/8/87/Windows_logo_-_2021.svg" alt="Windows" width="20" height="20">。** 便携包中已包含预编译的 Rust 引擎（Windows 版本还附带便携式 Ruby 3.3 运行时）。点击上方按钮即可下载对应系统的压缩包。
 
 ## 目录
 

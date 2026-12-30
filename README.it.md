@@ -5,9 +5,9 @@
 > Traduzione italiana della documentazione inglese. Comandi, percorsi e nomi dei file restano invariati.
 
 <p align="center">
-  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-linux-x86_64.tar.gz" title="Scarica per Linux"><img src="assets/platform/linux.svg" alt="Linux" width="56" height="56"></a>
+  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-linux-x86_64.tar.gz" title="Scarica per Linux"><img src="https://upload.wikimedia.org/wikipedia/commons/3/35/Tux.svg" alt="Linux" width="56" height="56"></a>
   &nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-windows-x86_64.zip" title="Scarica per Windows"><img src="assets/platform/windows.svg" alt="Windows" width="56" height="56"></a>
+  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-windows-x86_64.zip" title="Scarica per Windows"><img src="https://upload.wikimedia.org/wikipedia/commons/8/87/Windows_logo_-_2021.svg" alt="Windows" width="56" height="56"></a>
 </p>
 
 <p align="center">
@@ -17,7 +17,7 @@
 </p>
 
 > [!NOTE]
-> **Piattaforme supportate: <img src="assets/platform/linux.svg" alt="Linux" width="20" height="20"> e <img src="assets/platform/windows.svg" alt="Windows" width="20" height="20">.** I pacchetti portatili includono già il motore Rust precompilato (la versione Windows include anche un runtime Ruby 3.3 portatile). Fai clic su un pulsante qui sopra per scaricare l’archivio per il tuo sistema.
+> **Piattaforme supportate: <img src="https://upload.wikimedia.org/wikipedia/commons/3/35/Tux.svg" alt="Linux" width="20" height="20"> e <img src="https://upload.wikimedia.org/wikipedia/commons/8/87/Windows_logo_-_2021.svg" alt="Windows" width="20" height="20">.** I pacchetti portatili includono già il motore Rust precompilato (la versione Windows include anche un runtime Ruby 3.3 portatile). Fai clic su un pulsante qui sopra per scaricare l’archivio per il tuo sistema.
 
 ## Indice
 

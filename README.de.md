@@ -5,9 +5,9 @@
 > Deutsche Übersetzung der englischen Dokumentation. Befehle, Pfade und Dateinamen bleiben unverändert.
 
 <p align="center">
-  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-linux-x86_64.tar.gz" title="Download für Linux"><img src="assets/platform/linux.svg" alt="Linux" width="56" height="56"></a>
+  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-linux-x86_64.tar.gz" title="Download für Linux"><img src="https://upload.wikimedia.org/wikipedia/commons/3/35/Tux.svg" alt="Linux" width="56" height="56"></a>
   &nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-windows-x86_64.zip" title="Download für Windows"><img src="assets/platform/windows.svg" alt="Windows" width="56" height="56"></a>
+  <a href="https://github.com/BlackLynx1232/Survivegame/releases/latest/download/SurviveGame-windows-x86_64.zip" title="Download für Windows"><img src="https://upload.wikimedia.org/wikipedia/commons/8/87/Windows_logo_-_2021.svg" alt="Windows" width="56" height="56"></a>
 </p>
 
 <p align="center">
@@ -17,7 +17,7 @@
 </p>
 
 > [!NOTE]
-> **Unterstützte Plattformen: <img src="assets/platform/linux.svg" alt="Linux" width="20" height="20"> und <img src="assets/platform/windows.svg" alt="Windows" width="20" height="20">.** Die portablen Pakete enthalten bereits die vorkompilierte Rust-Engine (die Windows-Version bringt zusätzlich eine portable Ruby-3.3-Runtime mit). Klicke oben auf eine Schaltfläche, um das Archiv für dein System herunterzuladen.
+> **Unterstützte Plattformen: <img src="https://upload.wikimedia.org/wikipedia/commons/3/35/Tux.svg" alt="Linux" width="20" height="20"> und <img src="https://upload.wikimedia.org/wikipedia/commons/8/87/Windows_logo_-_2021.svg" alt="Windows" width="20" height="20">.** Die portablen Pakete enthalten bereits die vorkompilierte Rust-Engine (die Windows-Version bringt zusätzlich eine portable Ruby-3.3-Runtime mit). Klicke oben auf eine Schaltfläche, um das Archiv für dein System herunterzuladen.
 
 ## Inhalt
 
