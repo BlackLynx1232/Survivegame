@@ -49,6 +49,7 @@ class GameSession
       load_initial_state(world)
     end
     @player_temperature = ambient_temperature
+    @tent_temperature = nil
     MobNavigation.start
     FireAvoidance.start
   end
@@ -131,7 +132,7 @@ class GameSession
       apply_world_start_settings(world, state)
       state['world_seconds'] = @clock.initial_seconds
       state['inventory_layout'] = InventoryLayout.from_totals(state.fetch('inventory'))
-      state['snow'] = { 'depth' => Climate.snow_at(@clock.at(state.fetch('world_seconds'))).round(4) }
+      state['snow'] = { 'depth' => initial_snow_depth(@clock.at(state.fetch('world_seconds'))) }
       state['snow_tracks'] = []
       save!(state)
       @state = deep_freeze(state)
@@ -204,6 +205,7 @@ class GameSession
   def perform(action, spawn_bounds: nil)
     check_save
     update_player_temperature! if action == 'tick'
+    remember_tent_temperature(action)
     input = @state
     if action == 'tick' && spawn_bounds
       input = @state.merge('spawn_context' => spawn_bounds.merge(
@@ -363,7 +365,10 @@ class GameSession
     InventoryLayout.reconcile!(layout, @state.fetch('inventory'), updated.fetch('inventory'))
     updated['inventory_layout'] = layout
     updated['world_seconds'] = to_seconds
-    @player_temperature = ambient_temperature(updated)
+    # Температура тела сохраняется такой же, с какой игрок забрался в палатку.
+    @player_temperature = (@tent_temperature || @player_temperature || ambient_temperature(updated))
+                          .clamp(PLAYER_MIN_TEMPERATURE, PLAYER_MAX_TEMPERATURE)
+    @tent_temperature = nil
     commit!(updated)
   end
 
@@ -523,6 +528,21 @@ class GameSession
     15.0
   end
 
+  # Стартовый снег: мир, начатый в снежный сезон (ноябрь–апрель), получает
+  # покров по календарю. В остальное время снег появляется только в снегопад.
+  def initial_snow_depth(time)
+    Climate.snow_at(time).round(4)
+  end
+
+  # Запоминает температуру тела в момент залезания в палатку: сон не сбрасывает
+  # её к утреннему воздуху, а сохраняет ту, с которой игрок забрался внутрь.
+  def remember_tent_temperature(action)
+    return unless action.is_a?(String) && action.start_with?('enter_tent:')
+    return if @player_temperature.nil?
+
+    @tent_temperature = @player_temperature
+  end
+
   def update_player_temperature!(state = @state)
     ambient = ambient_temperature(state)
     @player_temperature = ambient if @player_temperature.nil?
@@ -639,7 +659,7 @@ class GameSession
     tracks = raw_tracks.filter_map { |track| normalize_snow_track(track) }
     state['snow_tracks'] = tracks.last(400)
     depth = snow.is_a?(Hash) && snow['depth'].is_a?(Numeric) ? snow['depth'].to_f.clamp(0.0, 1.0) : nil
-    state['snow'] = { 'depth' => depth || Climate.snow_at(@clock.at(state.fetch('world_seconds'))) }
+    state['snow'] = { 'depth' => depth || initial_snow_depth(@clock.at(state.fetch('world_seconds'))) }
   end
 
   def normalize_snow_track(track)

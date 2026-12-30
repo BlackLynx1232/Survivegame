@@ -316,6 +316,7 @@
   "Палатка": "Tienda de campaña",
   "Палатка собрана.": "Tienda recogida.",
   "Вы забрались в палатку.": "Te metiste en la tienda.",
-  "Вы проснулись утром.": "Te despertaste por la mañana.",
+  "Вы проснулись.": "Te despertaste.",
+  "Спать можно только после 20:00.": "Solo puedes dormir después de las 20:00.",
   "Z — зум, колесо мыши — приближение и отдаление.": "Z — zoom, la rueda del ratón acerca y aleja."
 }

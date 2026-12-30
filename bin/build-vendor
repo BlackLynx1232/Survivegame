@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Собирает Rust-движок для текущей ОС и кладёт его в vendor/<os>-<arch>/:
+# Linux — survive_engine.so, macOS — survive_engine.dylib (+ .bundle).
+# Для Windows см. bin\build-vendor.bat.
+set -euo pipefail
+
+project_root="$(cd "$(dirname "$0")/.." && pwd)"
+bash "$project_root/bin/build-rust-engine"

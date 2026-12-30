@@ -88,6 +88,8 @@ Output:
 - `dist/SurviveGame-<os>-<arch>/` — ready-to-copy folder
 - `dist/SurviveGame-<os>-<arch>.tar.gz` and `.zip` (Linux/macOS)
 - `dist/SurviveGame-windows-<arch>/` and `.zip` (Windows)
+- **Desktop apps**: `SurviveGame` (Linux), `SurviveGame.exe` (Windows), `SurviveGame.app` (macOS bundle with `Info.plist`, `AppIcon.icns` and `Contents/MacOS/SurviveGame`).
+- **Vendor engines**: `vendor/<os>-<arch>/` stores prebuilt engines for Linux, Windows and macOS; `bin/build-vendor` (`bin\build-vendor.bat` on Windows) refreshes the engine for the current OS, and the `.github/workflows/vendor.yml` CI builds vendor libraries and desktop apps for all platforms.
 
 The package includes the application (`lib`, `assets`, `locales`, `bin`,
 tests, README, Gemfile), Rust engine sources, a prebuilt engine in
@@ -256,9 +258,12 @@ slot and is saved with the inventory.
 - A tent is crafted from wool as a triangle (three wool in the top row, one in
   the centre and one below) and placed with right-click on an adjacent free
   tile; left-click picks it up again. Right-click on a tent puts the player
-  inside and starts sleeping: the screen darkens (only the top clocks and
-  status bars stay visible), the clock hands spin quickly to the next morning
-  and the player wakes up. During sleep no new mobs spawn, existing animals and
+  inside and starts sleeping: the screen turns
+  completely black (only the top clocks and status bars stay visible on top), the
+  clock hands spin quickly through exactly 8 game hours and the player wakes up
+  (you can only go to bed after 20:00). The
+  player's body temperature is saved at the moment of climbing into the tent and
+  stays the same through the sleep. During sleep no new mobs spawn, existing animals and
   hostiles are teleported by the C sleep-shift policy to where they would have
   gone (a single C simulation bounds the cost, so FPS does not drop), and
   hostiles follow the usual dawn rule.
@@ -309,16 +314,17 @@ slot and is saved with the inventory.
   disappearing instantly at +10 °C and above). Falling leaves are tied to trees in the world rather than to the
   screen; leaves that fall to the ground stay for 4 days, then turn withered
   brown for another 4 days and disappear.
-- **Snow**: snow settles in November only after the air drops below zero, lies
-  through December and grows towards January, reaches its full depth in January
-  and February (accumulating during snowfalls); it melts whenever the air is
+- **Snow**: snow appears only during snowfall (when the air is
+  below zero) and builds up gradually, tick by tick — without snowfall the
+  ground stays bare (a world started in the snow season — November–April —
+  already has snow cover); it melts whenever the air is
   above zero, faster the warmer it is (rain speeds it up too), and at +10 °C
   and above it disappears instantly; in May it is gone.
   Snow is a separate geometric model layer with tiles, shaded drifts and
   footprint trails from the player, animals and hostiles; footprints fade and
   disappear with the melting snow.
-- **Temperature**: in winter the air cools smoothly to -11 °C in
-  mid-January; May and September stay classic (+22 °C on the last day of May and
+- **Temperature**: in winter the air plunges quickly to -20 °C in
+  mid-January (1 December and the end of February stay around -5 °C); May and September stay classic (+22 °C on the last day of May and
   on 1 September). On 1 June the air is already +25 °C and rises smoothly but
   fast to +45 °C by July, peaks at +50 °C in mid-July, returns to +25 °C on
   10 August and to +22 °C by 1 September. Overheating now starts at +25 °C

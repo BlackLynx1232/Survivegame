@@ -19,6 +19,7 @@ require_relative 'game_motion'
 require_relative 'mob_scenario'
 require_relative 'sound_player'
 require_relative 'cairo_draw'
+require_relative 'vignette_cache'
 require_relative 'ground_texture' if Platform.native_cairo?
 require 'chunky_png'
 
@@ -684,8 +685,16 @@ class WorldsMenu
       @canvas&.queue_redraw_all
     rescue StandardError => error
       @eating = nil
-      msg_box(@locale.translate('Ошибка сохранения игры'), error.message)
+      report_save_error(error)
     end
+  end
+
+  # Единый вывод ошибок сохранения: диалог для игрока и запись в stderr
+  # (класс, сообщение и стек), чтобы причина была видна в логе запуска.
+  def report_save_error(error, context = 'save')
+    warn "Survive [#{context}]: #{error.class}: #{error.message}"
+    warn error.backtrace.first(10).join("\n") if error.backtrace
+    msg_box(@locale.translate('Ошибка сохранения игры'), error.message)
   end
 
   def save_before_close
@@ -693,7 +702,7 @@ class WorldsMenu
     stop_ambient_sound
     true
   rescue StandardError => error
-    msg_box(@locale.translate('Ошибка сохранения игры'), error.message)
+    report_save_error(error)
     false
   end
 
@@ -713,6 +722,8 @@ class WorldsMenu
     @overlay_before_save_error = @game_overlay
     @game_overlay = :save_error
     @save_error_message = error.message
+    warn "Survive [background save]: #{error.class}: #{error.message}"
+    warn error.backtrace.first(10).join("\n") if error.backtrace
     @world_tick_at = nil
     pause_mob_animation(now)
     @canvas&.queue_redraw_all
@@ -729,6 +740,8 @@ class WorldsMenu
     @canvas&.queue_redraw_all
   rescue StandardError => error
     @save_error_message = error.message
+    warn "Survive [retry save]: #{error.class}: #{error.message}"
+    warn error.backtrace.first(10).join("\n") if error.backtrace
     @canvas&.queue_redraw_all
   end
 
@@ -823,7 +836,7 @@ class WorldsMenu
     @canvas&.queue_redraw_all
   rescue StandardError => error
     @simulation_failed = true
-    msg_box(@locale.translate('Ошибка сохранения игры'), error.message)
+    report_save_error(error)
   end
 
   def interact_with_fire(x, y)
@@ -906,7 +919,13 @@ class WorldsMenu
   SLEEP_DARKEN_DURATION = 0.6
   SLEEP_SPIN_DURATION = 2.4
   SLEEP_WAKE_DURATION = 0.6
-  SLEEP_DARKNESS = 0.94
+  SLEEP_DARKNESS = 1.0
+  SLEEP_SHADE = [0, 0, 0].freeze
+  # Спать можно только ночью (после 20:00 и до 06:00), сон длится 8 игровых часов.
+  SLEEP_HOURS = 8
+  SLEEP_EARLIEST_HOUR = 20
+  SLEEP_LATEST_HOUR = 6
+  HINT_DURATION = 2.5
 
   def interact_with_tent(x, y)
     return false unless @game_viewport
@@ -949,9 +968,30 @@ class WorldsMenu
   end
 
   # Ближайшее утро — начало следующего игрового дня.
-  def morning_seconds(seconds)
-    day = WorldClock::DAY_SECONDS
-    ((seconds.to_i / day) + 1) * day
+  # Час суток (0..24) для игрового времени в секундах.
+  def sleep_hour(seconds)
+    if @game_session.respond_to?(:clock) && @game_session.clock.respond_to?(:hour_at)
+      @game_session.clock.hour_at(seconds)
+    else
+      WorldClock.new({}).hour_at(seconds)
+    end
+  end
+
+  # Ложиться спать можно только вечером/ночью — после 20:00 (и до 06:00).
+  def sleep_allowed_at?(seconds)
+    hour = sleep_hour(seconds)
+    hour >= SLEEP_EARLIEST_HOUR || hour < SLEEP_LATEST_HOUR
+  end
+
+  # Сон длится ровно 8 игровых часов (1 час = DAY_SECONDS / 24 тиков).
+  def sleep_end_seconds(seconds)
+    seconds.to_i + SLEEP_HOURS * WorldClock::DAY_SECONDS / 24
+  end
+
+  def show_hint(text)
+    @hint_message = text
+    @hint_until = Process.clock_gettime(Process::CLOCK_MONOTONIC) + HINT_DURATION
+    @canvas&.queue_redraw_all
   end
 
   def begin_sleep(tent)
@@ -960,6 +1000,11 @@ class WorldsMenu
     state = @game_session.state
     return if state.fetch('health').zero? || state['in_tent']
 
+    from = state.fetch('world_seconds')
+    unless sleep_allowed_at?(from)
+      show_hint(@locale.translate('Спать можно только после 20:00.'))
+      return
+    end
     x = tent.fetch('x')
     y = tent.fetch('y')
     perform_game_action("enter_tent:#{x}:#{y}")
@@ -971,9 +1016,8 @@ class WorldsMenu
     @mob_directions = {}
     @mob_deaths = []
     now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    from = @game_session.state.fetch('world_seconds')
     @sleep = { tent: [x, y], phase: :darkening, started_at: now,
-               from_seconds: from, to_seconds: morning_seconds(from),
+               from_seconds: from, to_seconds: sleep_end_seconds(from),
                display_seconds: from, fast_forwarded: false }
     @canvas&.queue_redraw_all
   end
@@ -1017,7 +1061,7 @@ class WorldsMenu
     @mob_movements = {}
     @mob_directions = {}
   rescue StandardError => error
-    msg_box(@locale.translate('Ошибка сохранения игры'), error.message)
+    report_save_error(error)
   end
 
   def sleep_overlay_alpha(now)
@@ -1040,7 +1084,7 @@ class WorldsMenu
     alpha = sleep_overlay_alpha(now)
     return unless alpha.positive?
 
-    fill_rectangle(0, 0, @width, @height, [3, 5, 10], alpha)
+    fill_rectangle(0, 0, @width, @height, SLEEP_SHADE, alpha)
     draw_top_status(state)
     draw_world_clocks(state)
   end
@@ -1063,7 +1107,7 @@ class WorldsMenu
   def perform_selected_action(action, item)
     @game_session.use_selected_for(action, item)
   rescue StandardError => error
-    msg_box(@locale.translate('Ошибка сохранения игры'), error.message)
+    report_save_error(error)
   end
 
   def open_chest(world_x, world_y)
@@ -1188,7 +1232,7 @@ class WorldsMenu
       rescue InventoryLayout::FullError
         return
       rescue StandardError => error
-        msg_box(@locale.translate('Ошибка сохранения игры'), error.message)
+        report_save_error(error)
       end
       return
     end
@@ -1363,6 +1407,15 @@ class WorldsMenu
   def draw_game_screen
     state = @game_session.state
     now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    @gpu_vignette_frame = false
+    # Во время сна (фаза прокрутки часов) экран полностью чёрный: мир не рисуем
+    # совсем, поверх темноты остаются только верхние статусы и часы.
+    if @sleep && @sleep[:phase] == :spinning
+      fill_rectangle(0, 0, @width, @height, SLEEP_SHADE, 1.0)
+      draw_top_status(state)
+      draw_world_clocks(state)
+      return
+    end
     tile = [@width / 18.0, @height / 11.0, 35].max * zoom_scale
     player_x, player_y = visual_position(state, now)
     map_x = @width / 2.0 - (player_x + 0.5) * tile
@@ -1632,6 +1685,7 @@ class WorldsMenu
     end
     if gpu
       prepare_gpu_scene_lighting(gpu_atlas, state, time)
+      prepare_gpu_vignette(state)
     end
     if gpu && !gpu_blit(gpu_ground, gpu_atlas, static_count, static_packed)
       unless @gpu_retry
@@ -1640,6 +1694,7 @@ class WorldsMenu
       end
     end
     @gpu_retry = false
+    @gpu_vignette_frame = gpu && SurviveEngine.respond_to?(:renderer_set_vignette)
     draw_world_lighting(state, gpu_scene: gpu)
     draw_climate_vignette(state)
     draw_game_hud(state)
@@ -1810,6 +1865,9 @@ class WorldsMenu
       @gpu_uvs = JSON.parse(SurviveEngine.renderer_atlas_uvs)
       @gpu_width = @width
       @gpu_height = @height
+      # После (пере)создания рендерера uniform ночи и эффекта нужно отправить заново.
+      @gpu_night_key = nil
+      @gpu_vignette_key = nil
     end
     true
   rescue StandardError => error
@@ -2095,7 +2153,8 @@ class WorldsMenu
   def snow_layer_depth(state, time)
     snow = state['snow']
     depth = snow.is_a?(Hash) ? snow['depth'] : nil
-    depth = depth.is_a?(Numeric) ? depth.to_f : (time ? Climate.snow_at(time) : 0.0)
+    # Без снегопада снега нет: рисуем только реально накопленную движком глубину.
+    depth = depth.is_a?(Numeric) ? depth.to_f : 0.0
     depth.clamp(0.0, 1.0)
   end
 
@@ -2526,9 +2585,46 @@ class WorldsMenu
   def emit_gpu_night_parameters(state, darkness)
     return unless SurviveEngine.respond_to?(:renderer_set_night)
 
-    lights = darkness.positive? ? campfire_lights(state).first(MAX_GPU_LIGHTS).flatten : []
+    campfire_lights(state) if darkness.positive?
+    packed = darkness.positive? ? @lighting_cache_last : []
+    key = [darkness.to_f, packed]
+    return if @gpu_night_key == key
+
+    @gpu_night_key = key
     SurviveEngine.renderer_set_night(NIGHT_SHADE[0] / 255.0, NIGHT_SHADE[1] / 255.0,
-                                     NIGHT_SHADE[2] / 255.0, darkness.to_f, lights)
+                                     NIGHT_SHADE[2] / 255.0, darkness.to_f, packed)
+  end
+
+  # Эффект перегрева/замерзания рисуется шейдером: на GPU уходят только цвет,
+  # сила и признак замерзания, и только когда они реально изменились — рамка
+  # не создаётся и не перерисовывается каждый кадр.
+  def prepare_gpu_vignette(state)
+    return unless SurviveEngine.respond_to?(:renderer_set_vignette)
+
+    exposure = state.fetch('climate_exposure', 0)
+    creative = state.dig('world_rules', 'game_mode') == 'Творческий'
+    if exposure.zero? || creative
+      return if @gpu_vignette_key == :off
+
+      @gpu_vignette_key = :off
+      SurviveEngine.renderer_set_vignette(0.0, 0.0, 0.0, 0.0, false)
+      return
+    end
+    time = clock_data(state)
+    return unless time
+
+    temperature = Climate.at(time, state.fetch('seed')).fetch(:temperature)
+    if @game_session.respond_to?(:player_temperature)
+      temperature = @game_session.player_temperature
+    end
+    frost = temperature.negative?
+    color = frost ? [171, 222, 247] : [246, 93, 29]
+    alpha = [exposure / 60.0, 0.75].min
+    key = [color, alpha, frost]
+    return if @gpu_vignette_key == key
+
+    @gpu_vignette_key = key
+    SurviveEngine.renderer_set_vignette(color[0] / 255.0, color[1] / 255.0, color[2] / 255.0, alpha, frost)
   end
 
   def gpu_emit_falling_leaves(list, state, climate, phase, particle_scale)
@@ -2687,20 +2783,33 @@ class WorldsMenu
     end
   end
 
-  # Центры и радиусы освещения: в два раза шире прежнего, с лёгким мерцанием
-  # и отсечением костров, которые не попадают в окно.
+  # Центры и радиусы освещения: свет стабильный (без мерцания), а результат
+  # кэшируется по состоянию/вьюпорту/факелу — каждый кадр свет не пересоздаётся.
   def campfire_lights(state)
     return [] unless @game_viewport
 
+    torch = torch_light_active?
+    cache = @lighting_cache
+    if cache && cache[0].equal?(state) && cache[1] == @game_viewport &&
+       cache[2] == torch && cache[3] == @width && cache[4] == @height
+      @lighting_cache_last = cache[5]
+      return cache[6]
+    end
+    lights = build_campfire_lights(state, torch)
+    @lighting_cache = [state, @game_viewport.dup, torch, @width, @height,
+                       lights.first(MAX_GPU_LIGHTS).flatten.freeze, lights]
+    @lighting_cache_last = @lighting_cache[5]
+    lights
+  end
+
+  def build_campfire_lights(state, torch)
     tile, map_x, map_y = @game_viewport
-    phase = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     lights = []
-    # Факел в руке игрока — подвижный источник света.
-    if torch_light_active?
+    # Факел в руке игрока — подвижный источник света с постоянным радиусом.
+    if torch
       cx = map_x + (state.fetch('x', 0) + 0.5) * tile
       cy = map_y + (state.fetch('y', 0) + 0.5) * tile
-      flicker = 1.0 + 0.05 * Math.sin(phase * 7.0)
-      radius = tile * TORCH_LIGHT_RADIUS * flicker
+      radius = tile * TORCH_LIGHT_RADIUS
       lights << [cx, cy, radius] if cx + radius >= 0 && cy + radius >= 0 && cx - radius <= @width && cy - radius <= @height
     end
     state.fetch('fires', []).each do |fire|
@@ -2708,8 +2817,7 @@ class WorldsMenu
 
       cx = map_x + (fire.fetch('x') + 0.5) * tile
       cy = map_y + (fire.fetch('y') + 0.5) * tile
-      flicker = 1.0 + 0.04 * Math.sin(phase * 6.0 + fire.fetch('x') * 1.3 + fire.fetch('y') * 2.1)
-      radius = tile * CAMPFIRE_LIGHT_RADIUS * flicker
+      radius = tile * CAMPFIRE_LIGHT_RADIUS
       next if cx + radius < 0 || cy + radius < 0 || cx - radius > @width || cy - radius > @height
 
       lights << [cx, cy, radius]
@@ -2776,6 +2884,9 @@ class WorldsMenu
   end
 
   def draw_climate_vignette(state)
+    # На Vulkan-пути рамку перегрева/замерзания целиком рисует шейдер.
+    return if @gpu_vignette_frame
+
     exposure = state.fetch('climate_exposure', 0)
     return if exposure.zero? || state.dig('world_rules', 'game_mode') == 'Творческий'
     time = clock_data(state)
@@ -2785,8 +2896,15 @@ class WorldsMenu
     if @game_session.respond_to?(:player_temperature)
       temperature = @game_session.player_temperature
     end
-    color = temperature < 0 ? [171, 222, 247] : [246, 93, 29]
+    frost = temperature.negative?
+    color = frost ? [171, 222, 247] : [246, 93, 29]
     alpha = [exposure / 60.0, 0.75].min
+    if Platform.native_cairo? && @draw_context
+      # Рамка хранится в дисковом кэше: создаётся один раз и автоматически
+      # переиспользуется при следующих запусках и новых мирах.
+      VignetteCache.paint(@draw_context, @width, @height, color, alpha, frost)
+      return
+    end
     5.times do |index|
       thickness = 6 + index * 6
       opacity = alpha * (5 - index) / 10.0
@@ -3353,6 +3471,8 @@ class WorldsMenu
     @zoom_target = 0.0
     @zoom_key_held = false
     @zoom_updated_at = nil
+    @hint_message = nil
+    @hint_until = nil
     @world_tick_at = nil
     @simulation_failed = false
     @save_error_message = nil
@@ -3408,7 +3528,7 @@ class WorldsMenu
     show_death_if_needed
   rescue StandardError => error
     stop_movement
-    msg_box(@locale.translate('Ошибка сохранения игры'), error.message)
+    report_save_error(error)
   end
 
   def delete_selected_world
@@ -3481,7 +3601,7 @@ class WorldsMenu
     dispose_game_textures
     @screen = :worlds
   rescue StandardError => error
-    msg_box(@locale.translate('Ошибка сохранения игры'), error.message)
+    report_save_error(error)
   end
 
   # Освобождает Cairo-текстуры игрового экрана (спрайты, фон, ChunkyPNG-кэш),
@@ -3507,6 +3627,12 @@ class WorldsMenu
     @snow_ops_cache = nil
     @snow_layer_cache = nil
     @state_cache = nil
+    @lighting_cache = nil
+    @lighting_cache_last = nil
+    @gpu_night_key = nil
+    @gpu_vignette_key = nil
+    @gpu_vignette_frame = false
+    CairoDraw.reset_light_pattern if defined?(CairoDraw) && CairoDraw.respond_to?(:reset_light_pattern)
     @climate_cache = nil
     @frame_cost_ms = nil
     @gpu_render_ms = nil

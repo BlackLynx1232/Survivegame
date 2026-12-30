@@ -114,3 +114,32 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
 fi
 
 echo "Rust engine built: $dest_file"
+
+# Кладём свежую сборку в vendor/<os>-<arch>/: оттуда её берут лаунчеры,
+# упаковка и запуск на других ПК без Rust-тулчейна.
+os_tag="$(uname -s | tr '[:upper:]' '[:lower:]')"
+case "$os_tag" in
+  darwin) os_tag="macos" ;;
+  linux*) os_tag="linux" ;;
+  freebsd*|openbsd*|netbsd*|dragonfly*) os_tag="bsd" ;;
+esac
+machine="$(uname -m)"
+case "$machine" in
+  x86_64|amd64|x64) vendor_arch="x86_64" ;;
+  aarch64|arm64) vendor_arch="arm64" ;;
+  *) vendor_arch="$machine" ;;
+esac
+vendor_dir="$project_root/vendor/${os_tag}-${vendor_arch}"
+mkdir -p "$vendor_dir"
+case "$(uname -s)" in
+  Darwin)
+    cp -f "$dest_file" "$vendor_dir/survive_engine.dylib"
+    if [[ -f "$target_dir/survive_engine.bundle" ]]; then
+      cp -f "$target_dir/survive_engine.bundle" "$vendor_dir/survive_engine.bundle"
+    fi
+    ;;
+  *)
+    cp -f "$dest_file" "$vendor_dir/survive_engine.so"
+    ;;
+esac
+echo "Vendor engine updated: $vendor_dir"

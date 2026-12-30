@@ -54,9 +54,12 @@ module CairoDraw
       extern 'void cairo_paint_with_alpha(void*, double)'
       extern 'void cairo_push_group(void*)'
       extern 'void cairo_pop_group_to_source(void*)'
+      extern 'void* cairo_pop_group(void*)'
       extern 'void cairo_set_operator(void*, int)'
       extern 'void cairo_set_source(void*, void*)'
       extern 'void* cairo_pattern_create_radial(double, double, double, double, double, double)'
+      extern 'void* cairo_pattern_create_for_surface(void*)'
+      extern 'void cairo_surface_mark_dirty(void*)'
       extern 'void cairo_pattern_add_color_stop_rgba(void*, double, double, double, double, double)'
       extern 'void cairo_pattern_destroy(void*)'
       extern 'void* cairo_get_target(void*)'
@@ -102,9 +105,29 @@ module CairoDraw
   # Ночное затемнение с «окнами» света от костров: кадр заливается цветом ночи,
   # затем вокруг каждого костра радиальным градиентом стирается темнота и
   # результат выводится с силой darkness. Свет — это отсутствие темноты,
-  # а не цветное пятно поверх сцены.
+  # а не цветное пятно поверх сцены. Готовая маска света кэшируется и
+  # пересоздаётся только при смене контекста, размеров или самих источников.
   def darkness_with_lights(context, width, height, shade, darkness, lights)
     cr = context_pointer(context)
+    pattern = light_pattern(context, cr, width, height, shade, lights)
+    cairo.cairo_set_operator(cr, CAIRO_OPERATOR_OVER)
+    cairo.cairo_set_source(cr, pattern)
+    cairo.cairo_paint_with_alpha(cr, darkness.to_f)
+  end
+
+  # Готовая группа Cairo с вырезанными окнами света; переиспользуется между кадрами.
+  def light_pattern(context, cr, width, height, shade, lights)
+    key = [context.to_i, width.to_i, height.to_i, shade, lights]
+    cached = @light_pattern_cache
+    return cached[1] if cached && cached[0] == key
+
+    reset_light_pattern
+    pattern = build_light_pattern(cr, width, height, shade, lights)
+    @light_pattern_cache = [key, pattern]
+    pattern
+  end
+
+  def build_light_pattern(cr, width, height, shade, lights)
     cairo.cairo_push_group(cr)
     set_color(cr, { r: shade[0], g: shade[1], b: shade[2], a: 1.0 })
     cairo.cairo_new_path(cr)
@@ -112,18 +135,31 @@ module CairoDraw
     cairo.cairo_fill(cr)
     cairo.cairo_set_operator(cr, CAIRO_OPERATOR_DEST_OUT)
     lights.each do |center_x, center_y, radius|
-      pattern = cairo.cairo_pattern_create_radial(center_x.to_f, center_y.to_f, 0.0,
-                                                  center_x.to_f, center_y.to_f, radius.to_f)
+      spot = cairo.cairo_pattern_create_radial(center_x.to_f, center_y.to_f, 0.0,
+                                               center_x.to_f, center_y.to_f, radius.to_f)
       DARKNESS_FALLOFF_STOPS.each do |offset, light|
-        cairo.cairo_pattern_add_color_stop_rgba(pattern, offset, 0.0, 0.0, 0.0, light)
+        cairo.cairo_pattern_add_color_stop_rgba(spot, offset, 0.0, 0.0, 0.0, light)
       end
-      cairo.cairo_set_source(cr, pattern)
+      cairo.cairo_set_source(cr, spot)
       cairo.cairo_paint(cr)
-      cairo.cairo_pattern_destroy(pattern)
+      cairo.cairo_pattern_destroy(spot)
     end
     cairo.cairo_set_operator(cr, CAIRO_OPERATOR_OVER)
-    cairo.cairo_pop_group_to_source(cr)
-    cairo.cairo_paint_with_alpha(cr, darkness.to_f)
+    cairo.cairo_pop_group(cr)
+  end
+
+  # Освобождает кэшированную маску света (смена мира, размера окна и т.п.).
+  def reset_light_pattern
+    cached = @light_pattern_cache
+    return nil unless cached
+
+    @light_pattern_cache = nil
+    begin
+      cairo.cairo_pattern_destroy(cached[1])
+    rescue StandardError
+      nil
+    end
+    nil
   end
 
   def set_color(cr, color)

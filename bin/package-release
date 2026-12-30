@@ -10,13 +10,16 @@ project_root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$project_root"
 
 output_root="${1:-$project_root/dist}"
-os_tag="$(uname -s | tr '[:upper:]' '[:lower:]')"
-case "$os_tag" in
-  darwin) os_tag="macos" ;;
-  linux*) os_tag="linux" ;;
-  freebsd*|openbsd*|netbsd*|dragonfly*) os_tag="bsd" ;;
-esac
-machine="$(uname -m)"
+os_tag="${SURVIVE_OS_TAG:-}"
+if [[ -z "$os_tag" ]]; then
+  os_tag="$(uname -s | tr '[:upper:]' '[:lower:]')"
+  case "$os_tag" in
+    darwin) os_tag="macos" ;;
+    linux*) os_tag="linux" ;;
+    freebsd*|openbsd*|netbsd*|dragonfly*) os_tag="bsd" ;;
+  esac
+fi
+machine="${SURVIVE_TARGET_ARCH:-$(uname -m)}"
 case "$machine" in
   x86_64|amd64|x64) arch="x86_64" ;;
   aarch64|arm64) arch="arm64" ;;
@@ -24,6 +27,11 @@ case "$machine" in
 esac
 app_name="SurviveGame-${os_tag}-${arch}"
 stage="$output_root/$app_name"
+# Для macOS готовая папка содержит приложение SurviveGame.app: файлы игры
+# собираются во временный скрытый каталог и затем упаковываются в бандл.
+if [[ "$os_tag" == "macos" ]]; then
+  stage="$output_root/.staging-${app_name}"
+fi
 
 find_cruby() {
   local candidate
@@ -171,6 +179,26 @@ if [[ -n "${HOME:-}" && "$HOME" != "/" ]]; then
     echo "$leftovers" | sed "s|$stage/||" >&2
     exit 1
   fi
+fi
+
+if [[ "$os_tag" == "macos" ]]; then
+  # Полноценное macOS-приложение: SurviveGame.app с Contents/Info.plist,
+  # лаунчером Contents/MacOS/SurviveGame и иконкой AppIcon.icns.
+  rm -rf "$output_root/$app_name"
+  mkdir -p "$output_root/$app_name"
+  bash "$project_root/bin/build-macos-app" "$stage" "$output_root/$app_name/SurviveGame.app"
+  rm -rf "$stage"
+  stage="$output_root/$app_name"
+else
+  # Единый исполняемый файл приложения (без расширения, как принято в Linux):
+  # запускает bin/run из этой же папки.
+  cat > "$stage/SurviveGame" <<'LAUNCHER'
+#!/usr/bin/env bash
+set -euo pipefail
+root="$(cd "$(dirname "$0")" && pwd)"
+exec bash "$root/bin/run" "$@"
+LAUNCHER
+  chmod 755 "$stage/SurviveGame"
 fi
 
 archive="$output_root/${app_name}.tar.gz"

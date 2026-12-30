@@ -66,6 +66,10 @@ module GameInventoryView
                 size: 12, shade: :text, align: :center)
     end
     message = state.fetch('message')
+    if instance_variable_defined?(:@hint_message) && @hint_message && @hint_until &&
+       Process.clock_gettime(Process::CLOCK_MONOTONIC) < @hint_until
+      message = @hint_message
+    end
     unless message == 'Подойдите к дереву, кусту или камню и нажмите «Собрать».'
       draw_text(message, 16, @height - size - 48, @width - 32, size: 11, shade: :text, align: :center)
     end

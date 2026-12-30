@@ -1,0 +1,28 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# Собирает assets/AppIcon.icns для macOS-приложения из Game.png.
+# ICNS — простой контейнер: заголовок 'icns' + длина, затем блоки
+# (тип, длина, PNG-данные). PNG-полезная нагрузка поддерживается macOS
+# для типов icp4/icp5/ic07/ic08/ic09 (16…512 px).
+require 'chunky_png'
+
+root = File.expand_path('..', __dir__)
+source = File.join(root, 'Game.png')
+output = File.join(root, 'assets', 'AppIcon.icns')
+
+ICONS = [
+  %w[icp4 16], %w[icp5 32], %w[ic07 128], %w[ic08 256], %w[ic09 512]
+].freeze
+
+base = ChunkyPNG::Image.from_file(source)
+blocks = ICONS.map do |type, size|
+  size = size.to_i
+  image = base.width == size && base.height == size ? base : base.resample_bilinear(size, size)
+  png = image.to_blob
+  type.b + [png.bytesize + 8].pack('N') + png
+end
+body = blocks.join
+icns = 'icns'.b + [body.bytesize + 8].pack('N') + body
+File.binwrite(output, icns)
+puts "macOS icon: #{output} (#{File.size(output)} bytes)"

@@ -1,0 +1,72 @@
+name: Vendor engines and desktop apps
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  vendor:
+    name: ${{ matrix.tag }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            tag: linux-x86_64
+          - os: windows-latest
+            tag: windows-x86_64
+          - os: macos-13
+            tag: macos-x86_64
+          - os: macos-latest
+            tag: macos-arm64
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+          bundler-cache: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y build-essential libclang-dev libgtk-3-dev
+
+      - name: Install Ruby gems into vendor/gems
+        shell: bash
+        run: |
+          bundle config set --local path vendor/gems
+          bundle install
+
+      - name: Build Rust engine into vendor/${{ matrix.tag }}
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            cmd //c "bin\\build-vendor.bat"
+          else
+            bash bin/build-vendor
+          fi
+
+      - name: Package the desktop app
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            cmd //c "bin\\package-release.bat"
+          else
+            bash bin/package-release
+          fi
+
+      - name: Upload vendor and app artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: SurviveGame-${{ matrix.tag }}
+          path: |
+            vendor/${{ matrix.tag }}/
+            dist/SurviveGame-${{ matrix.tag }}/
+            dist/SurviveGame-${{ matrix.tag }}.tar.gz
+            dist/SurviveGame-${{ matrix.tag }}.zip
+          if-no-files-found: warn

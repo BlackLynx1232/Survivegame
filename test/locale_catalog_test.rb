@@ -1,13 +1,20 @@
 # frozen_string_literal: true
 
 require 'minitest/autorun'
+require 'tmpdir'
 require 'glimmer-dsl-libui'
 require_relative '../lib/worlds_menu'
 
 class LocaleCatalogTest < Minitest::Test
+  # Настройки теста — во временном файле, чтобы не менять язык в конфиге игрока.
   def setup
-    @menu = WorldsMenu.new
+    @config_dir = Dir.mktmpdir
+    @menu = WorldsMenu.new(settings_manager: SettingsManager.new(path: File.join(@config_dir, 'settings.json')))
     @catalog = @menu.instance_variable_get(:@locale)
+  end
+
+  def teardown
+    FileUtils.remove_entry(@config_dir) if @config_dir && File.directory?(@config_dir)
   end
 
   def test_language_files_have_matching_keys_and_russian_source_values

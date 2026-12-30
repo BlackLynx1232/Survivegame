@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# Собирает полноценное macOS-приложение SurviveGame.app из папки с игрой:
+#   bin/build-macos-app <папка_игры> <путь_к_SurviveGame.app>
+# Внутри: Contents/MacOS/SurviveGame (лаунчер), Contents/Info.plist,
+# Contents/Resources/AppIcon.icns и Contents/Resources/app/ с файлами игры.
+set -euo pipefail
+
+if [[ $# -ne 2 ]]; then
+  echo "Usage: bin/build-macos-app <game-dir> <output.app>" >&2
+  exit 2
+fi
+
+project_root="$(cd "$(dirname "$0")/.." && pwd)"
+game_dir="$(cd "$1" && pwd)"
+app="$2"
+
+if [[ ! -f "$game_dir/bin/run" ]]; then
+  echo "Game folder has no bin/run: $game_dir" >&2
+  exit 1
+fi
+
+rm -rf "$app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+
+# Все файлы игры — внутрь .app, чтобы приложение было самодостаточным.
+cp -a "$game_dir" "$app/Contents/Resources/app"
+
+icon_src="$project_root/assets/AppIcon.icns"
+if [[ ! -f "$icon_src" ]]; then
+  "$project_root/bin/build-macos-icon" >/dev/null
+fi
+if [[ -f "$icon_src" ]]; then
+  cp -a "$icon_src" "$app/Contents/Resources/AppIcon.icns"
+fi
+
+cat > "$app/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>Survive</string>
+    <key>CFBundleDisplayName</key>
+    <string>Survive</string>
+    <key>CFBundleIdentifier</key>
+    <string>org.survive.game</string>
+    <key>CFBundleExecutable</key>
+    <string>SurviveGame</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleSignature</key>
+    <string>????</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>10.13</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+</dict>
+</plist>
+PLIST
+
+printf 'APPL????' > "$app/Contents/PkgInfo"
+
+cat > "$app/Contents/MacOS/SurviveGame" <<'LAUNCHER'
+#!/bin/bash
+# Запуск игры из macOS-приложения: все файлы лежат в Contents/Resources/app.
+set -euo pipefail
+resources="$(cd "$(dirname "$0")/../Resources" && pwd)"
+app="$resources/app"
+cd "$app"
+exec bash "$app/bin/run" "$@"
+LAUNCHER
+chmod 755 "$app/Contents/MacOS/SurviveGame"
+
+echo "macOS app bundle ready: $app"

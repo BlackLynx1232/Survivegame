@@ -80,7 +80,7 @@ class TentSleepTest < Minitest::Test
       refute session.state.fetch('tents', []).first.fetch('occupied', false)
       assert_equal to, session.state.fetch('world_seconds')
       assert_operator session.state.fetch('ticks'), :>, before_ticks
-      assert_equal 'Вы проснулись утром.', session.state.fetch('message', '')
+      assert_equal 'Вы проснулись.', session.state.fetch('message', '')
       assert_equal 'Утро', session.clock.at(session.state.fetch('world_seconds'))[:part]
     end
   end
@@ -127,7 +127,8 @@ def test_rmb_places_and_opens_tent_and_lmb_picks_it_up
 end
 
   def test_worlds_menu_sleep_animation_darkens_clock_spins_and_blocks_input
-    with_session(totals: { 'tent' => 1 }) do |session, _world|
+    with_session(settings: { 'season' => 'Осень', 'month' => 'Сентябрь', 'start_time' => 'Ночь' },
+                 totals: { 'tent' => 1 }) do |session, _world|
       session.perform('place_tent:17:8')
       menu = WorldsMenu.new
       menu.instance_variable_set(:@width, 800)
@@ -229,5 +230,119 @@ end
     assert_includes sprites, 'tent'
     refute sprites.any? { |sprite| sprite.to_s.start_with?('player_') },
            'игрок внутри палатки не рисуется снаружи'
+  end
+
+  def test_tent_remembers_player_temperature_through_sleep
+    [12.5, -7.5].each do |temperature|
+      with_session(totals: { 'tent' => 1 }) do |session, _world|
+        session.perform('place_tent:17:8')
+        session.instance_variable_set(:@player_temperature, temperature)
+        ambient = session.send(:ambient_temperature)
+        refute_in_delta ambient, temperature, 1.0
+        # Температура запоминается в момент залезания в палатку.
+        session.perform('enter_tent:17:8')
+        assert_in_delta temperature, session.instance_variable_get(:@tent_temperature), 1e-6
+        from = session.state.fetch('world_seconds')
+        to = from + WorldClock::DAY_SECONDS
+        session.sleep_in_tent(17, 8, from, to)
+        assert_in_delta temperature, session.player_temperature, 1e-6,
+                        'сон не сбрасывает температуру игрока к утреннему воздуху'
+        assert_nil session.instance_variable_get(:@tent_temperature)
+      end
+    end
+  end
+
+  def test_sleep_screen_is_completely_black_without_world
+    assert_equal 1.0, WorldsMenu::SLEEP_DARKNESS
+    assert_equal [0, 0, 0], WorldsMenu::SLEEP_SHADE
+
+    menu = WorldsMenu.new
+    menu.instance_variable_set(:@width, 800)
+    menu.instance_variable_set(:@height, 600)
+    menu.instance_variable_set(:@screen, :game)
+    state = { 'seed' => 0, 'x' => 16, 'y' => 8, 'world_seconds' => 0, 'health' => 100,
+              'in_tent' => true, 'entities' => [], 'tents' => [{ 'x' => 17, 'y' => 8 }], 'drops' => [] }
+    menu.instance_variable_set(:@game_session, Struct.new(:state, :clock).new(state, WorldClock.new({})))
+    now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    menu.instance_variable_set(:@sleep, { tent: [17, 8], phase: :spinning, started_at: now,
+                                          from_seconds: 0, to_seconds: 240, display_seconds: 0,
+                                          fast_forwarded: true })
+    fills = []
+    menu.define_singleton_method(:fill_rectangle) do |x, y, width, height, shade, alpha|
+      fills << [x, y, width, height, shade, alpha]
+    end
+    menu.define_singleton_method(:draw_top_status) { |_| fills << [:top] }
+    menu.define_singleton_method(:draw_world_clocks) { |_| fills << [:clocks] }
+    menu.define_singleton_method(:draw_game_sprite) { |*| flunk 'мир не должен рисоваться во время сна' }
+    menu.define_singleton_method(:draw_disk) { |*| flunk 'мир не должен рисоваться во время сна' }
+    menu.send(:draw_game_screen)
+
+    fill = fills.find { |entry| entry.is_a?(Array) }
+    refute_nil fill
+    assert_equal [0, 0, 800, 600, [0, 0, 0], 1.0], fill, 'экран полностью чёрный без просветов'
+    assert_includes fills, [:top]
+    assert_includes fills, [:clocks]
+  end
+
+  def test_sleep_is_allowed_only_after_twenty_and_lasts_eight_hours
+    menu = WorldsMenu.new
+    menu.instance_variable_set(:@game_session, Struct.new(:clock).new(WorldClock.new({})))
+    before_20 = ((19.5 - 6) / 24.0 * WorldClock::DAY_SECONDS).round
+    at_20 = ((20.0 - 6) / 24.0 * WorldClock::DAY_SECONDS).round
+    night = ((3.0 - 6 + 24) / 24.0 * WorldClock::DAY_SECONDS).round
+    morning = 0
+    assert_in_delta 19.5, menu.send(:sleep_hour, before_20), 0.05
+    refute menu.send(:sleep_allowed_at?, before_20), 'в 19:30 спать ещё нельзя'
+    assert_in_delta 20.0, menu.send(:sleep_hour, at_20), 0.05
+    assert menu.send(:sleep_allowed_at?, at_20), 'после 20:00 спать можно'
+    assert_in_delta 3.0, menu.send(:sleep_hour, night), 0.05
+    assert menu.send(:sleep_allowed_at?, night), 'ночью спать можно'
+    assert_in_delta 6.0, menu.send(:sleep_hour, morning), 0.05
+    refute menu.send(:sleep_allowed_at?, morning), 'утром спать нельзя'
+    assert_equal 8, WorldsMenu::SLEEP_HOURS
+    assert_equal 80, menu.send(:sleep_end_seconds, at_20) - at_20, '8 игровых часов = 80 тиков'
+
+    with_session(settings: { 'season' => 'Осень', 'month' => 'Сентябрь', 'start_time' => 'Ночь' },
+                 totals: { 'tent' => 1 }) do |session, _world|
+      session.perform('place_tent:17:8')
+      menu = WorldsMenu.new
+      menu.instance_variable_set(:@width, 800)
+      menu.instance_variable_set(:@height, 600)
+      menu.instance_variable_set(:@screen, :game)
+      menu.instance_variable_set(:@game_session, session)
+      menu.define_singleton_method(:perform_game_action) { |action| session.perform(action) }
+      tent = session.state.fetch('tents', []).first
+      from = session.state.fetch('world_seconds')
+      assert menu.send(:sleep_allowed_at?, from), 'ночью можно лечь спать'
+      menu.send(:begin_sleep, tent)
+      sleep_state = menu.instance_variable_get(:@sleep)
+      refute_nil sleep_state
+      assert_equal 80, sleep_state[:to_seconds] - from, 'сон длится только 8 игровых часов'
+      menu.send(:update_sleep, sleep_state[:started_at] + WorldsMenu::SLEEP_DARKEN_DURATION + 0.01)
+      assert_equal from + 80, session.state.fetch('world_seconds')
+      elapsed_hours = (session.clock.hour_at(session.state.fetch('world_seconds')) - session.clock.hour_at(from)) % 24
+      assert_in_delta 8.0, elapsed_hours, 0.02
+    end
+  end
+
+  def test_sleep_denied_before_twenty_keeps_player_out_of_tent
+    with_session(settings: { 'season' => 'Осень', 'month' => 'Сентябрь', 'start_time' => 'Утро' },
+                 totals: { 'tent' => 1 }) do |session, _world|
+      session.perform('place_tent:17:8')
+      menu = WorldsMenu.new
+      menu.instance_variable_set(:@width, 800)
+      menu.instance_variable_set(:@height, 600)
+      menu.instance_variable_set(:@screen, :game)
+      menu.instance_variable_set(:@game_session, session)
+      menu.define_singleton_method(:perform_game_action) { |action| session.perform(action) }
+      tent = session.state.fetch('tents', []).first
+      refute menu.send(:sleep_allowed_at?, session.state.fetch('world_seconds')), 'утром спать нельзя'
+      menu.send(:begin_sleep, tent)
+      assert_nil menu.instance_variable_get(:@sleep), 'сон не начинается днём'
+      refute session.state.fetch('in_tent', false), 'игрок не забирается в палатку до 20:00'
+      locale = menu.instance_variable_get(:@locale)
+      assert_equal locale.translate('Спать можно только после 20:00.'),
+                   menu.instance_variable_get(:@hint_message)
+    end
   end
 end

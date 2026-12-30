@@ -152,6 +152,28 @@ fn prune_snow_tracks(game: &mut Game) {
     }
 }
 
+// Восстановление нескольких чанков из кэша может принести больше следов (или
+// опавших листьев), чем допустимо держать активными. Раньше проверка состояния
+// отклоняла такие сохранения («invalid snow state»), и игра переставала
+// принимать любые действия. Оставляем самые свежие записи.
+fn cap_snow_tracks(game: &mut Game) {
+    if game.snow_tracks.len() <= MAX_SNOW_TRACKS {
+        return;
+    }
+    game.snow_tracks.sort_by_key(|track| track.t);
+    let excess = game.snow_tracks.len() - MAX_SNOW_TRACKS;
+    game.snow_tracks.drain(0..excess);
+}
+
+fn cap_fallen_leaves(game: &mut Game) {
+    if game.fallen_leaves.len() <= MAX_FALLEN_LEAVES {
+        return;
+    }
+    game.fallen_leaves.sort_by_key(|leaf| leaf.born);
+    let excess = game.fallen_leaves.len() - MAX_FALLEN_LEAVES;
+    game.fallen_leaves.drain(0..excess);
+}
+
 fn update_snow_depth(game: &mut Game, climate: &ClimateContext) -> Result<(), String> {
     if !climate.snow_target.is_finite() || !(0.0..=1.0).contains(&climate.snow_target) {
         return Err("invalid snow target".into());
@@ -165,12 +187,12 @@ fn update_snow_depth(game: &mut Game, climate: &ClimateContext) -> Result<(), St
         let factor = if climate.rain { SNOW_RAIN_MELT_FACTOR } else { 1.0 };
         let melted = game.snow.depth - SNOW_MELT_RATE * ambient as f32 * factor;
         melted.max(0.0)
+    } else if climate.snowing {
+        // Без снегопада снег не появляется: покров растёт понемногу
+        // только во время снегопада.
+        (game.snow.depth + SNOW_FALL_ACCUMULATION).min(1.0)
     } else {
-        let mut value = game.snow.depth.max(climate.snow_target);
-        if climate.snowing {
-            value = (value + SNOW_FALL_ACCUMULATION).min(1.0);
-        }
-        value
+        game.snow.depth
     }
     .clamp(0.0, 1.0);
     Ok(())
@@ -1311,6 +1333,10 @@ fn generate_nearby(game: &mut Game) -> Result<(), String> {
         }
     }
     game.shoreline = shore;
+    // Кэш чанков мог добавить следы/листья сверх лимитов — подрезаем до
+    // валидного состояния, чтобы следующие действия не отклонялись.
+    cap_snow_tracks(game);
+    cap_fallen_leaves(game);
     assign_animal_ids(game)?;
     game.version = 2;
     Ok(())
@@ -2414,7 +2440,7 @@ fn apply_action(game: &mut Game, action: &str) -> Result<(), String> {
             fast_forward_sleep(game, steps);
             game.tents[index].occupied = false;
             game.in_tent = false;
-            game.message = "Вы проснулись утром.".into();
+            game.message = "Вы проснулись.".into();
         }
         _ if action.starts_with("light_fire:") || action.starts_with("cook_fire:") ||
              action.starts_with("take_fire:") || action.starts_with("douse_fire:") => {
@@ -2934,15 +2960,22 @@ mod tests {
         let mut game = initial_game(42).unwrap();
         game.entities.clear();
         game.hostiles.clear();
-        game.snow.depth = 0.5;
-        // Январь: снегопад поднимает глубину до сезонной цели и копит осадки.
+        // Январь: без снегопада снег не появляется, даже если сезонная цель выше.
+        game.snow.depth = 0.0;
         game.climate_context = Some(ClimateContext {
-            temperature: -10, ambient_temperature: -10, frozen: false, snow_target: 0.85, snowing: true,
+            temperature: -10, ambient_temperature: -10, frozen: false, snow_target: 0.85, snowing: false,
             ..ClimateContext::default()
         });
         action(&mut game, "tick").unwrap();
-        assert!(game.snow.depth >= 0.85 + SNOW_FALL_ACCUMULATION - 0.001);
-        assert!(game.snow.depth <= 0.86);
+        assert_eq!(game.snow.depth, 0.0, "без снегопада снег не появляется");
+        // Во время снегопада покров растёт понемногу, а не рывком до сезонной цели.
+        game.climate_context.as_mut().unwrap().snowing = true;
+        action(&mut game, "tick").unwrap();
+        assert!((game.snow.depth - SNOW_FALL_ACCUMULATION).abs() < 0.0001);
+        game.snow.depth = 0.5;
+        action(&mut game, "tick").unwrap();
+        assert!((game.snow.depth - (0.5 + SNOW_FALL_ACCUMULATION)).abs() < 0.0001);
+        assert!(game.snow.depth < 0.55, "за один тик снег накапливается по чуть-чуть");
         // Шаг игрока по снегу оставляет след (kind=0), моб — kind=1.
         game.snow.depth = 1.0;
         action(&mut game, "right").unwrap();
@@ -3024,6 +3057,68 @@ mod tests {
         action(&mut game, "tick").unwrap();
         assert_eq!(game.snow.depth, 0.0);
         assert!(game.snow_tracks.is_empty());
+    }
+
+    #[test]
+    fn restoring_cached_chunks_caps_snow_tracks_and_leaves() {
+        let mut game = initial_game(42).unwrap();
+        game.entities.clear();
+        game.hostiles.clear();
+        game.campfires.clear();
+        game.boats.clear();
+        game.chests.clear();
+        game.tents.clear();
+        game.snow.depth = 1.0;
+        game.ticks = 10;
+
+        // Игрок в чанке (2,1): активное окно — чанки x 0..=4, y -1..=3.
+        (game.x, game.y) = (23, 8);
+        generate_nearby(&mut game).unwrap();
+        game.entities.clear();
+        game.mining.clear();
+        let mut active_tracks = Vec::new();
+        for index in 0..350 {
+            let x = index % 40;
+            let y = -8 + index / 40;
+            active_tracks.push(SnowTrack { x, y, d: 0, k: 0, t: 0, o: ((x + y).rem_euclid(2)) as u8 });
+        }
+        game.snow_tracks = active_tracks;
+        let mut active_leaves = Vec::new();
+        for index in 0..150 {
+            let x = index % 40;
+            let y = -8 + index / 40;
+            active_leaves.push(FallenLeaf { x, y, color: AutumnColor::Yellow, born: 0 });
+        }
+        game.fallen_leaves = active_leaves;
+
+        // Соседний столбец чанков x=5 попадёт в окно при шаге вправо.
+        for cy in -1..=3 {
+            let mut chunk_tracks = Vec::new();
+            for local in 0..50 {
+                let x = 5 * CHUNK + local % CHUNK;
+                let y = cy * CHUNK + local / CHUNK;
+                chunk_tracks.push(SnowTrack { x, y, d: 1, k: 1, t: 5, o: 0 });
+            }
+            let mut chunk_leaves = Vec::new();
+            for local in 0..64 {
+                let x = 5 * CHUNK + local % CHUNK;
+                let y = cy * CHUNK + local / CHUNK;
+                chunk_leaves.push(FallenLeaf { x, y, color: AutumnColor::Red, born: 5 });
+            }
+            game.cached_chunks.push(encode_chunk((5, cy), &[], &[], &chunk_tracks, &chunk_leaves).unwrap());
+        }
+
+        // Игрок перешёл в чанк (3,1), но окно ещё старое: первое же действие
+        // восстановит чанки x=5, и следов/листьев станет больше лимита.
+        (game.x, game.y) = (24, 8);
+        action(&mut game, "inspect").unwrap();
+        assert_eq!(game.snow_tracks.len(), MAX_SNOW_TRACKS);
+        assert_eq!(game.fallen_leaves.len(), MAX_FALLEN_LEAVES);
+        assert_eq!(game.snow_tracks.iter().filter(|track| track.t == 5).count(), 250);
+        assert_eq!(game.fallen_leaves.iter().filter(|leaf| leaf.born == 5).count(), 320);
+        assert!(validate_metadata(&game).is_ok(), "восстановление чанков не должно ломать состояние");
+        // Следующее действие больше не отклоняется «invalid snow state».
+        action(&mut game, "inspect").unwrap();
     }
 
     #[test]
@@ -3143,7 +3238,7 @@ mod tests {
         assert!(!game.tents[0].occupied);
         assert_eq!(game.ticks, 240);
         assert_eq!(game.hunger, 94);
-        assert_eq!(game.message, "Вы проснулись утром.");
+        assert_eq!(game.message, "Вы проснулись.");
     }
 
     #[test]

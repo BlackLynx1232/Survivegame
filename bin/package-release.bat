@@ -49,7 +49,7 @@ for %%F in (README.md Gemfile Gemfile.lock Game.png Survive.png Survive-menu.png
   if exist "%ROOT%\%%F" copy /Y "%ROOT%\%%F" "%STAGE%\" >nul
 )
 for %%F in ("%ROOT%\README.*.md") do copy /Y "%%~fF" "%STAGE%\" >nul
-for %%F in (run run.bat build-rust-engine build-rust-engine.bat check-locales) do (
+for %%F in (run run.bat build-rust-engine build-rust-engine.bat check-locales build-vendor build-vendor.bat build-windows-launcher.bat launcher-windows.c build-macos-app build-macos-icon) do (
   if exist "%ROOT%\bin\%%F" copy /Y "%ROOT%\bin\%%F" "%STAGE%\bin\" >nul
 )
 for %%D in (src native shaders) do (
@@ -59,6 +59,19 @@ for %%F in (Cargo.toml Cargo.lock build.rs) do (
   if exist "%ROOT%\rust_engine\%%F" copy /Y "%ROOT%\rust_engine\%%F" "%STAGE%\rust_engine\" >nul
 )
 copy /Y "%ENGINE_SRC%" "%STAGE%\vendor\windows-%ARCH%\%ENGINE_NAME%" >nul
+
+rem Full Windows application launcher: SurviveGame.exe next to bin\run.bat.
+set "LAUNCHER=%STAGE%\SurviveGame.exe"
+if exist "%ROOT%\vendor\windows-%ARCH%\SurviveGame.exe" copy /Y "%ROOT%\vendor\windows-%ARCH%\SurviveGame.exe" "%LAUNCHER%" >nul
+if not exist "%LAUNCHER%" if exist "%ROOT%\bin\launcher-windows.c" (
+  where gcc >nul 2>nul
+  if not errorlevel 1 gcc -O2 -s -mwindows -o "%LAUNCHER%" "%ROOT%\bin\launcher-windows.c" >nul 2>nul
+)
+if not exist "%LAUNCHER%" if exist "%ROOT%\bin\launcher-windows.c" (
+  where cl >nul 2>nul
+  if not errorlevel 1 cl /nologo /O2 /Fe:"%LAUNCHER%" "%ROOT%\bin\launcher-windows.c" user32.lib /link /SUBSYSTEM:WINDOWS >nul 2>nul
+)
+if not exist "%LAUNCHER%" echo SurviveGame.exe launcher is missing; the package can still start via bin\run.bat
 
 set "GEMS_SRC="
 if defined BUNDLE_PATH if exist "%BUNDLE_PATH%\gems" set "GEMS_SRC=%BUNDLE_PATH%"

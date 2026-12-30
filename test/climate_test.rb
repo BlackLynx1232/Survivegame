@@ -11,10 +11,16 @@ class ClimateTest < Minitest::Test
   end
 
   def test_temperature_peaks_and_smooth_transition
-    # Зима осталась умеренной (около −11 °C), а лето — как в Саудовской Аравии:
-    # июль самый жаркий (около +50 °C), июнь и август — края лета (+40..45 °C).
-    assert_in_delta(-11, Climate.at(month(10, 0.5))[:temperature], 0.001)
-    assert_operator Climate.at(month(10, 0.5))[:temperature], :>, -15
+    # Зима падает до −20 °C в середине января, лето — как в Саудовской Аравии:
+    # июль самый жаркий (около +50 °C), июнь и август — края лета.
+    assert_in_delta(-20, Climate.at(month(10, 0.5))[:temperature], 0.001)
+    assert_operator Climate.at(month(10, 0.5))[:temperature], :<, -15, 'январь должен быть смертельно холодным'
+    # 1 декабря и конец февраля — классические около −5 °C, но после 1 декабря
+    # температура резко падает.
+    assert_in_delta(-5.29, Climate.at(month(9))[:temperature], 0.01)
+    assert_in_delta(-5.29, Climate.base_temperature_at(12.0), 0.01)
+    assert_in_delta(-5.3, Climate.at(month(11, 0.99))[:temperature], 0.2)
+    assert_operator Climate.at(month(10))[:temperature], :<, -15, 'после декабря резко холодает'
     assert_in_delta 50, Climate.at(month(4, 0.5))[:temperature], 0.001
     assert_operator Climate.at(month(4, 0.5))[:temperature], :>, Climate::OVERHEAT_TEMPERATURE,
                     'июль должен быть смертельно жарким'

@@ -528,6 +528,18 @@ fn renderer_set_night(
         .map_err(|error| Error::new(ruby.exception_runtime_error(), error))
 }
 
+fn renderer_set_vignette(
+    ruby: &Ruby,
+    red: f64,
+    green: f64,
+    blue: f64,
+    alpha: f64,
+    frost: bool,
+) -> Result<bool, Error> {
+    renderer::set_vignette_colors([red as f32, green as f32, blue as f32], alpha as f32, frost)
+        .map_err(|error| Error::new(ruby.exception_runtime_error(), error))
+}
+
 fn renderer_frame(ruby: &Ruby, scene: RString) -> Result<Option<RString>, Error> {
     let bytes = unsafe { scene.as_slice() };
     match renderer::frame_visit(bytes, |frame| ruby.str_from_slice(frame)) {
@@ -587,6 +599,7 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
     module.define_singleton_method("renderer_init", function!(renderer_init, 4))?;
     module.define_singleton_method("renderer_resize", function!(renderer_resize, 2))?;
     module.define_singleton_method("renderer_set_night", function!(renderer_set_night, 5))?;
+    module.define_singleton_method("renderer_set_vignette", function!(renderer_set_vignette, 5))?;
     module.define_singleton_method("renderer_frame", function!(renderer_frame, 1))?;
     module.define_singleton_method("renderer_frame_ptr", function!(renderer_frame_ptr, 1))?;
     module.define_singleton_method("renderer_dispose", function!(renderer_dispose, 0))?;

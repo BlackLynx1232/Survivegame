@@ -2,6 +2,8 @@
 
 class WorldClock
   DAY_SECONDS = 240
+  # Сутки в игре начинаются с утра (06:00), поэтому час суток = доля суток * 24 + 6.
+  DAY_START_HOUR = 6
   SEASONS = {
     'Весна' => %w[Март Апрель Май],
     'Лето' => %w[Июнь Июль Август],
@@ -25,6 +27,11 @@ class WorldClock
     weights = part_weights(start_day)
     fraction = weights.take(part).sum + weights[part] / 2.0
     start_day * DAY_SECONDS + (fraction * DAY_SECONDS).round
+  end
+
+  def hour_at(seconds)
+    fraction = (seconds.to_i % DAY_SECONDS).to_f / DAY_SECONDS
+    (fraction * 24.0 + DAY_START_HOUR) % 24.0
   end
 
   def at(seconds)

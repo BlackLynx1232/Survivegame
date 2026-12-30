@@ -21,9 +21,10 @@ const INSTANCE_BYTES: usize = INSTANCE_FLOATS * 4;
 const INITIAL_INSTANCE_CAPACITY: usize = 4096;
 const ATLAS_PADDING: u32 = 2;
 const MAX_INSTANCE_DIMENSION: u32 = 4096;
-// Uniform-блок экрана: size, night и до 8 источников света (vec4 каждый).
+// Uniform-блок экрана: size, night, до 8 источников света, рамка перегрева/замерзания
+// и признак замерзания (vec4 каждый).
 const MAX_LIGHTS: usize = 8;
-const SCREEN_BYTES: usize = 16 + 16 + MAX_LIGHTS * 16;
+const SCREEN_BYTES: usize = 16 + 16 + MAX_LIGHTS * 16 + 16 + 16;
 
 fn spirv_words(bytes: &[u8]) -> Vec<u32> {
     bytes
@@ -126,6 +127,13 @@ pub struct Renderer {
     screen_mapped: *mut u8,
     night: [f32; 4],
     lights: Vec<[f32; 4]>,
+    // Uniform экрана перезаписывается только когда меняются размеры окна,
+    // параметры ночного освещения или эффекта перегрева/замерзания.
+    screen_dirty: bool,
+    // Эффект перегрева/замерзания: rgb цвета рамки и сила 0..1.
+    vignette: [f32; 4],
+    // x — 1.0 для замерзания (шипы рамки ещё и сверху).
+    frost: [f32; 4],
 
     color_image: vk::Image,
     color_memory: vk::DeviceMemory,
@@ -257,6 +265,9 @@ impl Renderer {
         screen_mapped: ptr::null_mut(),
         night: [0.0; 4],
         lights: Vec::new(),
+        screen_dirty: false,
+        vignette: [0.0; 4],
+        frost: [0.0; 4],
         color_image: vk::Image::null(),
         color_memory: vk::DeviceMemory::null(),
         color_view: vk::ImageView::null(),
@@ -403,7 +414,8 @@ fn init_screen_buffer(&mut self) -> Result<(), String> {
 }
 
 // Пишет uniform-блок целиком: размер окна, параметры ночи и источники света.
-fn write_screen_uniforms(&self) {
+fn write_screen_uniforms(&mut self) {
+    self.screen_dirty = false;
     if self.screen_mapped.is_null() {
         return;
     }
@@ -416,6 +428,8 @@ fn write_screen_uniforms(&self) {
         let base = 8 + index * 4;
         values[base..base + 4].copy_from_slice(light);
     }
+    values[40..44].copy_from_slice(&self.vignette);
+    values[44..48].copy_from_slice(&self.frost);
     let bytes = unsafe { std::slice::from_raw_parts_mut(self.screen_mapped, SCREEN_BYTES) };
     for (index, value) in values.iter().enumerate() {
         bytes[index * 4..index * 4 + 4].copy_from_slice(&value.to_le_bytes());
@@ -424,18 +438,51 @@ fn write_screen_uniforms(&self) {
 
 // Ночное освещение для GPU: цвет ночи, сила затемнения и круги света
 // (x, y, радиус в пикселях экрана) — шейдер растворяет темноту вокруг них.
+// Повторная отправка тех же параметров ничего не делает: uniform остаётся
+// актуальным, пока свет действительно не изменится.
 pub fn set_night(&mut self, night: [f32; 3], darkness: f32, lights: &[[f32; 4]]) {
-    self.night = [
+    let incoming = [
         night[0].clamp(0.0, 1.0),
         night[1].clamp(0.0, 1.0),
         night[2].clamp(0.0, 1.0),
         darkness.clamp(0.0, 1.0),
     ];
+    let count = lights.len().min(MAX_LIGHTS);
+    let unchanged = self.night == incoming
+        && self.lights.len() == count
+        && self.lights.iter().zip(lights.iter()).all(|(current, light)| {
+            current[0] == light[0]
+                && current[1] == light[1]
+                && current[2] == light[2].max(1.0)
+        });
+    if unchanged {
+        return;
+    }
+    self.night = incoming;
     self.lights.clear();
     for light in lights.iter().take(MAX_LIGHTS) {
         self.lights.push([light[0], light[1], light[2].max(1.0), 0.0]);
     }
-    self.write_screen_uniforms();
+    self.screen_dirty = true;
+}
+
+// Эффект перегрева/замерзания рисуется в шейдере без геометрии на CPU:
+// цвет рамки (0..1), сила 0..1 и признак замерзания (шипы ещё и сверху).
+// Повторная отправка тех же значений uniform не переписывает.
+pub fn set_vignette(&mut self, color: [f32; 3], alpha: f32, frost: bool) {
+    let incoming = [
+        color[0].clamp(0.0, 1.0),
+        color[1].clamp(0.0, 1.0),
+        color[2].clamp(0.0, 1.0),
+        alpha.clamp(0.0, 1.0),
+    ];
+    let incoming_frost = [if frost { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0];
+    if self.vignette == incoming && self.frost == incoming_frost {
+        return;
+    }
+    self.vignette = incoming;
+    self.frost = incoming_frost;
+    self.screen_dirty = true;
 }
 
 fn init_render_pass(&mut self) -> Result<(), String> {
@@ -1054,7 +1101,9 @@ pub fn render_into(&mut self, scene: &[u8]) -> Result<(), String> {
         return Err("пустая сцена".to_owned());
     }
     self.ensure_instance_capacity(total)?;
-    self.write_screen_uniforms();
+    if self.screen_dirty {
+        self.write_screen_uniforms();
+    }
     self.write_instances(scene, ground_count, total);
 
     let device = self.device.as_ref().expect("device initialized");
@@ -1584,6 +1633,17 @@ pub fn set_night_colors(
     Ok(true)
 }
 
+// Параметры эффекта перегрева/замерзания для шейдера: цвет рамки (0..1),
+// сила 0..1 и признак замерзания (шипы рамки ещё и сверху).
+pub fn set_vignette_colors(color: [f32; 3], alpha: f32, frost: bool) -> Result<bool, String> {
+    let mut guard = global().lock().map_err(|_| "renderer mutex poisoned".to_owned())?;
+    let Some(renderer) = guard.as_mut() else {
+        return Ok(false);
+    };
+    renderer.set_vignette(color, alpha, frost);
+    Ok(true)
+}
+
 // Колбэк получает срез последнего отрендеренного кадра в памяти staging-буфера,
 // что позволяет скопировать пиксели в Ruby-строку без промежуточной Vec-копии.
 pub fn frame_visit<R>(scene: &[u8], visit: impl FnOnce(&[u8]) -> R) -> Result<Option<R>, String> {
@@ -1750,6 +1810,80 @@ mod tests {
         renderer.set_night([0.0, 0.0, 0.0], 0.0, &[]);
         let again = renderer.render(&scene(&ground, &[])).unwrap();
         assert_eq!(pixel(&again, 100, 5, 5), day_pixel);
+        renderer.dispose();
+    }
+
+    #[test]
+    fn night_uniform_is_only_rewritten_when_lighting_changes() {
+        if !Renderer::available() {
+            return;
+        }
+        let sprites = player_sprites();
+        let mut renderer = Renderer::create(100, 80, &ground_path(), &sprites).unwrap();
+        let ground = [quad(0.0, 0.0, 100.0, 80.0, [0.0, 0.0, 1.0, 1.0], [1.0; 4], 0.0)];
+        renderer.set_night([0.012, 0.024, 0.055], 0.96, &[[20.0, 40.0, 24.0, 0.0]]);
+        assert!(renderer.screen_dirty, "новый свет помечает uniform грязным");
+        let first = renderer.render(&scene(&ground, &[])).unwrap();
+        assert!(!renderer.screen_dirty, "uniform пишется один раз на кадр");
+        renderer.set_night([0.012, 0.024, 0.055], 0.96, &[[20.0, 40.0, 24.0, 0.0]]);
+        assert!(!renderer.screen_dirty, "те же параметры ночи не требуют перезаписи");
+        let second = renderer.render(&scene(&ground, &[])).unwrap();
+        assert_eq!(first, second, "стабильный свет даёт тот же кадр без мерцания");
+        renderer.set_night([0.012, 0.024, 0.055], 0.96, &[[26.0, 40.0, 24.0, 0.0]]);
+        assert!(renderer.screen_dirty, "смена света снова пишет uniform");
+        let moved = renderer.render(&scene(&ground, &[])).unwrap();
+        assert_ne!(pixel(&first, 100, 36, 40), pixel(&moved, 100, 36, 40));
+        renderer.dispose();
+    }
+
+    #[test]
+    fn vignette_effect_is_computed_on_gpu_and_reused_when_unchanged() {
+        if !Renderer::available() {
+            return;
+        }
+        let sprites = player_sprites();
+        let mut renderer = Renderer::create(200, 160, &ground_path(), &sprites).unwrap();
+        // Белый экран через белый тексель атласа — предсказуемые цвета пикселей.
+        let white = [quad(0.0, 0.0, 200.0, 160.0, [0.0; 4], [1.0; 4], 0.0)];
+        let scene_bytes = scene(&[], &white);
+        let day = renderer.render(&scene_bytes).unwrap();
+        assert_eq!(pixel(&day, 200, 100, 80), [255, 255, 255, 255]);
+
+        // Перегрев: тёплая рамка у краёв, центр не меняется.
+        renderer.set_vignette([246.0 / 255.0, 93.0 / 255.0, 29.0 / 255.0], 0.75, false);
+        assert!(renderer.screen_dirty, "новый эффект помечает uniform грязным");
+        let hot = renderer.render(&scene_bytes).unwrap();
+        assert!(!renderer.screen_dirty, "uniform пишется один раз на кадр");
+        let edge = pixel(&hot, 200, 2, 80);
+        assert!(edge[0] >= 250, "край окрашен в тёплый цвет: {edge:?}");
+        assert!(edge[1] < 230 && edge[2] < 210, "край тёплый, не белый: {edge:?}");
+        assert_eq!(pixel(&hot, 200, 100, 80), [255, 255, 255, 255], "центр экрана не затронут");
+        let bottom = pixel(&hot, 200, 16, 158);
+        assert!(bottom[1] < 200, "у нижнего края есть зубчатые шипы: {bottom:?}");
+
+        // Замерзание: тот же эффект холодного цвета и шипы ещё и сверху.
+        let cold_color = [171.0 / 255.0, 222.0 / 255.0, 247.0 / 255.0];
+        renderer.set_vignette(cold_color, 0.75, false);
+        let cold = renderer.render(&scene_bytes).unwrap();
+        renderer.set_vignette(cold_color, 0.75, true);
+        assert!(renderer.screen_dirty, "признак замерзания меняет uniform");
+        let frost = renderer.render(&scene_bytes).unwrap();
+        let top_cold = pixel(&cold, 200, 16, 4);
+        let top_frost = pixel(&frost, 200, 16, 4);
+        assert_ne!(top_cold, top_frost, "при замерзании сверху появляются шипы");
+        let cold_edge = pixel(&cold, 200, 2, 80);
+        assert!(cold_edge[2] > cold_edge[0], "холодная рамка голубая: {cold_edge:?}");
+
+        // Те же параметры эффекта не требуют перезаписи uniform.
+        renderer.set_vignette(cold_color, 0.75, true);
+        assert!(!renderer.screen_dirty, "повторный эффект не гоняет uniform");
+
+        // Отключение эффекта возвращает исходную картинку.
+        renderer.set_vignette([0.0; 3], 0.0, false);
+        assert!(renderer.screen_dirty);
+        let again = renderer.render(&scene_bytes).unwrap();
+        assert_eq!(pixel(&again, 200, 2, 80), [255, 255, 255, 255]);
+        assert_eq!(pixel(&again, 200, 100, 80), [255, 255, 255, 255]);
         renderer.dispose();
     }
 

@@ -4,10 +4,10 @@ module Climate
   MONTHS = %w[Март Апрель Май Июнь Июль Август Сентябрь Октябрь Ноябрь Декабрь Январь Февраль].freeze
   SEASONS = %w[Весна Лето Осень Зима].freeze
 
-  # Умеренный климат воронежского типа: морозная зима (около −11 °C),
-  # тёплая дождливая весна, ветреная сухая осень. Лето — как в Саудовской
-  # Аравии: май и сентябрь остаются классическими (+22 °C), а июнь–август
-  # раскаляются до +50 °C (см. SUMMER_* ниже).
+  # Умеренный климат воронежского типа, но с экстремальными сезонами:
+  # зима падает до −20 °C к середине января (начало декабря и конец февраля
+  # остаются около −5 °C), лето — как в Саудовской Аравии (+50 °C в середине
+  # июля), май и сентябрь — классические умеренные (+22 °C).
   MEAN_TEMPERATURE = 8.5
   TEMPERATURE_AMPLITUDE = 19.5
   TEMPERATURE_PEAK_POSITION = 4.5
@@ -45,6 +45,11 @@ module Climate
   SUMMER_PEAK_TEMPERATURE = 50.0       # середина июля — самый ад
   SUMMER_EDGE_RAMP = 0.05              # полдня в конце мая на подъём до +25 °C
 
+  # Зимняя стужа: 1 декабря и конец февраля остаются классическими (около −5 °C,
+  # базовая кривая), а к середине января воздух падает до −20 °C — резко,
+  # как летний зной, но в минус.
+  WINTER_MIN_TEMPERATURE = -20.0
+
   # Снежный покров: в ноябре ложится только после первых морозов, в декабре
   # уже лежит и растёт к январю, в феврале держится максимум, в марте–апреле
   # активно тает, в мае исчезает.
@@ -72,6 +77,8 @@ module Climate
     elsif position >= rise_start && position < 3.0
       blend(base_temperature_at(rise_start), SUMMER_START_TEMPERATURE,
             smoothstep((position - rise_start) / SUMMER_EDGE_RAMP))
+    elsif position >= 9.0
+      winter_temperature(position)
     else
       base_temperature_at(position)
     end
@@ -90,6 +97,15 @@ module Climate
     span = SUMMER_START_TEMPERATURE + (finish - SUMMER_START_TEMPERATURE) * fraction
     middle = SUMMER_START_TEMPERATURE + (finish - SUMMER_START_TEMPERATURE) * 0.5
     span + (SUMMER_PEAK_TEMPERATURE - middle) * Math.sin(Math::PI * fraction)
+  end
+
+  # Декабрь–февраль: от классических −5 °C 1 декабря быстро вниз к −20 °C
+  # в середине января и обратно к −5 °C к концу февраля (базовая кривая).
+  def winter_temperature(position)
+    fraction = (position - 9.0) / 3.0
+    edge = base_temperature_at(9.0)
+    span = edge + (base_temperature_at(12.0) - edge) * fraction
+    span + (WINTER_MIN_TEMPERATURE - edge) * Math.sin(Math::PI * fraction)
   end
 
   def blend(from, to, fraction)

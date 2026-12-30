@@ -316,6 +316,7 @@
   "Палатка": "Tent",
   "Палатка собрана.": "Tent packed up.",
   "Вы забрались в палатку.": "You climbed into the tent.",
-  "Вы проснулись утром.": "You woke up in the morning.",
+  "Вы проснулись.": "You woke up.",
+  "Спать можно только после 20:00.": "You can only sleep after 20:00.",
   "Z — зум, колесо мыши — приближение и отдаление.": "Z — zoom, mouse wheel zooms in and out."
 }
