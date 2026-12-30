@@ -67,6 +67,7 @@ bin\package-release.bat            # Windows
 - `dist/SurviveGame-windows-<arch>/` と `.zip`（Windows）
 - **デスクトップアプリ**：`SurviveGame`（Linux）、`SurviveGame.exe`（Windows）、`SurviveGame.app`（macOS バンドル：`Info.plist`、`AppIcon.icns`、`Contents/MacOS/SurviveGame`）。
 - **ベンダー引擎**：`vendor/<os>-<arch>/` に Linux・Windows・macOS 用のビルド済みエンジンを配置。`bin/build-vendor`（Windows は `bin\build-vendor.bat`）で現在の OS 向けに更新し、CI `.github/workflows/vendor.yml` が全プラットフォームのエンジンとアプリを構築します。
+- **Linux 上での Windows 版ビルド**：`bash bin/package-release-windows` が `dist/SurviveGame-windows-x86_64/` をクロスビルドし（同梱の `vendor/windows-x86_64/survive_engine.dll`、`SurviveGame.exe`、ポータブル Windows Ruby 3.3、Windows 用 gem）、`bash bin/run-wine` で Wine 経由で起動できます。
 
 パッケージにはアプリ（`lib`、`assets`、`locales`、`bin`、テスト、README、Gemfile）、Rust ソース、プラットフォーム用ビルド済みエンジン（`vendor/<os>-<arch>/`）、Ruby gem バンドル（`vendor/gems/`）が入ります。`.idea`、`.dsh`、`.vscode`、`.gigacode`、`.run` や `rust_engine/target` は含まれず、スクリプトは開発者のホームディレクトリパスが残っていないことを検査します。展開後は任意の場所で `bash bin/run`（または `bin\run.bat`）を実行できます。
 

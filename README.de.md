@@ -67,6 +67,7 @@ Ergebnis:
 - `dist/SurviveGame-windows-<arch>/` und `.zip` (Windows).
 - **Desktop-Anwendungen**: `SurviveGame` (Linux), `SurviveGame.exe` (Windows), `SurviveGame.app` (macOS-Bundle mit `Info.plist`, `AppIcon.icns` und `Contents/MacOS/SurviveGame`).
 - **Vendor-Engines**: `vendor/<os>-<arch>/` enthält vorgebaute Engines für Linux, Windows und macOS; `bin/build-vendor` (`bin\build-vendor.bat` unter Windows) erneuert die Engine des aktuellen Systems, und die CI `.github/workflows/vendor.yml` baut Engines und Apps für alle Plattformen.
+- **Windows-Build unter Linux**: `bash bin/package-release-windows` baut `dist/SurviveGame-windows-x86_64/` (vorgebaute `vendor/windows-x86_64/survive_engine.dll`, `SurviveGame.exe`, portables Windows-Ruby 3.3 und Windows-Gems) und `bash bin/run-wine` startet es über Wine.
 
 Enthalten sind App (`lib`, `assets`, `locales`, `bin`, Tests, README, Gemfile), Rust-Quellen, vorgebaute Engine in `vendor/<os>-<arch>/` und Ruby-Gems in `vendor/gems/`. IDE-/Werkzeugordner (`.idea`, `.dsh`, `.vscode`, `.gigacode`, `.run`) und `rust_engine/target` fehlen; das Skript entfernt Pfade aus nativen Erweiterungen und bricht ab, wenn Entwickler-Home-Pfade übrig bleiben. Nach dem Entpacken an beliebiger Stelle `bash bin/run` (oder `bin\run.bat`) starten.
 

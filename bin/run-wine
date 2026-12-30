@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Запуск Windows-сборки игры на Linux через Wine.
+# Сначала соберите пакет: bash bin/package-release-windows
+set -euo pipefail
+
+project_root="$(cd "$(dirname "$0")/.." && pwd)"
+package="${1:-$project_root/dist/SurviveGame-windows-x86_64}"
+if [[ ! -d "$package" ]]; then
+  echo "Windows package not found: $package" >&2
+  echo "Build it first: bash bin/package-release-windows" >&2
+  exit 1
+fi
+exe="$package/SurviveGame.exe"
+if [[ ! -f "$exe" ]]; then
+  echo "Launcher not found: $exe" >&2
+  exit 1
+fi
+if ! command -v wine >/dev/null 2>&1; then
+  echo "wine not found: install Wine (for example: sudo apt install wine)" >&2
+  exit 1
+fi
+
+export WINEPREFIX="${WINEPREFIX:-$HOME/.wine-survive}"
+export WINEDEBUG="${WINEDEBUG:--all}"
+exec wine "$exe" "$@"

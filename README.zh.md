@@ -67,6 +67,7 @@ bin\package-release.bat            # Windows
 - `dist/SurviveGame-windows-<arch>/` 与 `.zip`（Windows）。
 - **桌面应用**：`SurviveGame`（Linux）、`SurviveGame.exe`（Windows）、`SurviveGame.app`（macOS 应用包，含 `Info.plist`、`AppIcon.icns` 和 `Contents/MacOS/SurviveGame`）。
 - **引擎随包**：`vendor/<os>-<arch>/` 存放 Linux、Windows 和 macOS 的预构建引擎；`bin/build-vendor`（Windows 为 `bin\build-vendor.bat`）更新当前系统引擎，CI `.github/workflows/vendor.yml` 构建所有平台的引擎与桌面应用。
+- **在 Linux 上构建 Windows 版**：`bash bin/package-release-windows` 交叉构建 `dist/SurviveGame-windows-x86_64/`（预构建的 `vendor/windows-x86_64/survive_engine.dll`、`SurviveGame.exe`、便携式 Windows Ruby 3.3 和 Windows gem），`bash bin/run-wine` 通过 Wine 启动。
 
 包内只包含应用（`lib`、`assets`、`locales`、`bin`、测试、README、Gemfile）、Rust 源码、对应平台的预编译引擎（`vendor/<os>-<arch>/`）和 Ruby gem 包（`vendor/gems/`）。不会包含 `.idea`、`.dsh`、`.vscode`、`.gigacode`、`.run` 或 `rust_engine/target`；脚本会剥离本地路径并检查包内不含开发者主目录路径。解压到任意位置后运行 `bash bin/run` 或 `bin\run.bat`。
 

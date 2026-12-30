@@ -67,6 +67,7 @@ bin\package-release.bat            # Windows
 - `dist/SurviveGame-windows-<arch>/` و`.zip` (Windows).
 - **تطبيقات سطح المكتب**: `SurviveGame` (Linux) و`SurviveGame.exe` (Windows) و`SurviveGame.app` (حزمة macOS مع `Info.plist` و`AppIcon.icns` و`Contents/MacOS/SurviveGame`).
 - **محركات vendor**: يحتوي `vendor/<os>-<arch>/` على المحركات المبنية مسبقًا لأنظمة Linux وWindows وmacOS؛ ويُحدّث `bin/build-vendor` (`bin\build-vendor.bat` في Windows) محرك النظام الحالي، ويبني CI في `.github/workflows/vendor.yml` المحركات والتطبيقات لكل المنصات.
+- **بناء نسخة Windows على Linux**: يقوم `bash bin/package-release-windows` ببناء `dist/SurviveGame-windows-x86_64/` (المحرك الجاهز `vendor/windows-x86_64/survive_engine.dll` و`SurviveGame.exe` وRuby 3.3 المحمول لنظام Windows وحزم Windows)، ويشغّلها `bash bin/run-wine` عبر Wine.
 
 تحتوي الحزمة على التطبيق (`lib` و`assets` و`locales` و`bin` والاختبارات وREADME وGemfile) ومصادر Rust والمحرك المُبنى مسبقًا في `vendor/<os>-<arch>/` وحزم Ruby في `vendor/gems/`. تُستثنى مجلدات IDE (`.idea` و`.dsh` و`.vscode` و`.gigacode` و`.run`) و`rust_engine/target`؛ ينظّف السكربت الإضافات الأصلية ويفشل إذا بقيت مسارات من مجلد المنزل للمطوّر. بعد فك الضغط في أي مكان شغّل `bash bin/run` أو `bin\run.bat`.
 

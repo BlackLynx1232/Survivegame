@@ -67,6 +67,7 @@ Resultado:
 - `dist/SurviveGame-windows-<arch>/` y `.zip` (Windows).
 - **Aplicaciones de escritorio**: `SurviveGame` (Linux), `SurviveGame.exe` (Windows), `SurviveGame.app` (paquete macOS con `Info.plist`, `AppIcon.icns` y `Contents/MacOS/SurviveGame`).
 - **Motores vendorizados**: `vendor/<os>-<arch>/` guarda los motores precompilados para Linux, Windows y macOS; `bin/build-vendor` (`bin\build-vendor.bat` en Windows) actualiza el motor del sistema actual y la CI `.github/workflows/vendor.yml` compila motores y aplicaciones para todas las plataformas.
+- **Versión Windows en Linux**: `bash bin/package-release-windows` compila `dist/SurviveGame-windows-x86_64/` (motor precompilado `vendor/windows-x86_64/survive_engine.dll`, `SurviveGame.exe`, Ruby 3.3 portátil para Windows y gems de Windows), y `bash bin/run-wine` lo ejecuta mediante Wine.
 
 El paquete incluye la aplicación (`lib`, `assets`, `locales`, `bin`, tests, README, Gemfile), fuentes Rust, motor precompilado en `vendor/<os>-<arch>/` y gemas Ruby en `vendor/gems/`. Se excluyen carpetas de IDE (`.idea`, `.dsh`, `.vscode`, `.gigacode`, `.run`) y `rust_engine/target`; el script limpia las extensiones nativas y falla si queda alguna ruta del directorio personal del desarrollador. Descomprímelo en cualquier lugar y ejecuta `bash bin/run` (o `bin\run.bat`).
 

@@ -67,6 +67,7 @@ bin\package-release.bat            # Windows
 - `dist/SurviveGame-windows-<arch>/` 및 `.zip`(Windows)
 - **데스크톱 앱**: `SurviveGame`(Linux), `SurviveGame.exe`(Windows), `SurviveGame.app`(macOS 번들: `Info.plist`, `AppIcon.icns`, `Contents/MacOS/SurviveGame`).
 - **벤더 엔진**: `vendor/<os>-<arch>/`에 Linux·Windows·macOS용 사전 빌드 엔진이 있습니다. `bin/build-vendor`(Windows는 `bin\build-vendor.bat`)로 현재 OS 엔진을 갱신하며, CI `.github/workflows/vendor.yml`이 모든 플랫폼의 엔진과 앱을 빌드합니다.
+- **Linux에서 Windows 빌드**: `bash bin/package-release-windows`가 `dist/SurviveGame-windows-x86_64/`를 크로스 빌드하고(사전 빌드된 `vendor/windows-x86_64/survive_engine.dll`, `SurviveGame.exe`, 포터블 Windows Ruby 3.3, Windows gem), `bash bin/run-wine`으로 Wine을 통해 실행합니다.
 
 패키지에는 앱(`lib`, `assets`, `locales`, `bin`, 테스트, README, Gemfile), Rust 소스, 플랫폼용 사전 빌드 엔진(`vendor/<os>-<arch>/`), Ruby gem 번들(`vendor/gems/`)이 포함됩니다. `.idea`, `.dsh`, `.vscode`, `.gigacode`, `.run` 폴더와 `rust_engine/target`은 제외되며, 스크립트는 네이티브 확장을 정리하고 개발자 홈 디렉터리 경로가 남아 있으면 실패합니다. 압축을 풀고 `bash bin/run`(또는 `bin\run.bat`)을 실행하세요.
 

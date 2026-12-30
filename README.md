@@ -90,6 +90,7 @@ Output:
 - `dist/SurviveGame-windows-<arch>/` and `.zip` (Windows)
 - **Desktop apps**: `SurviveGame` (Linux), `SurviveGame.exe` (Windows), `SurviveGame.app` (macOS bundle with `Info.plist`, `AppIcon.icns` and `Contents/MacOS/SurviveGame`).
 - **Vendor engines**: `vendor/<os>-<arch>/` stores prebuilt engines for Linux, Windows and macOS; `bin/build-vendor` (`bin\build-vendor.bat` on Windows) refreshes the engine for the current OS, and the `.github/workflows/vendor.yml` CI builds vendor libraries and desktop apps for all platforms.
+- **Windows build on Linux**: `bash bin/package-release-windows` cross-builds `dist/SurviveGame-windows-x86_64/` (with the prebuilt `vendor/windows-x86_64/survive_engine.dll`, `SurviveGame.exe`, portable Windows Ruby 3.3 and Windows gems), and `bash bin/run-wine` launches it through Wine.
 
 The package includes the application (`lib`, `assets`, `locales`, `bin`,
 tests, README, Gemfile), Rust engine sources, a prebuilt engine in

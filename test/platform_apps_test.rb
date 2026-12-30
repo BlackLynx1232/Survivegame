@@ -57,6 +57,33 @@ class PlatformAppsTest < Minitest::Test
     assert_includes types, 'ic09'
   end
 
+  def test_windows_engine_library_is_prebuilt_pe_dll
+    dll = File.join(ROOT, 'vendor', 'windows-x86_64', 'survive_engine.dll')
+    assert File.file?(dll), 'нет предсобранного движка для Windows'
+    assert_equal 0x8664, pe_machine(dll), 'survive_engine.dll должен быть x86_64'
+    assert_includes File.binread(dll), 'Init_survive_engine'
+    assert_operator File.size(dll), :>, 1_000_000
+  end
+
+  def test_windows_cross_packaging_and_wine_launcher_are_wired
+    package = File.join(ROOT, 'bin', 'package-release-windows')
+    wine_launcher = File.join(ROOT, 'bin', 'run-wine')
+    assert File.executable?(package), 'bin/package-release-windows должен быть исполняемым'
+    assert File.executable?(wine_launcher), 'bin/run-wine должен быть исполняемым'
+    package_source = File.read(package, encoding: 'UTF-8')
+    assert_includes package_source, 'survive_engine.dll'
+    assert_includes package_source, 'runtime/ruby'
+    assert_includes package_source, 'vendor/gems'
+    assert_includes package_source, 'sqlite3-2.10.2-x64-mingw-ucrt'
+    wine_source = File.read(wine_launcher, encoding: 'UTF-8')
+    assert_includes wine_source, 'SurviveGame-windows-x86_64'
+    assert_includes wine_source, 'wine'
+    run_bat = File.read(File.join(ROOT, 'bin', 'run.bat'), encoding: 'UTF-8')
+    assert_includes run_bat, 'runtime\\ruby\\bin\\ruby.exe'
+    engine_loader = File.read(File.join(ROOT, 'lib', 'survive_engine.rb'), encoding: 'UTF-8')
+    assert_includes engine_loader, ".sub(/\\.dll\\z/i, '.so')"
+  end
+
   def test_macos_app_bundle_builder_creates_complete_application
     Dir.mktmpdir do |dir|
       game = File.join(dir, 'game')

@@ -67,6 +67,7 @@ bin\package-release.bat            # Windows
 - `dist/SurviveGame-windows-<arch>/` и `.zip` (Windows).
 - **Приложения**: `SurviveGame` (Linux), `SurviveGame.exe` (Windows), `SurviveGame.app` (macOS-бандл с `Info.plist`, `AppIcon.icns` и `Contents/MacOS/SurviveGame`).
 - **Вендор движков**: в `vendor/<os>-<arch>/` лежат готовые движки для Linux, Windows и macOS; `bin/build-vendor` (`bin\build-vendor.bat` в Windows) обновляет движок текущей ОС, а CI `.github/workflows/vendor.yml` собирает вендор и приложения для всех платформ.
+- **Windows-сборка на Linux**: `bash bin/package-release-windows` кросс-собирает `dist/SurviveGame-windows-x86_64/` (предсобранный `vendor/windows-x86_64/survive_engine.dll`, `SurviveGame.exe`, портативный Windows Ruby 3.3 и Windows-гемы), а `bash bin/run-wine` запускает её через Wine.
 
 В пакет входят приложение (`lib`, `assets`, `locales`, `bin`, тесты, README, Gemfile), исходники движка, готовый движок в `vendor/<os>-<arch>/` и гемы в `vendor/gems/`. Служебные папки IDE (`.idea`, `.dsh`, `.vscode`, `.gigacode`, `.run`) и `rust_engine/target` исключаются; скрипт очищает нативные расширения и проверяет отсутствие путей домашнего каталога разработчика. После распаковки в любое место достаточно `bash bin/run` / `bin\run.bat`.
 

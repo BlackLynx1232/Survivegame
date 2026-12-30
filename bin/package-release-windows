@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+# Кросс-сборка переносимого Windows-пакета на Linux (и запуск через Wine):
+#   dist/SurviveGame-windows-x86_64/        — готовая папка с SurviveGame.exe
+#   dist/SurviveGame-windows-x86_64.zip     — архив
+# Использует заранее собранный движок vendor/windows-x86_64/survive_engine.dll,
+# лаунчер SurviveGame.exe, портативный Windows Ruby 3.3 и Windows-гемы
+# (sqlite3 x64-mingw-ucrt + чистые Ruby-гемы), поэтому игра запускается без
+# установленного Ruby и без установки Windows — в том числе через Wine.
+set -euo pipefail
+
+project_root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$project_root"
+
+output_root="${1:-$project_root/dist}"
+arch="${SURVIVE_TARGET_ARCH:-x86_64}"
+app_name="SurviveGame-windows-${arch}"
+stage="$output_root/$app_name"
+cache_root="${SURVIVE_WINBUILD_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/survive/winbuild}"
+ruby_version="3.3.14"
+ruby_release="RubyInstaller-3.3.14-1"
+ruby_archive="rubyinstaller-3.3.14-1-x64.7z"
+ruby_url="https://github.com/oneclick/rubyinstaller2/releases/download/${ruby_release}/${ruby_archive}"
+ruby_dir="${SURVIVE_WINRUBY:-$cache_root/rubyinstaller-3.3.14-1-x64}"
+sqlite_gem="sqlite3-2.10.2-x64-mingw-ucrt.gem"
+sqlite_url="https://rubygems.org/downloads/${sqlite_gem}"
+
+extract_7z() {
+  local archive="$1" target="$2"
+  for tool in 7z 7za 7zr; do
+    if command -v "$tool" >/dev/null 2>&1; then
+      "$tool" x -y "-o$target" "$archive" >/dev/null
+      return 0
+    fi
+  done
+  echo "7z/7za/7zr not found: install p7zip to extract $archive" >&2
+  return 1
+}
+
+mkdir -p "$cache_root"
+
+# 1. Портативный Windows Ruby 3.3 (Runtime + stdlib + default gems).
+if [[ ! -f "$ruby_dir/bin/ruby.exe" ]]; then
+  if [[ ! -f "$cache_root/$ruby_archive" ]]; then
+    echo "Downloading Windows Ruby $ruby_version: $ruby_url"
+    curl -fL -o "$cache_root/$ruby_archive" "$ruby_url"
+  fi
+  rm -rf "$cache_root/ruby-extract"
+  mkdir -p "$cache_root/ruby-extract"
+  extract_7z "$cache_root/$ruby_archive" "$cache_root/ruby-extract"
+  rm -rf "$ruby_dir"
+  mv "$cache_root/ruby-extract/rubyinstaller-${ruby_version}-1-x64" "$ruby_dir"
+  rm -rf "$cache_root/ruby-extract"
+fi
+
+# 2. Движок и лаунчер для Windows.
+vendor_dir="$project_root/vendor/windows-x86_64"
+engine_dll="$vendor_dir/survive_engine.dll"
+launcher="$vendor_dir/SurviveGame.exe"
+[[ -f "$engine_dll" ]] || { echo "Windows engine not found: $engine_dll" >&2; exit 1; }
+[[ -f "$launcher" ]] || { echo "Windows launcher not found: $launcher" >&2; exit 1; }
+
+# 3. Набор Ruby-гемов из Linux-сборки (тот же Gemfile.lock) + Windows sqlite3.
+linux_gems="$output_root/SurviveGame-linux-x86_64/vendor/gems"
+if [[ ! -d "$linux_gems/gems" || ! -d "$linux_gems/specifications" ]]; then
+  echo "Linux package is required as the gem source; building it first..."
+  bash "$project_root/bin/package-release" >/dev/null
+fi
+if [[ ! -f "$cache_root/$sqlite_gem" ]]; then
+  echo "Downloading Windows sqlite3 gem: $sqlite_url"
+  curl -fL -o "$cache_root/$sqlite_gem" "$sqlite_url"
+fi
+
+rm -rf "$stage"
+mkdir -p "$stage"
+
+# 4. Файлы приложения.
+for item in lib assets locales test bin README.md Gemfile Gemfile.lock \
+            Game.png Survive.png Survive-menu.png Survive-small.png; do
+  [[ -e "$item" ]] || continue
+  cp -a "$item" "$stage/"
+done
+for item in README.*.md; do
+  [[ -f "$item" ]] || continue
+  cp -a "$item" "$stage/"
+done
+rm -f "$stage/bin/package-release" "$stage/bin/package-release.bat"
+chmod 755 "$stage/bin/run" 2>/dev/null || true
+
+# 5. Исходники движка и готовая Windows-сборка.
+mkdir -p "$stage/rust_engine"
+for item in Cargo.toml Cargo.lock build.rs src native shaders; do
+  [[ -e "rust_engine/$item" ]] || continue
+  cp -a "rust_engine/$item" "$stage/rust_engine/"
+done
+mkdir -p "$stage/vendor/windows-${arch}"
+cp -a "$engine_dll" "$stage/vendor/windows-${arch}/survive_engine.dll"
+# На Windows Ruby загружает расширения с DLEXT=.so (это тот же PE DLL).
+cp -a "$engine_dll" "$stage/vendor/windows-${arch}/survive_engine.so"
+cp -a "$launcher" "$stage/vendor/windows-${arch}/SurviveGame.exe"
+cp -a "$launcher" "$stage/SurviveGame.exe"
+
+# 6. Переносимые гемы: чистые Ruby-гемы + Windows sqlite3 (native .so).
+mkdir -p "$stage/vendor/gems/gems" "$stage/vendor/gems/specifications"
+for gem_dir in "$linux_gems/gems"/*; do
+  name="$(basename "$gem_dir")"
+  case "$name" in
+    *-x86_64-linux*|*-linux-*|bigdecimal-*|sqlite3-*) continue ;;
+  esac
+  cp -a "$gem_dir" "$stage/vendor/gems/gems/"
+done
+for spec in "$linux_gems/specifications"/*.gemspec; do
+  name="$(basename "$spec")"
+  case "$name" in
+    bigdecimal-*|sqlite3-*|*-x86_64-linux*) continue ;;
+  esac
+  cp -a "$spec" "$stage/vendor/gems/specifications/"
+done
+sqlite_work="$cache_root/sqlite3-unpack"
+rm -rf "$sqlite_work"
+mkdir -p "$sqlite_work"
+tar -xf "$cache_root/$sqlite_gem" -C "$sqlite_work"
+sqlite_gem_dir="$stage/vendor/gems/gems/sqlite3-2.10.2-x64-mingw-ucrt"
+mkdir -p "$sqlite_gem_dir"
+tar -xzf "$sqlite_work/data.tar.gz" -C "$sqlite_gem_dir"
+/usr/bin/ruby -rzlib -rrubygems -e '
+  work = ARGV[0]
+  out = ARGV[1]
+  yaml = Zlib::GzipReader.open(File.join(work, "metadata.gz")) { |file| file.read }
+  spec = Gem::Specification.from_yaml(yaml)
+  File.write(out, spec.to_ruby)
+' "$sqlite_work" "$stage/vendor/gems/specifications/sqlite3-2.10.2-x64-mingw-ucrt.gemspec"
+rm -rf "$sqlite_work"
+
+# 7. Портативный Windows Ruby внутрь пакета (bin + lib/ruby, без документации).
+mkdir -p "$stage/runtime/ruby/lib"
+cp -a "$ruby_dir/bin" "$stage/runtime/ruby/bin"
+cp -a "$ruby_dir/lib/ruby" "$stage/runtime/ruby/lib/ruby"
+cp -a "$ruby_dir/LICENSE.txt" "$stage/runtime/ruby/" 2>/dev/null || true
+rm -rf "$stage/runtime/ruby/lib/ruby/gems/3.3.0/cache" \
+       "$stage/runtime/ruby/lib/ruby/gems/3.3.0/doc" \
+       "$stage/runtime/ruby/lib/ruby/gems/3.3.0/build_info"
+
+# 8. Никаких путей домашнего каталога разработчика внутри пакета.
+if [[ -n "${HOME:-}" && "$HOME" != "/" ]]; then
+  {
+    grep -rIlF --exclude='*.dll' --exclude='*.so' --exclude='*.exe' --exclude='*.png' \
+      --exclude='*.wav' --exclude='*.jpg' "$HOME" "$stage" 2>/dev/null || true
+  } | while IFS= read -r file; do
+    sed -i "s|$HOME|/portable|g" "$file"
+  done
+fi
+
+archive="$output_root/${app_name}.zip"
+rm -f "$archive"
+if command -v zip >/dev/null 2>&1; then
+  (cd "$output_root" && zip -qr "${app_name}.zip" "$app_name")
+fi
+
+echo "Windows package ready:"
+echo "  folder: $stage"
+echo "  launcher: $stage/SurviveGame.exe"
+[[ -f "$archive" ]] && echo "  zip: $archive"
+du -sh "$stage" "${archive:-$stage}"
+echo "Run on Linux via Wine: bash bin/run-wine"
