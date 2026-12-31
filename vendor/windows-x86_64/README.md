@@ -18,9 +18,10 @@ bin\build-vendor.bat          rem положит survive_engine.dll в этот 
 bin\package-release.bat       rem соберёт dist\SurviveGame-windows-x86_64\SurviveGame.exe
 ```
 
-Кросс-сборка пакета на Linux и запуск через Wine:
+Кросс-сборка движка и пакета на Linux и запуск через Wine:
 
 ```sh
+bash bin/build-rust-engine-windows  # пересборка vendor/windows-x86_64/survive_engine.dll (MinGW-w64 UCRT)
 bash bin/package-release-windows   # dist/SurviveGame-windows-x86_64 + .zip (с портативным Ruby и гемами)
 bash bin/run-wine                  # запуск dist/SurviveGame-windows-x86_64/SurviveGame.exe через Wine
 ```

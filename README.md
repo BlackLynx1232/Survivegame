@@ -105,7 +105,7 @@ Output:
 - `dist/SurviveGame-windows-<arch>/` and `.zip` (Windows)
 - **Desktop apps**: `SurviveGame` (Linux), `SurviveGame.exe` (Windows), `SurviveGame.app` (macOS bundle with `Info.plist`, `AppIcon.icns` and `Contents/MacOS/SurviveGame`).
 - **Vendor engines**: `vendor/<os>-<arch>/` stores prebuilt engines for Linux, Windows and macOS; `bin/build-vendor` (`bin\build-vendor.bat` on Windows) refreshes the engine for the current OS, and the `.github/workflows/vendor.yml` CI builds vendor libraries and desktop apps for all platforms.
-- **Windows build on Linux**: `bash bin/package-release-windows` cross-builds `dist/SurviveGame-windows-x86_64/` (with the prebuilt `vendor/windows-x86_64/survive_engine.dll`, `SurviveGame.exe`, portable Windows Ruby 3.3 and Windows gems), and `bash bin/run-wine` launches it through Wine.
+- **Windows build on Linux**: `bash bin/package-release-windows` cross-builds `dist/SurviveGame-windows-x86_64/` (with the prebuilt `vendor/windows-x86_64/survive_engine.dll`, `SurviveGame.exe`, portable Windows Ruby 3.3 and Windows gems), and `bash bin/run-wine` launches it through Wine. `bash bin/build-rust-engine-windows` rebuilds `vendor/windows-x86_64/survive_engine.dll` on Linux with MinGW-w64 (UCRT).
 
 The package includes the application (`lib`, `assets`, `locales`, `bin`,
 tests, README, Gemfile), Rust engine sources, a prebuilt engine in
@@ -359,7 +359,8 @@ slot and is saved with the inventory.
 - **Sun shadows** follow the clock: sunrise in the east, arc through the south,
   sunset in the west, higher in summer (≈60° in July) and lower in winter (≈30°
   in January). Shadows fade near the horizon, do not overlap, and disappear at
-  night.
+  night. Shadows repeat the silhouette of their object: a mob casts a
+  mob-shaped shadow, a tree casts the shadows of its crown and trunk.
 - **Night and campfire light**: morning and evening are twilight, night is the
   darkest part of the day. Lit campfires cut a radius of brightness out of the
   night overlay: the area around a fire is as bright as day and darkness

@@ -349,6 +349,16 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_coordinates_keep_every_object_visible() {
+        // Два разных объекта в одной клетке (например, дроп на клетке сундука)
+        // должны рисоваться оба: дедубликация по координатам здесь недопустима.
+        let bounds = [-0.2, -0.65, 1.2, 1.05];
+        let view = [100.0, 100.0, 10.0, 0.0, 0.0];
+        let positions = [5.0, 5.0, 5.0, 5.0];
+        assert_eq!(visible(&view, &bounds, &positions).unwrap(), [0, 1]);
+    }
+
+    #[test]
     fn tracks_fractional_camera_and_rejects_malformed_data() {
         let bounds = [-0.2, -0.65, 1.2, 1.05];
         let positions = [-1.4, 0.0];

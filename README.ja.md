@@ -82,7 +82,7 @@ bin\package-release.bat            # Windows
 - `dist/SurviveGame-windows-<arch>/` と `.zip`（Windows）
 - **デスクトップアプリ**：`SurviveGame`（Linux）、`SurviveGame.exe`（Windows）、`SurviveGame.app`（macOS バンドル：`Info.plist`、`AppIcon.icns`、`Contents/MacOS/SurviveGame`）。
 - **ベンダー引擎**：`vendor/<os>-<arch>/` に Linux・Windows・macOS 用のビルド済みエンジンを配置。`bin/build-vendor`（Windows は `bin\build-vendor.bat`）で現在の OS 向けに更新し、CI `.github/workflows/vendor.yml` が全プラットフォームのエンジンとアプリを構築します。
-- **Linux 上での Windows 版ビルド**：`bash bin/package-release-windows` が `dist/SurviveGame-windows-x86_64/` をクロスビルドし（同梱の `vendor/windows-x86_64/survive_engine.dll`、`SurviveGame.exe`、ポータブル Windows Ruby 3.3、Windows 用 gem）、`bash bin/run-wine` で Wine 経由で起動できます。
+- **Linux 上での Windows 版ビルド**：`bash bin/package-release-windows` が `dist/SurviveGame-windows-x86_64/` をクロスビルドし（同梱の `vendor/windows-x86_64/survive_engine.dll`、`SurviveGame.exe`、ポータブル Windows Ruby 3.3、Windows 用 gem）、`bash bin/run-wine` で Wine 経由で起動できます。 `bash bin/build-rust-engine-windows` は Linux 上で MinGW-w64（UCRT）を使って `vendor/windows-x86_64/survive_engine.dll` を再ビルドします。
 
 パッケージにはアプリ（`lib`、`assets`、`locales`、`bin`、テスト、README、Gemfile）、Rust ソース、プラットフォーム用ビルド済みエンジン（`vendor/<os>-<arch>/`）、Ruby gem バンドル（`vendor/gems/`）が入ります。`.idea`、`.dsh`、`.vscode`、`.gigacode`、`.run` や `rust_engine/target` は含まれず、スクリプトは開発者のホームディレクトリパスが残っていないことを検査します。展開後は任意の場所で `bash bin/run`（または `bin\run.bat`）を実行できます。
 
@@ -201,7 +201,7 @@ Iron shears (1, 2 iron ingots):
 - **気温**：冬は 1 月中旬に -20 °C まで急激に下がります（12 月 1 日と 2 月末は -5 °C 前後）。5 月と 9 月は従来どおりの気温（5 月最終日と 9 月 1 日は +22 °C）です。6 月 1 日にはすでに +25 °C で、そこから滑らかに、しかし速やかに 7 月の +45 °C へ上昇し、7 月中旬に +50 °C の頂点に達し、8 月 10 日に +25 °C、9 月 1 日に +22 °C へ戻ります。熱中症は +25 °C から始まります（以前は +35 °C）。0 °C 未満または +25 °C 以上が 15 秒続くと 5 秒ごとに 2 ダメージ。クリエイティブは無効。
 - **羊毛防具**：各部位が常に保温（ヘルメット +5 °C、胸 +10 °C、脚 +7 °C、ブーツ +3 °C）。フルセットで +25 °C と快適下限 +5 °C、加熱速度も上昇。気温に関係なく加算されるため、氷点下以外では +25 °C を超えて熱中症になり得ます。外せば体温が下がります。避難所は未実装。
 - **パーティクル**：雨は多層の斜め筋（長さ・速度・不透明度が変化）、雪は大きさの異なる層状の結晶で揺れながら降り、近くの結晶には明るい芯。密度はウィンドウ面積と「Частицы」設定に応じて変わり、数回の Cairo パスでまとめて描画。
-- **太陽の影**：東から昇り南を通って西へ沈み、夏は高く（7 月 ≈60°）、冬は低い（1 月 ≈30°）。地平線付近で淡くなり、重ならず、夜は消えます。
+- **太陽の影**：東から昇り南を通って西へ沈み、夏は高く（7 月 ≈60°）、冬は低い（1 月 ≈30°）。地平線付近で淡くなり、重ならず、夜は消えます。 影は対象のシルエットをそのまま繰り返します。モブはモブの形の影を、木は枝葉と幹の形の影を落とします。
 - **夜と焚き火の灯り**：朝と夕方は薄明、夜が最も暗い時間です。焚き火は夜の暗さから「明るさの半径」を切り抜きます。火の周りは昼のように明るく、離れるほど暗さが滑らかに戻ります（半径は以前の光の 2 倍で、色の付いた光斑は描きません）。Vulkan 経路では夜の暗さと焚き火の光の円をフラグメントシェーダーが計算するため、点火しても Cairo の負荷は増えません。
 
 ## セーブと永続化

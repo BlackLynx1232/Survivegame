@@ -579,6 +579,13 @@ fn init_pipeline(&mut self) -> Result<(), String> {
             format: vk::Format::R32_SFLOAT,
             offset: 48,
         },
+        // shadow: x, y — сдвиг верхней кромки тени (силуэта), z — признак тени.
+        vk::VertexInputAttributeDescription {
+            location: 4,
+            binding: 0,
+            format: vk::Format::R32G32B32_SFLOAT,
+            offset: 52,
+        },
     ];
     let vertex_input = vk::PipelineVertexInputStateCreateInfo::default()
         .vertex_binding_descriptions(&bindings)
@@ -1754,6 +1761,15 @@ mod tests {
         instance
     }
 
+    // Инстанс тени-силуэта: та же текстура спрайта, плоский цвет тени и сдвиг верха.
+    fn silhouette(x: f32, y: f32, w: f32, h: f32, uv: [f32; 4], color: [f32; 4], shear: [f32; 2]) -> [f32; 16] {
+        let mut instance = quad(x, y, w, h, uv, color, 0.0);
+        instance[13] = shear[0];
+        instance[14] = shear[1];
+        instance[15] = 1.0;
+        instance
+    }
+
     // Буфер возвращается в BGRA (формат Cairo ARGB32 на little-endian).
     fn pixel(frame: &[u8], width: usize, x: usize, y: usize) -> [u8; 4] {
         let offset = (y * width + x) * 4;
@@ -1932,6 +1948,63 @@ mod tests {
         let output = renderer.render(&scene(&ground64, &[])).unwrap();
         assert_eq!(output.len(), 64 * 48 * 4);
         renderer.resize(64, 48).unwrap();
+        renderer.dispose();
+    }
+
+    #[test]
+    fn silhouette_instances_repeat_sprite_shape_with_flat_color_and_shear() {
+        if !Renderer::available() {
+            return;
+        }
+        let sprites = player_sprites();
+        let mut renderer = Renderer::create(120, 120, &ground_path(), &sprites).unwrap();
+        let ground = [quad(0.0, 0.0, 120.0, 120.0, [0.0, 0.0, 1.0, 1.0], [1.0; 4], 0.0)];
+        let bare = renderer.render(&scene(&ground, &[])).unwrap();
+        let uv = renderer.atlas_regions["player"];
+        let shadow_color = [8.0 / 255.0, 12.0 / 255.0, 22.0 / 255.0, 0.6];
+
+        // Тень — силуэт спрайта: форма из альфы текстуры, цвет — плоский цвет тени.
+        let plain = silhouette(40.0, 60.0, 40.0, 40.0, uv, shadow_color, [0.0, 0.0]);
+        let frame = renderer.render(&scene(&ground, &[plain])).unwrap();
+        let center = pixel(&frame, 120, 60, 80);
+        let center_bare = pixel(&bare, 120, 60, 80);
+        assert_ne!(center, center_bare, "в непрозрачной части спрайта есть тень");
+        assert!(
+            center[0] < center_bare[0] && center[1] < center_bare[1],
+            "тень затемняет землю: {center:?} vs {center_bare:?}"
+        );
+        let changed = (60..100)
+            .flat_map(|y| (40..80).map(move |x| (x, y)))
+            .filter(|(x, y)| pixel(&frame, 120, *x, *y) != pixel(&bare, 120, *x, *y))
+            .count();
+        assert!(changed > 100, "часть квада спрайта должна быть закрашена: {changed}");
+        assert!(
+            changed < 40 * 40 - 50,
+            "прозрачные углы спрайта не дают тени — это силуэт, а не прямоугольник: {changed}"
+        );
+
+        // Сдвиг верха тени вдоль направления тени: низ остаётся на месте.
+        let max_x = |image: &[u8]| {
+            (0..120usize)
+                .flat_map(|y| (0..120usize).map(move |x| (x, y)))
+                .filter(|(x, y)| pixel(image, 120, *x, *y) != pixel(&bare, 120, *x, *y))
+                .map(|(x, _)| x)
+                .max()
+                .unwrap_or(0)
+        };
+        assert!(max_x(&frame) <= 81, "без сдвига тень не выходит за квад спрайта");
+        let sheared = silhouette(40.0, 60.0, 40.0, 40.0, uv, shadow_color, [24.0, 0.0]);
+        let sheared_frame = renderer.render(&scene(&ground, &[sheared])).unwrap();
+        assert!(
+            max_x(&sheared_frame) >= 84,
+            "верх тени сдвигается вдоль направления тени: {}",
+            max_x(&sheared_frame)
+        );
+        let bottom = (90..100)
+            .flat_map(|y| (40..80).map(move |x| (x, y)))
+            .filter(|(x, y)| pixel(&sheared_frame, 120, *x, *y) != pixel(&bare, 120, *x, *y))
+            .count();
+        assert!(bottom > 20, "основание тени остаётся на месте: {bottom}");
         renderer.dispose();
     }
 }

@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+# Кросс-сборка движка под Windows x86_64 на Linux:
+#   Rust target x86_64-pc-windows-gnu + MinGW-w64 (UCRT) + заголовки RubyInstaller 3.3.
+# Результат: vendor/windows-x86_64/survive_engine.dll (PE32+ DLL).
+set -euo pipefail
+
+project_root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$project_root"
+
+cache_root="${SURVIVE_WINBUILD_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/survive/winbuild}"
+mingw_root="${SURVIVE_MINGW_ROOT:-$cache_root/mingw}"
+ruby_version="3.3.14"
+ruby_release="RubyInstaller-3.3.14-1"
+ruby_archive="rubyinstaller-3.3.14-1-x64.7z"
+ruby_url="https://github.com/oneclick/rubyinstaller2/releases/download/${ruby_release}/${ruby_archive}"
+ruby_dir="${SURVIVE_WINRUBY:-$cache_root/rubyinstaller-3.3.14-1-x64}"
+target="x86_64-pc-windows-gnu"
+
+extract_7z() {
+  local archive="$1" target_dir="$2" tool
+  for tool in 7z 7za 7zr; do
+    if command -v "$tool" >/dev/null 2>&1; then
+      "$tool" x -y "-o$target_dir" "$archive" >/dev/null
+      return 0
+    fi
+  done
+  echo "7z/7za/7zr not found: install p7zip to extract $archive" >&2
+  return 1
+}
+
+if ! command -v cargo >/dev/null 2>&1; then
+  echo "cargo not found: install Rust toolchain (https://rustup.rs)" >&2
+  exit 1
+fi
+if command -v rustup >/dev/null 2>&1 && ! rustup target list --installed 2>/dev/null | grep -qx "$target"; then
+  echo "Rust target $target is missing; run: rustup target add $target" >&2
+  exit 1
+fi
+
+# 1. Компилятор и заголовки MinGW-w64 (UCRT). Если готового нет, скачиваем
+#    Debian-пакеты в кэш и распаковываем туда же.
+find_mingw_gcc() {
+  local candidate
+  for candidate in \
+    "${SURVIVE_MINGW_CC:-}" \
+    "$mingw_root/usr/bin/x86_64-w64-mingw32-gcc" \
+    "$(command -v x86_64-w64-mingw32-gcc 2>/dev/null || true)"; do
+    if [[ -n "$candidate" && -x "$candidate" ]]; then
+      printf '%s' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+if ! gcc_bin="$(find_mingw_gcc)"; then
+  if ! command -v apt-get >/dev/null 2>&1 || ! command -v dpkg-deb >/dev/null 2>&1; then
+    echo "MinGW-w64 gcc not found: install gcc-mingw-w64-x86-64-posix or set SURVIVE_MINGW_CC" >&2
+    exit 1
+  fi
+  echo "Downloading MinGW-w64 packages into $cache_root/debs"
+  mkdir -p "$cache_root/debs" "$mingw_root"
+  (cd "$cache_root/debs" && apt-get download \
+    gcc-mingw-w64-x86-64-posix binutils-mingw-w64-x86-64 \
+    mingw-w64-x86-64-dev mingw-w64-common >/dev/null)
+  for deb in "$cache_root"/debs/*.deb; do
+    dpkg-deb -x "$deb" "$mingw_root"
+  done
+  gcc_bin="$mingw_root/usr/bin/x86_64-w64-mingw32-gcc"
+fi
+
+mingw_bin="$(cd "$(dirname "$gcc_bin")" && pwd)"
+if [[ ! -x "$mingw_bin/x86_64-w64-mingw32-gcc" ]]; then
+  gcc_real="$(ls "$mingw_bin"/x86_64-w64-mingw32-gcc-*-posix 2>/dev/null | head -1 || true)"
+  [[ -n "$gcc_real" ]] || { echo "MinGW gcc binary not found in $mingw_bin" >&2; exit 1; }
+  ln -sf "$(basename "$gcc_real")" "$mingw_bin/x86_64-w64-mingw32-gcc"
+  gcc_bin="$mingw_bin/x86_64-w64-mingw32-gcc"
+fi
+mingw_prefix="$(cd "$mingw_bin/.." && pwd)"
+mingw_include="$mingw_prefix/x86_64-w64-mingw32/include"
+[[ -d "$mingw_include" ]] || { echo "MinGW headers not found: $mingw_include" >&2; exit 1; }
+
+# 2. Заголовки и библиотека Windows Ruby (RubyInstaller 3.3).
+if [[ ! -d "$ruby_dir/include/ruby-3.3.0" ]]; then
+  if [[ ! -f "$cache_root/$ruby_archive" ]]; then
+    echo "Downloading Windows Ruby $ruby_version: $ruby_url"
+    curl -fL -o "$cache_root/$ruby_archive" "$ruby_url"
+  fi
+  rm -rf "$cache_root/ruby-extract"
+  mkdir -p "$cache_root/ruby-extract"
+  extract_7z "$cache_root/$ruby_archive" "$cache_root/ruby-extract"
+  rm -rf "$ruby_dir"
+  mv "${cache_root}/ruby-extract/rubyinstaller-${ruby_version}-1-x64" "$ruby_dir"
+  rm -rf "$cache_root/ruby-extract"
+fi
+
+# 3. Заглушка x86intrin.h: winnt.h подключает его, а интринсики clang ломают bindgen.
+stub_dir="$cache_root/win-stub-include"
+mkdir -p "$stub_dir"
+: > "$stub_dir/x86intrin.h"
+
+# 4. Кросс-компиляция: rb-sys (magnus) берёт параметры Ruby из RBCONFIG_*.
+export PATH="$mingw_bin:$PATH"
+export CC_x86_64_pc_windows_gnu="$gcc_bin"
+export AR_x86_64_pc_windows_gnu="${AR:-$mingw_bin/x86_64-w64-mingw32-ar}"
+export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER="$gcc_bin"
+export RBCONFIG_CROSS_COMPILING=yes
+export RBCONFIG_target_os=mingw32
+export RBCONFIG_arch=x64-mingw-ucrt
+export RBCONFIG_rubyhdrdir="$ruby_dir/include/ruby-3.3.0"
+export RBCONFIG_rubyarchhdrdir="$ruby_dir/include/ruby-3.3.0/x64-mingw-ucrt"
+export RBCONFIG_libdir="$ruby_dir/lib"
+export RBCONFIG_RUBY_SO_NAME=x64-ucrt-ruby330
+export RBCONFIG_LIBRUBYARG_SHARED=-lx64-ucrt-ruby330
+export RBCONFIG_MAJOR=3
+export RBCONFIG_MINOR=3
+export RBCONFIG_TEENY=0
+export RBCONFIG_PATCHLEVEL=208
+export RBCONFIG_RUBY_API_VERSION=3.3.0
+export RBCONFIG_ruby_version=3.3.0
+export RBCONFIG_RUBY_PROGRAM_VERSION="$ruby_version"
+export RBCONFIG_ruby_install_name=ruby
+export RBCONFIG_ENABLE_SHARED=yes
+export RBCONFIG_CPPFLAGS="--target=x86_64-w64-windows-gnu -isystem $stub_dir -isystem $mingw_include -D_WIN32_WINNT=0x0600 -D_MINGW_USE_VC2005_COMPAT -mno-sse -mno-avx"
+
+if [[ -z "${LIBCLANG_PATH:-}" ]]; then
+  for candidate in "$HOME"/.local/share/swiftly/toolchains/*/usr/lib /usr/lib/llvm-*/lib; do
+    if [[ -f "$candidate/libclang.so" ]]; then
+      export LIBCLANG_PATH="$candidate"
+      break
+    fi
+  done
+fi
+
+cargo build --release --target "$target" --manifest-path "$project_root/rust_engine/Cargo.toml" || {
+  echo "Windows engine cross-build failed." >&2
+  exit 1
+}
+
+library="$project_root/rust_engine/target/$target/release/survive_engine.dll"
+[[ -f "$library" ]] || { echo "Built library not found: $library" >&2; exit 1; }
+
+vendor_dir="$project_root/vendor/windows-x86_64"
+mkdir -p "$vendor_dir"
+cp -f "$library" "$vendor_dir/survive_engine.dll"
+echo "Windows engine built: $vendor_dir/survive_engine.dll"

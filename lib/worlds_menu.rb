@@ -22,6 +22,7 @@ require_relative 'cairo_draw'
 require_relative 'vignette_cache'
 require_relative 'ground_texture' if Platform.native_cairo?
 require 'chunky_png'
+require 'fileutils'
 
 class WorldsMenu
   include Glimmer
@@ -1465,7 +1466,6 @@ class WorldsMenu
     end
     time = clock_data(state)
     @sun_shadow = time ? SunShadow.state(time) : nil
-    @shadow_footprints = []
     static_count = 0
     static_packed = ''.b
     if gpu
@@ -1591,17 +1591,18 @@ class WorldsMenu
       end
       visible_drops.select! { |drop| (drop['x'] - px).abs <= rd && (drop['y'] - py).abs <= rd }
     end
-    # Отдельный слой теней под всеми объектами: тени не рисуются поверх
-    # предметов и не накладываются друг на друга.
+    # Отдельный слой теней под всеми объектами: каждая тень повторяет
+    # силуэт своего объекта (моб, дерево, игрок и т.д.). Тени рисуются даже
+    # там, где перекрываются — иначе часть предметов оставалась бы без тени.
     if @sun_shadow
       visible_entities.reverse_each do |visual_y, entity, visual_x|
-        x = map_x + visual_x * tile
-        y = map_y + visual_y * tile
-        rect = entity_shadow_rect(entity, x, y, tile, now)
         next if entity['kind'] == 'player' && state['in_tent']
 
-        draw_sprite_shadow(gpu, gpu_atlas, *rect) if rect
+        x = map_x + visual_x * tile
+        y = map_y + visual_y * tile
+        draw_entity_shadow(gpu, gpu_atlas, entity, x, y, tile, now, time)
       end
+      visible_drops.each { |drop| draw_drop_shadow(gpu, gpu_atlas, drop, tile, map_x, map_y) }
     end
     visible_entities.each do |visual_y, entity, visual_x|
       x = map_x + visual_x * tile
@@ -1676,10 +1677,11 @@ class WorldsMenu
       next unless item
 
       if gpu
-        gpu_emit_disk(gpu_atlas, x + tile * 0.5, y + tile * 0.7, tile * 0.24, :background_deep, 0.85)
+        # Тёмное пятно — только когда нет солнечной тени-силуэта (ночью).
+        gpu_emit_disk(gpu_atlas, x + tile * 0.5, y + tile * 0.7, tile * 0.24, :background_deep, 0.85) unless @sun_shadow
         gpu_emit_sprite(gpu_atlas, item, x + tile * 0.25, y + tile * 0.42, tile * 0.5, tile * 0.5)
       else
-        draw_disk(x + tile * 0.5, y + tile * 0.7, tile * 0.24, :background_deep, 0.85)
+        draw_disk(x + tile * 0.5, y + tile * 0.7, tile * 0.24, :background_deep, 0.85) unless @sun_shadow
         draw_game_sprite(item, x + tile * 0.25, y + tile * 0.42, tile * 0.5, tile * 0.5)
       end
     end
@@ -1704,6 +1706,13 @@ class WorldsMenu
 
   GPU_INSTANCE_FLOATS = 16
   SHADOW_COLOR = [8, 12, 22].freeze
+  # Тень-силуэт сплющивается по вертикали (доля высоты спрайта) и верхушкой
+  # сдвигается вдоль направления тени на SHADOW_SHEAR * length высот спрайта.
+  SHADOW_FLATTEN = 0.30
+  SHADOW_SHEAR = 0.55
+  # Glimmer/LibUI не умеет менять прозрачность картинки на лету, поэтому
+  # готовый PNG-силуэт для него заливается цветом тени с постоянной альфой.
+  SHADOW_SPRITE_OPACITY = 0.10
 
   # Геометрия тени для сущности: прямоугольник спрайта (для расчёта основания).
   def entity_shadow_rect(entity, x, y, tile, now)
@@ -1723,9 +1732,169 @@ class WorldsMenu
     end
   end
 
+  # Спрайты, которыми нарисована сущность: по их альфе строится тень.
+  def entity_shadow_sprites(entity, time, now)
+    kind = entity['kind']
+    case kind
+    when 'tree'
+      shadow_tree_sprites(entity, time)
+    when 'player'
+      [player_sprite(now)]
+    when 'hostile_death'
+      [entity.fetch('sprite')]
+    else
+      return [mob_sprite(entity, now)] if moving_mob?(entity)
+      return [] unless SPRITE_PATHS.key?(kind)
+
+      [kind]
+    end
+  end
+
+  # Крона + ствол: дерево рисуется теми же слоями, что и в gpu_draw_seasonal_tree.
+  def shadow_tree_sprites(entity, time)
+    sprites = ['tree_bare']
+    if time
+      climate = climate_at(time)
+      layers = [['tree', (1 - climate[:autumn]) * climate[:leaves]],
+                ["tree_autumn_#{entity.fetch('autumn_color')}", climate[:autumn] * climate[:leaves]],
+                ['tree_spring', climate[:buds] * climate[:leaves] * 0.45]]
+      sprite, strength = layers.max_by { |_name, value| value }
+      sprites << sprite if sprite && strength >= MIN_FOLIAGE_OPACITY
+    else
+      sprites << 'tree'
+    end
+    sprites
+  end
+
+  # Геометрия тени-силуэта для спрайта: низ остаётся на основании объекта,
+  # верх сплющивается и сдвигается вдоль направления тени.
+  # Возвращает [top_y, flat_height, shear_x, shear_y, bbox].
+  def silhouette_shadow_geometry(sx, sy, sw, sh, sun)
+    base_y = sy + sh
+    flat_height = sh * SHADOW_FLATTEN
+    top_y = base_y - flat_height
+    shear_x = sun[:shadow_dx] * sh * SHADOW_SHEAR * sun[:length]
+    shear_y = sun[:shadow_dy] * sh * SHADOW_SHEAR * sun[:length]
+    left = [sx, sx + shear_x].min
+    right = [sx + sw, sx + sw + shear_x].max
+    top = [top_y, top_y + shear_y].min
+    bottom = base_y + [0.0, shear_y].max
+    [top_y, flat_height, shear_x, shear_y, [left, top, right, bottom]]
+  end
+
+  # Тень сущности целиком: геометрия считается по самому спрайту, поэтому
+  # деревья, мобы, игрок и предметы отбрасывают тень своей формы.
+  def draw_entity_shadow(gpu, list, entity, x, y, tile, now, time = nil)
+    sun = @sun_shadow
+    return false unless sun
+
+    rect = entity_shadow_rect(entity, x, y, tile, now)
+    return false unless rect
+
+    sprites = entity_shadow_sprites(entity, time, now)
+    return draw_sprite_shadow(gpu, list, *rect, sun) if sprites.empty?
+
+    top_y, flat_height, shear_x, shear_y, _box = silhouette_shadow_geometry(*rect, sun)
+    drawn = false
+    sprites.each do |sprite|
+      drawn = true if emit_silhouette_shadow(gpu, list, sprite, rect, top_y, flat_height, shear_x, shear_y, sun)
+    end
+    drawn
+  end
+
+  # Тень предмета, лежащего на земле: тот же силуэт его спрайта, что и у
+  # остальных объектов (раньше у дропов была только тёмная точка).
+  def draw_drop_shadow(gpu, list, drop, tile, map_x, map_y, sun = @sun_shadow)
+    return false unless sun
+
+    item = InventoryLayout::ITEMS.find { |name| drop.fetch('items').fetch(name).positive? }
+    return false unless item && SPRITE_PATHS.key?(item)
+
+    x = map_x + drop.fetch('x') * tile
+    y = map_y + drop.fetch('y') * tile
+    rect = [x + tile * 0.25, y + tile * 0.42, tile * 0.5, tile * 0.5]
+    top_y, flat_height, shear_x, shear_y, _box = silhouette_shadow_geometry(*rect, sun)
+    emit_silhouette_shadow(gpu, list, item, rect, top_y, flat_height, shear_x, shear_y, sun)
+  end
+
+  # Один слой тени: тот же спрайт, но плоского тёмного цвета — в шейдере
+  # берётся только альфа текстуры (признак силуэта) и сдвиг верха.
+  def emit_silhouette_shadow(gpu, list, sprite, rect, top_y, flat_height, shear_x, shear_y, sun)
+    sx, _sy, sw, _sh = rect
+    alpha = sun[:alpha]
+    if gpu
+      uv = @gpu_uvs && @gpu_uvs[sprite]
+      return false unless uv
+
+      color = gpu_rgba(SHADOW_COLOR, alpha)
+      list.push(sx.to_f, top_y.to_f, sw.to_f, flat_height.to_f,
+                uv[0], uv[1], uv[2], uv[3],
+                color[0], color[1], color[2], color[3],
+                0.0, shear_x.to_f, shear_y.to_f, 1.0)
+      return true
+    end
+    if Platform.native_cairo? && @draw_context
+      @game_sprites ||= {}
+      @game_sprites[sprite] ||= GroundTexture.new(SPRITE_PATHS.fetch(sprite))
+      @game_sprites.fetch(sprite).draw_shadow(@draw_context, sx, rect[1], sw, rect[3],
+                                             color: SHADOW_COLOR, opacity: alpha,
+                                             flatten: SHADOW_FLATTEN,
+                                             shear_x: shear_x, shear_y: shear_y)
+      return true
+    end
+    # Glimmer/LibUI: пиксели спрайта во время рисования недоступны, поэтому
+    # берём заранее подготовленный PNG-силуэт (та же форма, цвет тени) и
+    # сдвигаем его по направлению тени. Нет ChunkyPNG — остаётся эллипс.
+    if (shadow_file = shadow_sprite_file(sprite))
+      image(shadow_file,
+            x: (sx + shear_x * 0.5).round,
+            y: (top_y + shear_y * 0.5).round,
+            width: [sw.round, 1].max,
+            height: [flat_height.round, 1].max)
+      return true
+    end
+    draw_disk(sx + sw * 0.5, rect[1] + rect[3], sw * 0.15, SHADOW_COLOR, alpha)
+    true
+  end
+
+  def shadow_sprite_cache_dir
+    @shadow_sprite_cache_dir ||= File.join(Platform.app_cache_dir, 'shadow-sprites')
+  end
+
+  # PNG-силуэт спрайта для Glimmer/LibUI: альфа исходного спрайта, сплющенная
+  # по вертикали (SHADOW_FLATTEN) и залитая цветом тени. Кэшируется на диске.
+  def shadow_sprite_file(sprite, source_path = SPRITE_PATHS[sprite])
+    return nil unless source_path && File.file?(source_path) && defined?(ChunkyPNG)
+
+    path = File.join(shadow_sprite_cache_dir, "#{sprite}.png")
+    return path if File.file?(path) && File.mtime(path) >= File.mtime(source_path)
+
+    FileUtils.mkdir_p(shadow_sprite_cache_dir)
+    source = ChunkyPNG::Image.from_file(source_path)
+    height = [(source.height * SHADOW_FLATTEN).round, 1].max
+    shadow = ChunkyPNG::Image.new(source.width, height, ChunkyPNG::Color::TRANSPARENT)
+    height.times do |y|
+      source_y = ((y + 0.5) * source.height / height).floor.clamp(0, source.height - 1)
+      source.width.times do |x|
+        alpha = ChunkyPNG::Color.a(source[x, source_y])
+        next if alpha.zero?
+
+        shadow[x, y] = ChunkyPNG::Color.rgba(SHADOW_COLOR[0], SHADOW_COLOR[1], SHADOW_COLOR[2],
+                                            (alpha * SHADOW_SPRITE_OPACITY).round)
+      end
+    end
+    temp = "#{path}.#{Process.pid}.tmp"
+    shadow.save(temp)
+    File.rename(temp, path)
+    path
+  rescue StandardError
+    nil
+  end
+
   # Тень от объекта: эллипс у основания спрайта, смещённый и вытянутый по
-  # направлению от Солнца. У горизонта тени большие, в зените маленькие;
-  # пересекающиеся тени отбрасываются, чтобы не накладываться друг на друга.
+  # направлению от Солнца. Этот вариант — резервный (объекты без спрайта и
+  # путь без доступа к пикселям); основной путь — draw_entity_shadow с
+  # тенью-силуэтом.
   def draw_sprite_shadow(gpu, list, sx, sy, sw, sh, sun = @sun_shadow)
     return unless sun
 
@@ -1738,19 +1907,6 @@ class WorldsMenu
     ry = sw * 0.15
     angle = Math.atan2(sun[:shadow_dy], sun[:shadow_dx])
     alpha = sun[:alpha]
-
-    cos = Math.cos(angle).abs
-    sin = Math.sin(angle).abs
-    half_x = Math.sqrt((rx * cos)**2 + (ry * sin)**2)
-    half_y = Math.sqrt((rx * sin)**2 + (ry * cos)**2)
-    bbox = [cx - half_x, cy - half_y, cx + half_x, cy + half_y]
-    @shadow_footprints ||= []
-    if @shadow_footprints.any? do |x0, y0, x1, y1|
-         bbox[0] < x1 && bbox[2] > x0 && bbox[1] < y1 && bbox[3] > y0
-       end
-      return false
-    end
-    @shadow_footprints << bbox
 
     if gpu
       gpu_emit_shadow(list, cx, cy, rx, ry, angle, alpha)

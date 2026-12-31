@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'minitest/autorun'
+require 'tmpdir'
 require 'glimmer-dsl-libui'
 require_relative '../lib/sun_shadow'
 require_relative '../lib/worlds_menu'
@@ -14,7 +15,6 @@ class SunShadowTest < Minitest::Test
   end
 
   def shadow_instance(menu, progress, extra: {})
-    menu.instance_variable_set(:@shadow_footprints, [])
     sun = SunShadow.state(time_at(progress, extra: extra))
     list = []
     menu.send(:draw_sprite_shadow, true, list, 100.0, 100.0, 40.0, 60.0, sun)
@@ -147,7 +147,6 @@ class SunShadowTest < Minitest::Test
     offset = Math.hypot((x + width / 2.0) - (100.0 + 20.0), (y + height / 2.0) - (100.0 + 60.0 * 0.86))
     assert_operator offset, :<, 60.0 * 0.25
 
-    menu.instance_variable_set(:@shadow_footprints, [])
     night_sun = SunShadow.state(season: 'Лето', day_fraction: 0.9, part_weights: WEIGHTS)
     assert_nil night_sun
     night_list = []
@@ -155,19 +154,17 @@ class SunShadowTest < Minitest::Test
     assert_empty night_list
   end
 
-  def test_overlapping_shadows_are_skipped
+  def test_overlapping_shadows_are_all_drawn
     menu = WorldsMenu.allocate
     menu.instance_variable_set(:@gpu_uvs, { '__disk' => [0.0, 0.0, 0.0, 0.0] })
-    menu.instance_variable_set(:@shadow_footprints, [])
     sun = SunShadow.state(time_at(0.5))
     list = []
     assert menu.send(:draw_sprite_shadow, true, list, 100.0, 100.0, 40.0, 60.0, sun)
-    # Второй объект почти в той же точке — его тень пересекается с первой и пропускается.
-    refute menu.send(:draw_sprite_shadow, true, list, 104.0, 102.0, 40.0, 60.0, sun)
-    assert_equal WorldsMenu::GPU_INSTANCE_FLOATS, list.length
-    # Далёкий объект получает собственную тень.
-    assert menu.send(:draw_sprite_shadow, true, list, 500.0, 100.0, 40.0, 60.0, sun)
+    # Второй объект рядом: его тень тоже рисуется — иначе часть предметов без тени.
+    assert menu.send(:draw_sprite_shadow, true, list, 104.0, 102.0, 40.0, 60.0, sun)
     assert_equal WorldsMenu::GPU_INSTANCE_FLOATS * 2, list.length
+    assert menu.send(:draw_sprite_shadow, true, list, 500.0, 100.0, 40.0, 60.0, sun)
+    assert_equal WorldsMenu::GPU_INSTANCE_FLOATS * 3, list.length
   end
 
   def test_cairo_ellipse_draws_on_offscreen_surface
@@ -179,5 +176,193 @@ class SunShadowTest < Minitest::Test
       drawn = true
     end
     assert drawn
+  end
+
+  def time_from_clock(season, month)
+    clock = WorldClock.new('season' => season, 'month' => month)
+    clock.at(clock.initial_seconds)
+  end
+
+  def gpu_shadow_menu(sprites)
+    menu = WorldsMenu.allocate
+    uvs = { '__disk' => [0.0, 0.0, 1.0, 1.0] }
+    sprites.each_with_index { |name, index| uvs[name] = [index * 0.05, 0.0, index * 0.05 + 0.05, 0.1] }
+    menu.instance_variable_set(:@gpu_uvs, uvs)
+    menu.instance_variable_set(:@sun_shadow, SunShadow.state(time_at(0.5)))
+    menu
+  end
+
+  def test_mob_shadow_repeats_its_sprite_silhouette
+    menu = gpu_shadow_menu(%w[animal_right_idle])
+    entity = { 'id' => 3, 'kind' => 'animal', 'sheared' => false, 'grazing' => false, 'x' => 5, 'y' => 5 }
+    list = []
+    assert menu.send(:draw_entity_shadow, true, list, entity, 100.0, 100.0, 48.0, 1.0, nil)
+    assert_equal WorldsMenu::GPU_INSTANCE_FLOATS, list.length
+    x, y, width, height, u0, v0, u1, v1, red, green, blue, alpha, rotation, shear_x, shear_y, silhouette = list
+    assert_equal [0.0, 0.0, 0.05, 0.1], [u0, v0, u1, v1], 'форма тени берётся из спрайта моба'
+    assert_equal 1.0, silhouette, 'инстанс помечен как силуэт'
+    assert_equal 0.0, rotation, 'силуэт не поворачивается, а сдвигается'
+    assert_in_delta 8 / 255.0, red, 1e-3
+    assert_in_delta 12 / 255.0, green, 1e-3
+    assert_in_delta 22 / 255.0, blue, 1e-3
+    assert_operator alpha, :>, 0.0
+
+    sprite_height = 48.0 * 1.05
+    assert_in_delta sprite_height * WorldsMenu::SHADOW_FLATTEN, height, 1e-4
+    assert_in_delta 100.0 - 48.0 * 0.05 + sprite_height - height, y, 1e-4, 'низ тени на основании моба'
+    assert_operator shear_y, :<, -1.0, 'в полдень тень уходит на север'
+    assert_in_delta 0.0, shear_x, 1e-4
+    assert_operator x, :>, 0.0
+  end
+
+  def test_entity_shadow_shear_follows_the_sun
+    entity = { 'kind' => 'stone', 'x' => 5, 'y' => 5 }
+    menu = gpu_shadow_menu(%w[stone])
+    list = []
+    menu.send(:draw_entity_shadow, true, list, entity, 100.0, 100.0, 48.0, 0.0, nil)
+    noon_shear = Math.hypot(list[13], list[14])
+
+    morning = gpu_shadow_menu(%w[stone])
+    morning.instance_variable_set(:@sun_shadow, SunShadow.state(time_at(0.1)))
+    morning_list = []
+    morning.send(:draw_entity_shadow, true, morning_list, entity, 100.0, 100.0, 48.0, 0.0, nil)
+    assert_operator morning_list[13], :<, 0.0, 'утром тень уходит на запад'
+    assert_operator Math.hypot(morning_list[13], morning_list[14]), :>, noon_shear, 'у горизонта тень длиннее'
+
+    evening = gpu_shadow_menu(%w[stone])
+    evening.instance_variable_set(:@sun_shadow, SunShadow.state(time_at(0.9)))
+    evening_list = []
+    evening.send(:draw_entity_shadow, true, evening_list, entity, 100.0, 100.0, 48.0, 0.0, nil)
+    assert_operator evening_list[13], :>, 0.0, 'вечером тень уходит на восток'
+  end
+
+  def test_tree_shadow_copies_trunk_and_foliage_layers
+    entity = { 'kind' => 'tree', 'autumn_color' => 'yellow', 'x' => 5, 'y' => 5 }
+    menu = gpu_shadow_menu(%w[tree_bare tree tree_autumn_yellow tree_spring])
+    uvs = menu.instance_variable_get(:@gpu_uvs)
+    list = []
+    assert menu.send(:draw_entity_shadow, true, list, entity, 100.0, 100.0, 48.0, 1.0, time_from_clock('Лето', 'Июль'))
+    assert_equal WorldsMenu::GPU_INSTANCE_FLOATS * 2, list.length, 'ствол и крона дают две тени'
+    assert_equal uvs['tree_bare'], list[4, 4], 'первая тень — ствол'
+    assert_equal uvs['tree'], list[WorldsMenu::GPU_INSTANCE_FLOATS + 4, 4], 'вторая тень — крона'
+    assert_equal 1.0, list[15]
+    assert_equal 1.0, list[WorldsMenu::GPU_INSTANCE_FLOATS + 15]
+
+    winter = gpu_shadow_menu(%w[tree_bare tree tree_autumn_yellow tree_spring])
+    winter_list = []
+    assert winter.send(:draw_entity_shadow, true, winter_list, entity, 100.0, 100.0, 48.0, 1.0, time_from_clock('Зима', 'Январь'))
+    assert_equal WorldsMenu::GPU_INSTANCE_FLOATS, winter_list.length, 'зимой у дерева только ствол'
+    assert_equal uvs['tree_bare'], winter_list[4, 4]
+  end
+
+  def test_player_shadow_uses_current_player_sprite
+    menu = gpu_shadow_menu(%w[player_down_idle player_dead])
+    menu.instance_variable_set(:@game_session, Struct.new(:state).new({ 'health' => 5 }))
+    entity = { 'kind' => 'player', 'x' => 5, 'y' => 5 }
+    list = []
+    assert menu.send(:draw_entity_shadow, true, list, entity, 100.0, 100.0, 48.0, 0.0, nil)
+    assert_equal [0.0, 0.0, 0.05, 0.1], list[4, 4], 'тень игрока — его собственный спрайт'
+  end
+
+  def test_overlapping_entity_shadows_are_all_drawn
+    menu = gpu_shadow_menu(%w[stone])
+    entity = { 'kind' => 'stone', 'x' => 5, 'y' => 5 }
+    list = []
+    assert menu.send(:draw_entity_shadow, true, list, entity, 100.0, 100.0, 48.0, 0.0, nil)
+    assert menu.send(:draw_entity_shadow, true, list, entity, 102.0, 101.0, 48.0, 0.0, nil)
+    assert_equal WorldsMenu::GPU_INSTANCE_FLOATS * 2, list.length, 'обе перекрывающиеся тени нарисованы'
+    assert menu.send(:draw_entity_shadow, true, list, entity, 600.0, 100.0, 48.0, 0.0, nil)
+    assert_equal WorldsMenu::GPU_INSTANCE_FLOATS * 3, list.length
+  end
+
+  def test_dense_forest_draws_shadow_for_every_tree
+    menu = gpu_shadow_menu(%w[tree_bare tree])
+    entities = Array.new(5) { |index| { 'kind' => 'tree', 'autumn_color' => 'yellow', 'x' => 100 + index, 'y' => 100 } }
+    list = []
+    entities.each_with_index do |entity, index|
+      assert menu.send(:draw_entity_shadow, true, list, entity, 100.0 + index * 48.0, 100.0, 48.0, 0.0, time_from_clock('Лето', 'Июль')),
+             "у дерева #{index} должна быть тень"
+    end
+    assert_equal WorldsMenu::GPU_INSTANCE_FLOATS * 2 * entities.length, list.length
+  end
+
+  def test_drop_shadow_uses_item_sprite
+    menu = gpu_shadow_menu(%w[wood])
+    drop = { 'x' => 2.0, 'y' => 3.0, 'items' => { 'wood' => 1 } }
+    list = []
+    assert menu.send(:draw_drop_shadow, true, list, drop, 48.0, 0.0, 0.0)
+    assert_equal WorldsMenu::GPU_INSTANCE_FLOATS, list.length
+    assert_equal [0.0, 0.0, 0.05, 0.1], list[4, 4], 'тень дропа берёт спрайт предмета'
+    assert_equal 1.0, list[15], 'инстанс помечен как силуэт'
+    assert_equal 0.0, list[12]
+    night = gpu_shadow_menu(%w[wood])
+    night.instance_variable_set(:@sun_shadow, nil)
+    night_list = []
+    refute night.send(:draw_drop_shadow, true, night_list, drop, 48.0, 0.0, 0.0)
+    assert_empty night_list
+  end
+
+  def test_glimmer_shadow_sprite_uses_sprite_alpha_and_flattening
+    Dir.mktmpdir do |dir|
+      menu = WorldsMenu.allocate
+      menu.instance_variable_set(:@shadow_sprite_cache_dir, File.join(dir, 'shadow-sprites'))
+      path = menu.send(:shadow_sprite_file, 'player')
+      assert path && File.file?(path), 'PNG-силуэт должен создаваться'
+      source = ChunkyPNG::Image.from_file(WorldsMenu::SPRITE_PATHS.fetch('player'))
+      shadow = ChunkyPNG::Image.from_file(path)
+      assert_equal source.width, shadow.width
+      assert_equal [(source.height * WorldsMenu::SHADOW_FLATTEN).round, 1].max, shadow.height
+      transparent = 0
+      colored = 0
+      shadow.height.times do |y|
+        shadow.width.times do |x|
+          pixel = shadow[x, y]
+          alpha = ChunkyPNG::Color.a(pixel)
+          if alpha.zero?
+            transparent += 1
+          else
+            colored += 1
+            assert_equal [8, 12, 22], [ChunkyPNG::Color.r(pixel), ChunkyPNG::Color.g(pixel), ChunkyPNG::Color.b(pixel)]
+            assert_operator alpha, :<=, (255 * WorldsMenu::SHADOW_SPRITE_OPACITY).round
+          end
+        end
+      end
+      assert_operator colored, :>, 100, 'силуэт должен быть виден'
+      assert_operator transparent, :>, 0, 'углы спрайта прозрачны — это силуэт, а не прямоугольник'
+      assert_equal path, menu.send(:shadow_sprite_file, 'player'), 'файл кэшируется и переиспользуется'
+    end
+  end
+
+  def test_shaders_support_silhouette_color_and_shear
+    root = File.expand_path('..', __dir__)
+    vert = File.read(File.join(root, 'rust_engine', 'shaders', 'quad.vert.wgsl'), encoding: 'UTF-8')
+    frag = File.read(File.join(root, 'rust_engine', 'shaders', 'quad.frag.wgsl'), encoding: 'UTF-8')
+    assert_includes vert, '@location(4) shadow: vec3<f32>'
+    assert_includes vert, 'shadow.x * lift'
+    assert_includes frag, 'in.silhouette > 0.5'
+    assert_includes frag, 'rgb = in.color.rgb'
+  end
+
+  def test_cairo_silhouette_shadow_repeats_sprite_alpha
+    skip 'Cairo renderer is Linux-specific' unless RUBY_PLATFORM.include?('linux')
+    skip 'Cairo is unavailable' unless Platform.native_cairo? && Platform.cairo_library
+
+    texture = GroundTexture.new(WorldsMenu::SPRITE_PATHS.fetch('player'))
+    pixels = nil
+    CairoDraw.with_offscreen_surface(96, 96) do |ui_context|
+      texture.draw_shadow(ui_context, 16.0, 16.0, 64.0, 64.0,
+                          color: [8, 12, 22], opacity: 0.5, flatten: 0.3, shear_x: 12.0, shear_y: 0.0)
+      pixels = CairoDraw.pixels(ui_context, 96, 96)
+    end
+    texture.dispose
+
+    visible = pixels.select { |_b, _g, _r, a| a.positive? }
+    assert_operator visible.length, :>, 100, 'тень игрока должна быть видна'
+    assert_operator visible.length, :<, 1100, 'тень — силуэт, а не прямоугольник во всю высоту спрайта'
+    # Верхняя часть кадра пустая: спрайт сплющен к основанию.
+    assert_equal 0, pixels[10 * 96 + 40][3], 'выше сплющенного силуэта тени нет'
+    # Самый тёмный канал — синий (цвет тени [8, 12, 22]).
+    sample = visible.max_by { |_b, _g, _r, a| a }
+    assert_operator sample[0], :>=, sample[2], 'цвет тени синеватый'
   end
 end

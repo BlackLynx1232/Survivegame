@@ -80,6 +80,13 @@ class PlatformAppsTest < Minitest::Test
     assert_includes wine_source, 'wine'
     run_bat = File.read(File.join(ROOT, 'bin', 'run.bat'), encoding: 'UTF-8')
     assert_includes run_bat, 'runtime\\ruby\\bin\\ruby.exe'
+    engine_cross = File.join(ROOT, 'bin', 'build-rust-engine-windows')
+    assert File.executable?(engine_cross), 'bin/build-rust-engine-windows должен быть исполняемым'
+    cross_source = File.read(engine_cross, encoding: 'UTF-8')
+    assert_includes cross_source, 'x86_64-pc-windows-gnu'
+    assert_includes cross_source, 'RBCONFIG_CROSS_COMPILING=yes'
+    assert_includes cross_source, 'vendor/windows-x86_64'
+    assert_includes cross_source, 'x86intrin.h'
     engine_loader = File.read(File.join(ROOT, 'lib', 'survive_engine.rb'), encoding: 'UTF-8')
     assert_includes engine_loader, ".sub(/\\.dll\\z/i, '.so')"
   end

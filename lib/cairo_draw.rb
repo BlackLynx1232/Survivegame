@@ -49,6 +49,8 @@ module CairoDraw
       extern 'void cairo_translate(void*, double, double)'
       extern 'void cairo_rotate(void*, double)'
       extern 'void cairo_scale(void*, double, double)'
+      extern 'void cairo_transform(void*, void*)'
+      extern 'void cairo_matrix_init(void*, double, double, double, double, double, double)'
       extern 'void cairo_set_source_surface(void*, void*, double, double)'
         extern 'void cairo_paint(void*)'
       extern 'void cairo_paint_with_alpha(void*, double)'
@@ -70,6 +72,7 @@ module CairoDraw
   end
 
   CAIRO_OPERATOR_OVER = 2
+  CAIRO_OPERATOR_IN = 3
   CAIRO_OPERATOR_DEST_OUT = 9
   # Профиль ночного света костра: [доля радиуса, доля стираемой темноты].
   # У огня темнота исчезает полностью, к краю радиуса плавно возвращается.

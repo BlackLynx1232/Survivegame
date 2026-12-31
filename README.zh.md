@@ -82,7 +82,7 @@ bin\package-release.bat            # Windows
 - `dist/SurviveGame-windows-<arch>/` 与 `.zip`（Windows）。
 - **桌面应用**：`SurviveGame`（Linux）、`SurviveGame.exe`（Windows）、`SurviveGame.app`（macOS 应用包，含 `Info.plist`、`AppIcon.icns` 和 `Contents/MacOS/SurviveGame`）。
 - **引擎随包**：`vendor/<os>-<arch>/` 存放 Linux、Windows 和 macOS 的预构建引擎；`bin/build-vendor`（Windows 为 `bin\build-vendor.bat`）更新当前系统引擎，CI `.github/workflows/vendor.yml` 构建所有平台的引擎与桌面应用。
-- **在 Linux 上构建 Windows 版**：`bash bin/package-release-windows` 交叉构建 `dist/SurviveGame-windows-x86_64/`（预构建的 `vendor/windows-x86_64/survive_engine.dll`、`SurviveGame.exe`、便携式 Windows Ruby 3.3 和 Windows gem），`bash bin/run-wine` 通过 Wine 启动。
+- **在 Linux 上构建 Windows 版**：`bash bin/package-release-windows` 交叉构建 `dist/SurviveGame-windows-x86_64/`（预构建的 `vendor/windows-x86_64/survive_engine.dll`、`SurviveGame.exe`、便携式 Windows Ruby 3.3 和 Windows gem），`bash bin/run-wine` 通过 Wine 启动。 `bash bin/build-rust-engine-windows` 在 Linux 上用 MinGW-w64（UCRT）重新构建 `vendor/windows-x86_64/survive_engine.dll`。
 
 包内只包含应用（`lib`、`assets`、`locales`、`bin`、测试、README、Gemfile）、Rust 源码、对应平台的预编译引擎（`vendor/<os>-<arch>/`）和 Ruby gem 包（`vendor/gems/`）。不会包含 `.idea`、`.dsh`、`.vscode`、`.gigacode`、`.run` 或 `rust_engine/target`；脚本会剥离本地路径并检查包内不含开发者主目录路径。解压到任意位置后运行 `bash bin/run` 或 `bin\run.bat`。
 
@@ -201,7 +201,7 @@ Iron shears (1, 2 iron ingots):
 - **温度**：冬季空气在 1 月中旬迅速降至 -20 °C（12 月 1 日和 2 月底仍约为 -5 °C）；5 月和 9 月保持经典温度（5 月最后一天和 9 月 1 日为 +22 °C）。6 月 1 日气温已达 +25 °C，随后平滑而迅速地升到 7 月的 +45 °C，7 月中旬达到 +50 °C，8 月 10 日回落到 +25 °C，9 月 1 日回到 +22 °C。中暑现在从 +25 °C 就开始（原来是 +35 °C）：低于 0 °C 或达到 +25 °C 超过 15 秒后，每 5 秒损失 2 点生命；创造模式免疫。
 - **羊毛护甲**：每件始终增加保暖（头盔 +5 °C、胸甲 +10 °C、护腿 +7 °C、靴子 +3 °C）。整套 +25 °C 并提供 +5 °C 舒适下限，加热速度随套数增加。该加成在任意气温下生效，因此非严寒天气穿羊毛护甲会升温超过 +25 °C 并中暑；脱下后体温回落。暂无庇护所。
 - **粒子**：雨为多层密集斜向雨丝，长度、速度、透明度各异；雪为不同大小的分层雪花，摆动漂移，近处雪花有明亮核心。密度随窗口面积和「Частицы」设置缩放，并以少量 Cairo 路径批量绘制。
-- **太阳阴影**：按游戏时间东升、经南、西落；夏季更高（7 月约 60°），冬季更低（1 月约 30°）。阴影在日出日落时淡入淡出，不互相重叠，夜晚消失。
+- **太阳阴影**：按游戏时间东升、经南、西落；夏季更高（7 月约 60°），冬季更低（1 月约 30°）。阴影在日出日落时淡入淡出，不互相重叠，夜晚消失。 阴影会重现自身物体的轮廓：生物投下与自己形状相同的影子，树木投下树冠和树干的影子。
 - **夜晚与篝火光照**：清晨和傍晚是薄暮，夜晚最暗。点燃的篝火会在夜色中切出一个亮度半径：火堆周围明亮如昼，随距离增加黑暗平滑回归（半径为此前光晕的两倍，场景上不再叠加彩色光斑）。在 Vulkan 路径中，夜色与篝火光圈由片元着色器计算，因此点燃篝火不会增加 Cairo 开销。
 
 ## 保存与持久化

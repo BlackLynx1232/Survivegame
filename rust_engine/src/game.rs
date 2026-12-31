@@ -722,18 +722,25 @@ fn decode_chunk(chunk: &CachedChunk) -> Result<(Vec<Entity>, Vec<MiningProgress>
     let count = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
     let end = 4usize.checked_add(count).filter(|&n| n + 4 <= bytes.len()).ok_or("invalid cached entity count")?;
     let mut entities = Vec::with_capacity(count);
+    // Дедубликация по координатам: одна клетка чанка — не больше одной записи,
+    // поэтому записи data, iron_ore и coal_ore делят общее множество позиций.
+    let mut seen_positions = HashSet::new();
     for &record in &bytes[4..end] {
         let kind = [EntityKind::Tree, EntityKind::Bush, EntityKind::Stone, EntityKind::Animal][(record >> 6) as usize];
-        let local = i32::from(record & 63);
+        let position = record & 63;
+        if !seen_positions.insert(position) { return Err("duplicate cached entity position".into()); }
+        let local = i32::from(position);
         entities.push(Entity::new(kind, chunk.x * CHUNK + local % CHUNK, chunk.y * CHUNK + local / CHUNK));
     }
     for &local in &chunk.iron_ore {
         if local >= 64 { return Err("invalid cached iron ore position".into()); }
+        if !seen_positions.insert(local) { return Err("duplicate cached entity position".into()); }
         entities.push(Entity::new(EntityKind::IronOre, chunk.x * CHUNK + i32::from(local % 8),
                                   chunk.y * CHUNK + i32::from(local / 8)));
     }
     for &local in &chunk.coal_ore {
         if local >= 64 { return Err("invalid cached coal ore position".into()); }
+        if !seen_positions.insert(local) { return Err("duplicate cached entity position".into()); }
         entities.push(Entity::new(EntityKind::CoalOre, chunk.x * CHUNK + i32::from(local % 8),
                                   chunk.y * CHUNK + i32::from(local / 8)));
     }
@@ -780,10 +787,12 @@ fn decode_chunk(chunk: &CachedChunk) -> Result<(Vec<Entity>, Vec<MiningProgress>
         return Err("invalid cached mining count".into());
     }
     let mut mining = Vec::with_capacity(mining_count);
+    let mut mined_positions = HashSet::with_capacity(mining_count);
     for pair in bytes[end + 4..].chunks_exact(2) {
         if pair[0] >= 64 || !(1..=4).contains(&pair[1]) {
             return Err("invalid cached mining record".into());
         }
+        if !mined_positions.insert(pair[0]) { return Err("duplicate cached mining position".into()); }
         let local = i32::from(pair[0]);
         let x = chunk.x * CHUNK + local % CHUNK;
         let y = chunk.y * CHUNK + local / CHUNK;
@@ -792,15 +801,18 @@ fn decode_chunk(chunk: &CachedChunk) -> Result<(Vec<Entity>, Vec<MiningProgress>
         }
         mining.push(MiningProgress { x, y, hits: pair[1] });
     }
+    let mut track_positions = HashSet::new();
     for track in &chunk.snow_tracks {
-        if track.d > 7 || track.k > 1 || track.o > 1 || chunk_of(track.x, track.y) != (chunk.x, chunk.y) {
+        if track.d > 7 || track.k > 1 || track.o > 1 || chunk_of(track.x, track.y) != (chunk.x, chunk.y) ||
+            !track_positions.insert((track.x, track.y)) {
             return Err("invalid cached snow track".into());
         }
     }
+    let mut leaf_positions = HashSet::new();
     for leaf in &chunk.fallen_leaves {
         if leaf.x.abs_diff(0) > COORDINATE_LIMIT as u32 + 32 ||
             leaf.y.abs_diff(0) > COORDINATE_LIMIT as u32 + 32 ||
-            chunk_of(leaf.x, leaf.y) != (chunk.x, chunk.y) {
+            chunk_of(leaf.x, leaf.y) != (chunk.x, chunk.y) || !leaf_positions.insert((leaf.x, leaf.y)) {
             return Err("invalid cached fallen leaf".into());
         }
     }
@@ -1235,12 +1247,15 @@ fn generate_nearby(game: &mut Game) -> Result<(), String> {
                 animal.id = Some(game.next_animal_id);
                 game.next_animal_id = next;
             }
-            prior_entities.append(&mut entities);
-            prior_mining.append(&mut mining);
-            entities = prior_entities;
-            mining = prior_mining;
+            // Дедубликация по координатам: живые записи важнее старых из кэша.
+            entities.append(&mut prior_entities);
+            deduplicate_entities(&mut entities);
+            mining.append(&mut prior_mining);
+            deduplicate_mining(&mut mining);
             snow_tracks.extend(prior_tracks);
+            deduplicate_tracks(&mut snow_tracks);
             fallen_leaves.extend(prior_leaves);
+            deduplicate_leaves(&mut fallen_leaves);
         }
         game.cached_chunks.push(encode_chunk(chunk, &entities, &mining, &snow_tracks, &fallen_leaves)?);
         existing.remove(&chunk);
@@ -1252,9 +1267,13 @@ fn generate_nearby(game: &mut Game) -> Result<(), String> {
             if existing.contains(&chunk) { return Err("duplicate active chunk".into()); }
             let (entities, mining, snow_tracks, fallen_leaves) = decode_chunk(&entry)?;
             game.entities.extend(entities);
+            deduplicate_entities(&mut game.entities);
             game.mining.extend(mining);
+            deduplicate_mining(&mut game.mining);
             game.snow_tracks.extend(snow_tracks);
+            deduplicate_tracks(&mut game.snow_tracks);
             game.fallen_leaves.extend(fallen_leaves);
+            deduplicate_leaves(&mut game.fallen_leaves);
             game.generated_chunks.push(chunk);
             existing.insert(chunk);
         } else {
@@ -1281,6 +1300,7 @@ fn generate_nearby(game: &mut Game) -> Result<(), String> {
     }).collect();
     game.generated_chunks.extend(missing);
     game.entities.extend(chunks.into_iter().flatten());
+    deduplicate_entities(&mut game.entities);
     assign_tree_colors(game);
     game.water = game.generated_chunks.iter().flat_map(|&(cx, cy)|
         (cy * CHUNK..cy * CHUNK + CHUNK).flat_map(move |y|
@@ -1399,6 +1419,37 @@ fn adjacent(game: &Game, x: i32, y: i32) -> bool {
     (i64::from(x) - i64::from(game.x)).abs() + (i64::from(y) - i64::from(game.y)).abs() == 1
 }
 
+// Дедубликация по координатам: одна клетка — одна запись, первая запись
+// сохраняется (живые данные важнее старых записей из кэша чанков).
+fn deduplicate_entities(entities: &mut Vec<Entity>) {
+    let mut seen = HashSet::new();
+    entities.retain(|entity| seen.insert((entity.x, entity.y)));
+}
+
+fn deduplicate_mining(records: &mut Vec<MiningProgress>) {
+    let mut seen = HashSet::new();
+    records.retain(|record| seen.insert((record.x, record.y)));
+}
+
+fn deduplicate_tracks(tracks: &mut Vec<SnowTrack>) {
+    let mut seen = HashSet::new();
+    tracks.retain(|track| seen.insert((track.x, track.y)));
+}
+
+fn deduplicate_leaves(leaves: &mut Vec<FallenLeaf>) {
+    let mut seen = HashSet::new();
+    leaves.retain(|leaf| seen.insert((leaf.x, leaf.y)));
+}
+
+// Лечение старых сейвов: дубли по координатам среди сущностей, прогресса добычи,
+// снежных следов и опавших листьев отбрасываются до проверки состояния.
+fn deduplicate_game(game: &mut Game) {
+    deduplicate_entities(&mut game.entities);
+    deduplicate_mining(&mut game.mining);
+    deduplicate_tracks(&mut game.snow_tracks);
+    deduplicate_leaves(&mut game.fallen_leaves);
+}
+
 fn validate_metadata(game: &Game) -> Result<(), String> {
     if game.hostiles.len() > MAX_HOSTILES || game.next_hostile_id == 0 {
         return Err("invalid hostile count".into());
@@ -1414,8 +1465,12 @@ fn validate_metadata(game: &Game) -> Result<(), String> {
         }
     }
     let mut ids = HashSet::new();
+    let mut entity_positions = HashSet::new();
     if game.next_animal_id == 0 { return Err("invalid next animal id".into()); }
     for entity in &game.entities {
+        if !entity_positions.insert((entity.x, entity.y)) {
+            return Err("duplicate entity coordinates".into());
+        }
         if entity.kind == EntityKind::Animal {
             if !(1..=3).contains(&entity.health) || entity.scared > 5 || entity.wander_ticks > 64 ||
                 entity.sheared_ticks > WOOL_REGROW_TICKS || (!entity.sheared && entity.sheared_ticks != 0) ||
@@ -1439,6 +1494,12 @@ fn validate_metadata(game: &Game) -> Result<(), String> {
             animal.sheared_ticks > WOOL_REGROW_TICKS ||
             animal.id == 0 || animal.id >= game.next_animal_id || !ids.insert(animal.id) {
             return Err("invalid animal state".into());
+        }
+    }
+    let mut mining_positions = HashSet::new();
+    for record in &game.mining {
+        if !mining_positions.insert((record.x, record.y)) {
+            return Err("duplicate mining coordinates".into());
         }
     }
     let mut positions = HashSet::new();
@@ -1557,6 +1618,7 @@ fn animal_destination(game: &Game, active: &HashSet<(i32, i32)>, x: i32, y: i32,
         game.campfires.iter().any(|f| (f.x, f.y) == (nx, ny)) ||
         game.boats.iter().any(|b| (b.x, b.y) == (nx, ny)) ||
         game.chests.iter().any(|c| (c.x, c.y) == (nx, ny)) ||
+        game.tents.iter().any(|t| (t.x, t.y) == (nx, ny)) ||
         water_at(game, nx, ny) != 0 {
         return None;
     }
@@ -1575,6 +1637,7 @@ fn learned_direction(game: &Game, active: &HashSet<(i32, i32)>, x: i32, y: i32,
     occupied.extend(game.campfires.iter().map(|e| (e.x, e.y)));
     occupied.extend(game.boats.iter().map(|e| (e.x, e.y)));
     occupied.extend(game.chests.iter().map(|e| (e.x, e.y)));
+    occupied.extend(game.tents.iter().map(|e| (e.x, e.y)));
     occupied.insert((game.x, game.y));
     let mut tiles = [0u8; (SIZE * SIZE) as usize];
     tiles[(RADIUS * SIZE + RADIUS) as usize] = 1;
@@ -1615,6 +1678,7 @@ fn choose_wander_target(game: &Game, active: &HashSet<(i32, i32)>, id: u64,
         .chain(game.campfires.iter().map(|e| (e.x, e.y)))
         .chain(game.boats.iter().map(|e| (e.x, e.y)))
         .chain(game.chests.iter().map(|e| (e.x, e.y)))
+        .chain(game.tents.iter().map(|e| (e.x, e.y)))
         .chain(std::iter::once((game.x, game.y)))
         .collect();
     for attempt in 0..12u64 {
@@ -1772,7 +1836,8 @@ fn spawnable_positions(game: &Game, active: &HashSet<(i32, i32)>, context: &Spaw
                 game.hostiles.iter().any(|e| (e.x, e.y) == (x, y)) ||
                 game.campfires.iter().any(|e| (e.x, e.y) == (x, y)) ||
                 game.boats.iter().any(|e| (e.x, e.y) == (x, y)) ||
-                game.chests.iter().any(|e| (e.x, e.y) == (x, y)) { continue; }
+                game.chests.iter().any(|e| (e.x, e.y) == (x, y)) ||
+                game.tents.iter().any(|e| (e.x, e.y) == (x, y)) { continue; }
             candidates.push((x, y));
         }
     }
@@ -2072,6 +2137,7 @@ fn apply_action(game: &mut Game, action: &str) -> Result<(), String> {
         return Err("duplicate chunk coordinates".into());
     }
     migrate_terrain(game);
+    deduplicate_game(game);
     // Старые сохранения с остриженной овцой без таймера получают полный срок отрастания.
     for entity in game.entities.iter_mut().filter(|entity| entity.kind == EntityKind::Animal) {
         if entity.sheared && entity.sheared_ticks == 0 {
@@ -2102,7 +2168,8 @@ fn apply_action(game: &mut Game, action: &str) -> Result<(), String> {
                 !game.hostiles.iter().any(|e| (e.x, e.y) == (x, y)) &&
                 !game.campfires.iter().any(|f| (f.x, f.y) == (x, y)) &&
                 !game.boats.iter().any(|b| (b.x, b.y) == (x, y)) &&
-                !game.chests.iter().any(|c| (c.x, c.y) == (x, y)))
+                !game.chests.iter().any(|c| (c.x, c.y) == (x, y)) &&
+                !game.tents.iter().any(|t| (t.x, t.y) == (x, y)))
             .ok_or("no safe spawn position")?;
         (game.x, game.y) = spawn;
         game.health = 100;
@@ -2290,7 +2357,8 @@ fn apply_action(game: &mut Game, action: &str) -> Result<(), String> {
                 game.hostiles.iter().any(|e| (e.x, e.y) == (x, y)) ||
                 game.campfires.iter().any(|f| (f.x, f.y) == (x, y)) ||
                 game.boats.iter().any(|b| (b.x, b.y) == (x, y)) ||
-                game.chests.iter().any(|c| (c.x, c.y) == (x, y)) {
+                game.chests.iter().any(|c| (c.x, c.y) == (x, y)) ||
+                game.tents.iter().any(|t| (t.x, t.y) == (x, y)) {
                 return Err("boat placement unavailable".into());
             }
             if game.inventory.boat == 0 { return Err("boat not owned".into()); }
@@ -2316,7 +2384,8 @@ fn apply_action(game: &mut Game, action: &str) -> Result<(), String> {
                 !game.hostiles.iter().any(|e| (e.x, e.y) == (x, y)) &&
                 !game.campfires.iter().any(|f| (f.x, f.y) == (x, y)) &&
                 !game.boats.iter().any(|b| (b.x, b.y) == (x, y)) &&
-                !game.chests.iter().any(|c| (c.x, c.y) == (x, y)))
+                !game.chests.iter().any(|c| (c.x, c.y) == (x, y)) &&
+                !game.tents.iter().any(|t| (t.x, t.y) == (x, y)))
                 .ok_or("no free shore next to boat")?;
             game.x = target.0;
             game.y = target.1;
@@ -2368,7 +2437,8 @@ fn apply_action(game: &mut Game, action: &str) -> Result<(), String> {
                 game.hostiles.iter().any(|e| (e.x, e.y) == (x, y)) ||
                 game.campfires.iter().any(|f| (f.x, f.y) == (x, y)) ||
                 game.boats.iter().any(|b| (b.x, b.y) == (x, y)) ||
-                game.chests.iter().any(|c| (c.x, c.y) == (x, y)) {
+                game.chests.iter().any(|c| (c.x, c.y) == (x, y)) ||
+                game.tents.iter().any(|t| (t.x, t.y) == (x, y)) {
                 return Err("fire position is occupied".into());
             }
             game.inventory.campfire -= 1;
@@ -2385,7 +2455,8 @@ fn apply_action(game: &mut Game, action: &str) -> Result<(), String> {
                 game.hostiles.iter().any(|e| (e.x, e.y) == (x, y)) ||
                 game.campfires.iter().any(|f| (f.x, f.y) == (x, y)) ||
                 game.boats.iter().any(|b| (b.x, b.y) == (x, y)) ||
-                game.chests.iter().any(|c| (c.x, c.y) == (x, y)) {
+                game.chests.iter().any(|c| (c.x, c.y) == (x, y)) ||
+                game.tents.iter().any(|t| (t.x, t.y) == (x, y)) {
                 return Err("chest position is occupied".into());
             }
             game.inventory.chest -= 1;
@@ -4289,6 +4360,74 @@ mod tests {
         let mut game = initial_game(3).unwrap();
         game.generated_chunks.push(game.generated_chunks[0]);
         assert!(action(&mut game, "inspect").is_err());
+    }
+
+    #[test]
+    fn duplicate_coordinates_are_deduplicated_on_load() {
+        let mut game = initial_game(42).unwrap();
+        let sample = game.entities[0].clone();
+        game.entities.push(sample.clone());
+        let unique_entities = game.entities.len() - 1;
+        game.mining.push(MiningProgress { x: sample.x, y: sample.y, hits: 1 });
+        game.mining.push(MiningProgress { x: sample.x, y: sample.y, hits: 2 });
+        // Дубли по координатам лечатся при загрузке: одна клетка — одна запись.
+        action(&mut game, "inspect").unwrap();
+        assert_eq!(game.entities.len(), unique_entities, "дубль сущности отброшен");
+        let mut positions = HashSet::new();
+        assert!(game.entities.iter().all(|entity| positions.insert((entity.x, entity.y))));
+        assert_eq!(game.mining.len(), 1, "дубль прогресса добычи отброшен");
+        assert_eq!(game.mining[0].hits, 1, "сохраняется первая запись");
+    }
+
+    #[test]
+    fn validate_metadata_rejects_duplicate_entity_and_mining_coordinates() {
+        let mut game = initial_game(42).unwrap();
+        assert!(validate_metadata(&game).is_ok());
+        let duplicate = game.entities[0].clone();
+        game.entities.push(duplicate);
+        assert_eq!(validate_metadata(&game).unwrap_err(), "duplicate entity coordinates");
+
+        let mut game = initial_game(42).unwrap();
+        let entity = game.entities[0].clone();
+        game.mining.push(MiningProgress { x: entity.x, y: entity.y, hits: 1 });
+        game.mining.push(MiningProgress { x: entity.x, y: entity.y, hits: 2 });
+        assert_eq!(validate_metadata(&game).unwrap_err(), "duplicate mining coordinates");
+    }
+
+    #[test]
+    fn decode_chunk_rejects_duplicate_positions() {
+        let mut game = initial_game(42).unwrap();
+        let chunk = (2, 1);
+        let entities: Vec<Entity> = game.entities.iter()
+            .filter(|entity| chunk_of(entity.x, entity.y) == chunk).cloned().collect();
+        assert!(!entities.is_empty());
+        let mut duplicates = entities.clone();
+        duplicates.push(entities[0].clone());
+        let encoded = encode_chunk(chunk, &duplicates, &[], &[], &[]).unwrap();
+        assert_eq!(decode_chunk(&encoded).err().as_deref(), Some("duplicate cached entity position"));
+
+        let mut target = entities.iter().find(|entity| entity.kind != EntityKind::Animal)
+            .expect("в чанке есть обычная сущность").clone();
+        target.kind = EntityKind::Stone;
+        let mining = vec![MiningProgress { x: target.x, y: target.y, hits: 1 },
+                          MiningProgress { x: target.x, y: target.y, hits: 2 }];
+        let encoded = encode_chunk(chunk, &[target], &mining, &[], &[]).unwrap();
+        assert_eq!(decode_chunk(&encoded).err().as_deref(), Some("duplicate cached mining position"));
+    }
+
+    #[test]
+    fn tent_tile_blocks_placement_and_movement() {
+        let mut game = initial_game(42).unwrap();
+        game.entities.retain(|entity| !within_distance_one(entity.x, entity.y, 16, 8));
+        game.inventory.tent = 1;
+        game.inventory.campfire = 1;
+        game.inventory.chest = 1;
+        action(&mut game, "place_tent:17:8").unwrap();
+        assert_rejected_unchanged(&mut game, "place_fire:17:8");
+        assert_rejected_unchanged(&mut game, "place_chest:17:8");
+        let active: HashSet<_> = game.generated_chunks.iter().copied().collect();
+        assert!(animal_destination(&game, &active, 17, 9, 0, -1).is_none(),
+                "животное не заходит на клетку палатки");
     }
 
     fn assert_rejected_unchanged(game: &mut Game, command: &str) {

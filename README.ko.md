@@ -82,7 +82,7 @@ bin\package-release.bat            # Windows
 - `dist/SurviveGame-windows-<arch>/` 및 `.zip`(Windows)
 - **데스크톱 앱**: `SurviveGame`(Linux), `SurviveGame.exe`(Windows), `SurviveGame.app`(macOS 번들: `Info.plist`, `AppIcon.icns`, `Contents/MacOS/SurviveGame`).
 - **벤더 엔진**: `vendor/<os>-<arch>/`에 Linux·Windows·macOS용 사전 빌드 엔진이 있습니다. `bin/build-vendor`(Windows는 `bin\build-vendor.bat`)로 현재 OS 엔진을 갱신하며, CI `.github/workflows/vendor.yml`이 모든 플랫폼의 엔진과 앱을 빌드합니다.
-- **Linux에서 Windows 빌드**: `bash bin/package-release-windows`가 `dist/SurviveGame-windows-x86_64/`를 크로스 빌드하고(사전 빌드된 `vendor/windows-x86_64/survive_engine.dll`, `SurviveGame.exe`, 포터블 Windows Ruby 3.3, Windows gem), `bash bin/run-wine`으로 Wine을 통해 실행합니다.
+- **Linux에서 Windows 빌드**: `bash bin/package-release-windows`가 `dist/SurviveGame-windows-x86_64/`를 크로스 빌드하고(사전 빌드된 `vendor/windows-x86_64/survive_engine.dll`, `SurviveGame.exe`, 포터블 Windows Ruby 3.3, Windows gem), `bash bin/run-wine`으로 Wine을 통해 실행합니다. `bash bin/build-rust-engine-windows`는 Linux에서 MinGW-w64(UCRT)로 `vendor/windows-x86_64/survive_engine.dll`을 다시 빌드합니다.
 
 패키지에는 앱(`lib`, `assets`, `locales`, `bin`, 테스트, README, Gemfile), Rust 소스, 플랫폼용 사전 빌드 엔진(`vendor/<os>-<arch>/`), Ruby gem 번들(`vendor/gems/`)이 포함됩니다. `.idea`, `.dsh`, `.vscode`, `.gigacode`, `.run` 폴더와 `rust_engine/target`은 제외되며, 스크립트는 네이티브 확장을 정리하고 개발자 홈 디렉터리 경로가 남아 있으면 실패합니다. 압축을 풀고 `bash bin/run`(또는 `bin\run.bat`)을 실행하세요.
 
@@ -201,7 +201,7 @@ Iron shears (1, 2 iron ingots):
 - **기온**: 겨울에는 1월 중순에 -20 °C까지 빠르게 떨어집니다(12월 1일과 2월 말은 -5 °C 부근). 5월과 9월은 고전적인 기온(5월 마지막 날과 9월 1일 +22 °C) 그대로입니다. 6월 1일에는 이미 +25 °C이며, 완만하지만 빠르게 7월 초 +45 °C까지 오르고 7월 중순 +50 °C에 이르며, 8월 10일에 +25 °C, 9월 1일에 +22 °C로 돌아옵니다. 과열은 이제 +25 °C부터 시작됩니다(이전 +35 °C): 0 °C 미만 또는 +25 °C 이상이 15초 지속되면 5초마다 피해 2; 크리에이티브는 면역.
 - **양털 방어구**: 각 부위가 항상 보온을 더합니다(투구 +5 °C, 흉갑 +10 °C, 바지 +7 °C, 부츠 +3 °C). 풀 세트는 +25 °C와 쾌적 하한 +5 °C를 주며 가열 속도가 세트에 비례해 증가합니다. 보너스는 모든 기온에서 적용되므로 영하가 아닌 날씨에는 +25 °C를 넘겨 과열 피해를 줄 수 있고, 벗으면 체온이 내려갑니다. 대피소는 미구현.
 - **입자**: 비는 길이·속도·불투명도가 다양한 다층 대각선 빗줄기, 눈은 크기가 다른 층상 눈송이에 흔들림과 가까운 눈송이의 밝은 핵. 밀도는 창 크기와 「Частицы」 설정에 따라 조절되며 몇 번의 Cairo 경로 채우기로 일괄 그립니다.
-- **태양 그림자**: 동쪽에서 떠서 남쪽을 지나 서쪽으로 지며, 여름에는 높고(7월 ≈60°) 겨울에는 낮습니다(1월 ≈30°). 지평선 근처에서 사라지고 서로 겹치지 않으며 밤에는 없습니다.
+- **태양 그림자**: 동쪽에서 떠서 남쪽을 지나 서쪽으로 지며, 여름에는 높고(7월 ≈60°) 겨울에는 낮습니다(1월 ≈30°). 지평선 근처에서 사라지고 서로 겹치지 않으며 밤에는 없습니다. 그림자는 대상의 실루엣을 그대로 따라갑니다. 몹은 몹 모양의 그림자를, 나무는 잎과 줄기 모양의 그림자를 드리웁니다.
 - **밤과 모닥불 불빛**: 아침과 저녁은 박명이고 밤이 가장 어둡습니다. 켜진 모닥불은 밤의 어둠 속에서 밝기 반경을 잘라냅니다. 불 주변은 낮처럼 밝고, 멀어질수록 어둠이 부드럽게 돌아옵니다(반경은 이전 빛의 두 배이며 장면 위에 색색의 빛무리는 없습니다). Vulkan 경로에서는 밤의 어둠과 모닥불 빛 원을 프래그먼트 셰이더가 계산하므로, 모닥불을 켜도 Cairo 작업이 늘지 않습니다.
 
 ## 저장 및 지속성

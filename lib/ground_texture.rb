@@ -105,6 +105,35 @@ class GroundTexture
     cairo.cairo_restore(cairo_context)
   end
 
+  # Тень-силуэт объекта: спрайт перекрашивается в плоский цвет тени (оператор IN
+  # сохраняет только альфу), низ остаётся на основании объекта, верх сплющивается
+  # и сдвигается вдоль направления тени — форма тени совпадает с объектом.
+  def draw_shadow(context, x, y, width, height, color:, opacity: 1.0, flatten: 0.3, shear_x: 0.0, shear_y: 0.0)
+    return if disposed?
+
+    cr = context_pointer(context)
+    api = CairoDraw.cairo
+    matrix = Fiddle::Pointer.malloc(48)
+    base_y = y + height
+    flat_height = height * flatten
+    # Матрица переводит пиксели спрайта (u, v) в экранные координаты тени.
+    api.cairo_matrix_init(matrix,
+                          width / @width.to_f, 0.0,
+                          -shear_x / @height.to_f, (flat_height - shear_y) / @height.to_f,
+                          x.to_f + shear_x, base_y - flat_height + shear_y)
+    api.cairo_save(cr)
+    api.cairo_push_group(cr)
+    api.cairo_transform(cr, matrix)
+    api.cairo_set_source_surface(cr, @surface, 0.0, 0.0)
+    api.cairo_paint(cr)
+    api.cairo_set_operator(cr, CairoDraw::CAIRO_OPERATOR_IN)
+    api.cairo_set_source_rgba(cr, color[0] / 255.0, color[1] / 255.0, color[2] / 255.0, 1.0)
+    api.cairo_paint(cr)
+    api.cairo_pop_group_to_source(cr)
+    api.cairo_paint_with_alpha(cr, opacity.to_f)
+    api.cairo_restore(cr)
+  end
+
   private
 
   def scaled_ground_pattern(scale)
