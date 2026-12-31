@@ -101,7 +101,7 @@ Pakiety są zależne od platformy (silnik i natywne gemy budowane dla docelowego
 | Zjedz wybrane jedzenie | `F` |
 | Zbierz najbliższy krzak / wykop najbliższy kamień | `I` |
 | Wytwórz topór z dostępnych surowców | `C` |
-| Nakładka statystyk (FPS, GPU, JIT) | `F3` |
+| Licznik FPS (lewy górny róg) | zawsze włączony |
 | Zoom kamery (widok ×2 na maksimum) | `Z` lub kółko myszy |
 | Pauza / sterowanie / lista światów | `Escape` |
 
@@ -218,8 +218,8 @@ Pełny zestaw: 24 wełny. Każda część jest unikalna, pasuje tylko do swojego
 - **Fallback**: Cairo/Glimmer na macOS/Windows lub bez Vulkanu; rozgrywka bez zmian.
 - **Culling**: Rust zwraca konserwatywne indeksy widocznych encji/dropów; na GTK/Cairo druga passa pomija obiekty całkowicie zakryte nieprzezroczystymi pikselami sprite'ów (cache alfa PNG, kolejność rysowania, animacje; gracz zawsze widoczny). Filtrowane jest tylko rysowanie.
 - **Pomiary**: przepustowość CPU ≈5× bazy (`bin/bench-cpu`); klatka GPU ≈2,5× szybsza niż stara ścieżka Cairo (`bin/bench-frame`: Vulkan 0,77 ms + 1,00 ms blit kontra Cairo 2,48 ms).
-- **Statystyki**: domyślnie ukryte, `F3` włącza: FPS przerysowań, wygładzony czas klatki, czas GPU i zysk FPS względem CPU, stan JIT (YJIT/RJIT lub interpreter) i FPS silnika.
-- **Animacja**: timer do 30 Hz; statyczne ekrany i pauza nie są ciągle przerysowywane; pogoda i liście do 15 Hz. JIT włącza się leniwie po otwarciu świata (`SURVIVE_JIT=0` wyłącza).
+- **Statystyki**: licznik FPS jest zawsze widoczny w lewym górnym rogu i pokazuje jedną wartość FPS — rzeczywistą prędkość renderowania (logika gry nadal tyka z 30 Hz).
+- **Animacja**: logika gry tyka z 30 Hz, ale w świecie obraz jest przerysowywany tak szybko, jak pozwala koszt klatki — FPS w lewym górnym rogu to rzeczywista prędkość renderowania, więc optymalizacje są tam widoczne; statyczne ekrany i pauza nie są ciągle przerysowywane; pogoda i liście do 15 Hz; warstwa śniegu ze śladami jest wektoryzowana przez Numo::NArray, jeśli gem jest zainstalowany (`SURVIVE_NO_NUMO=1` wyłącza). JIT włącza się leniwie po otwarciu świata (`SURVIVE_JIT=0` wyłącza).
 - **Zasoby**: tekstury, powierzchnie Cairo i sprite'y zwalniane po wyjściu ze świata; procesy dźwiękowe odłączane i zatrzymywane przy zamknięciu gry.
 
 ## Ustawienia i lokalizacja
@@ -288,3 +288,4 @@ Sprite'y postaci, zwierząt, obiektów i przedmiotów to oryginalne ilustracje 2
 | `BUNDLE_PATH` | Nadpisanie katalogu gemów Bundlera |
 | `RAYON_NUM_THREADS` | Ograniczenie wątków Rayon |
 | `WAYLAND_DISPLAY` | Wykrywane w Linuxie dla ścieżki okna/ikony Wayland |
+| `SURVIVE_NO_NUMO` | Wyłącz przyspieszenie warstwy śniegu przez Numo::NArray (powrót do czystego Ruby) |

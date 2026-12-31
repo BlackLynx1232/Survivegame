@@ -101,7 +101,7 @@ Pakete sind plattformspezifisch (Engine und native Gems werden für Ziel-OS/Arch
 | Gewähltes Essen essen | `F` |
 | Nächsten Busch sammeln / Stein abbauen | `I` |
 | Axt aus vorhandenen Ressourcen bauen | `C` |
-| Statistik-Overlay (FPS, GPU, JIT) | `F3` |
+| FPS-Anzeige (oben links) | immer an |
 | Kamera-Zoom (maximal doppelte Sichtweite) | `Z` oder Mausrad |
 | Pause / Steuerung / Weltliste | `Escape` |
 
@@ -218,8 +218,8 @@ Volles Set: 24 Wolle. Jedes Teil ist einzigartig, passt nur in seinen Slot und w
 - **Fallback**: Cairo/Glimmer unter macOS/Windows oder ohne Vulkan; Gameplay bleibt gleich.
 - **Culling**: Rust liefert konservative Indizes sichtbarer Entities/Drops; unter GTK/Cairo überspringt ein zweiter Durchgang Objekte, die vollständig von opaken Sprite-Pixeln verdeckt sind (PNG-Alpha-Cache, Zeichenreihenfolge, Animationen; Spieler bleibt). Nur die Zeichenliste wird gefiltert.
 - **Messungen**: CPU-Durchsatz ≈5× Basis (`bin/bench-cpu`); GPU-Frame ≈2,5× schneller als alter Cairo-Pfad (`bin/bench-frame`: Vulkan 0,77 ms + 1,00 ms Blit vs. Cairo 2,48 ms).
-- **Statistik**: standardmäßig verborgen, `F3` schaltet um: Redraw-FPS, geglättete Frame-Zeit, GPU-Zeit und FPS-Gewinn gegenüber CPU, JIT-Status (YJIT/RJIT oder Interpreter), Engine-FPS.
-- **Animation**: Timer bis 30 Hz; statische/Pausen-Bildschirme werden nicht ständig neu gezeichnet; Wetter/Blätter bis 15 Hz. JIT wird nach Öffnen einer Welt faul aktiviert (`SURVIVE_JIT=0` deaktiviert).
+- **Statistik**: Die FPS-Anzeige ist immer oben links sichtbar und zeigt einen einzigen FPS-Wert — die echte Renderrate (die Spiellogik tickt weiter mit 30 Hz).
+- **Animation**: Die Spiellogik tickt mit 30 Hz, in einer Welt wird das Bild aber so schnell neu gezeichnet, wie es die Frame-Kosten erlauben — die FPS-Zahl oben links ist die echte Renderrate, Optimierungen sind dort sichtbar; statische/Pausen-Bildschirme werden nicht ständig neu gezeichnet; Wetter/Blätter bis 15 Hz; die Schneeschicht mit Spuren ist mit Numo::NArray vektorisiert, wenn das Gem installiert ist (`SURVIVE_NO_NUMO=1` deaktiviert). JIT wird nach Öffnen einer Welt faul aktiviert (`SURVIVE_JIT=0` deaktiviert).
 - **Ressourcen**: Texturen, Cairo-Oberflächen und Sprites werden beim Verlassen einer Welt freigegeben; Sound-Prozesse werden beim Beenden getrennt und gestoppt.
 
 ## Einstellungen und Lokalisierung
@@ -288,3 +288,4 @@ Charakter-, Tier-, Objekt- und Item-Sprites sind eigene 2D-Illustrationen. Boden
 | `BUNDLE_PATH` | Bundler-Gem-Verzeichnis überschreiben |
 | `RAYON_NUM_THREADS` | Rayon-Threads begrenzen |
 | `WAYLAND_DISPLAY` | Unter Linux für Wayland-Fenster/Icon-Pfad erkannt |
+| `SURVIVE_NO_NUMO` | Numo::NArray-Beschleunigung der Schneeschicht abschalten (reiner Ruby-Pfad) |

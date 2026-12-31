@@ -101,7 +101,7 @@ Los paquetes son específicos de plataforma (motor y gemas nativas se compilan p
 | Comer la comida seleccionada | `F` |
 | Recolectar arbusto / minar piedra cercana | `I` |
 | Crear un hacha con los recursos disponibles | `C` |
-| Superposición de estadísticas (FPS, GPU, JIT) | `F3` |
+| Contador FPS (esquina superior izquierda) | siempre activo |
 | Zoom de cámara (vista ×2 como máximo) | `Z` o rueda del ratón |
 | Pausa / controles / lista de mundos | `Escape` |
 
@@ -218,8 +218,8 @@ Conjunto completo: 24 lana. Cada pieza es única, solo cabe en su ranura y se gu
 - **Alternativa**: Cairo/Glimmer en macOS/Windows o sin Vulkan; la jugabilidad no cambia.
 - **Culling**: Rust devuelve índices conservadores de entidades/objetos visibles; en GTK/Cairo una segunda pasada omite objetos totalmente cubiertos por píxeles opacos (caché alfa PNG, orden de dibujo y animaciones; el jugador siempre se conserva). Solo se filtra el dibujo.
 - **Mediciones**: rendimiento CPU ≈5× la base (`bin/bench-cpu`); frame GPU ≈2,5× más rápido que la ruta Cairo (`bin/bench-frame`: Vulkan 0,77 ms + 1,00 ms volcado frente a Cairo 2,48 ms).
-- **Estadísticas**: ocultas por defecto, `F3` las alterna: FPS de redibujado, tiempo de frame suavizado, tiempo GPU y ganancia de FPS frente a CPU, estado JIT (YJIT/RJIT o intérprete) y FPS del motor.
-- **Animación**: temporizador hasta 30 Hz; pantallas estáticas o en pausa no se redibujan continuamente; clima y hojas hasta 15 Hz. El JIT se activa de forma perezosa tras abrir un mundo (`SURVIVE_JIT=0` para desactivar).
+- **Estadísticas**: el contador de FPS se muestra siempre en la esquina superior izquierda con un único valor FPS: la velocidad real de render (la lógica del juego sigue a 30 Hz).
+- **Animación**: la lógica del juego avanza a 30 Hz, pero dentro de un mundo la imagen se redibuja tan rápido como permite el coste del fotograma: los FPS de la esquina superior izquierda son la velocidad real de render, así que las optimizaciones se ven ahí; las pantallas estáticas o en pausa no se redibujan continuamente; clima y hojas hasta 15 Hz; la capa de nieve con huellas se vectoriza con Numo::NArray si el gem está instalado (`SURVIVE_NO_NUMO=1` lo desactiva). El JIT se activa de forma perezosa tras abrir un mundo (`SURVIVE_JIT=0` para desactivar).
 - **Recursos**: texturas, superficies Cairo y sprites se liberan al salir de un mundo; los procesos de sonido se separan y detienen al cerrar el juego.
 
 ## Ajustes y localización
@@ -288,3 +288,4 @@ Los sprites de personaje, animales, objetos e ítems son ilustraciones 2D origin
 | `BUNDLE_PATH` | Sobrescribir la carpeta de gemas de Bundler |
 | `RAYON_NUM_THREADS` | Limitar hilos de Rayon |
 | `WAYLAND_DISPLAY` | Detectado en Linux para la ruta de ventana/icono Wayland |
+| `SURVIVE_NO_NUMO` | Desactivar la aceleración Numo::NArray de la capa de nieve (vuelve a Ruby puro) |

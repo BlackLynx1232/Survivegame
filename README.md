@@ -137,7 +137,7 @@ target OS/architecture and Ruby ABI). Build each package on that OS:
 | Eat selected food | `F` |
 | Gather nearest bush / mine nearest stone | `I` |
 | Craft an axe from available resources | `C` |
-| Debug stats overlay (FPS, GPU, JIT) | `F3` |
+| FPS counter (top-left) | always on |
 | Zoom out / zoom in (view twice as far at max) | `Z` or mouse wheel |
 | Pause menu / controls / worlds list | `Escape` |
 
@@ -414,13 +414,14 @@ slot and is saved with the inventory.
   (`bin/bench-cpu`); GPU frame cost ≈2.5× faster than the old Cairo sprite path
   (`bin/bench-frame`; Vulkan 0.77 ms + 1.00 ms blit vs 2.48 ms Cairo on the
   reference machine).
-- **Statistics**: hidden by default, toggled with `F3`; shows redraw FPS,
-  smoothed frame time, GPU stage time and FPS gain over the CPU path, JIT status
-  (YJIT/RJIT or interpreter) and engine frame rate.
-- **Animation/refresh**: timer up to 30 Hz; static or paused screens are not
-  redrawn continuously; weather and leaves refresh at up to 15 Hz. JIT
-  compilation is enabled lazily after a world opens (disable with
-  `SURVIVE_JIT=0`).
+- **Statistics**: the FPS counter is always shown in the top-left corner and displays a single FPS number — the real render frame rate (game logic still ticks at 30 Hz).
+- **Animation/refresh**: game logic ticks at 30 Hz, while in a world the
+  picture is redrawn as fast as the frame cost allows — the top-left FPS counter is
+  the real render rate, so optimizations are visible there; static or paused
+  screens are not redrawn continuously; weather and leaves refresh at up to
+  15 Hz; the snow layer with tracks is vectorized with Numo::NArray when the gem
+  is installed (`SURVIVE_NO_NUMO=1` disables it). JIT compilation is enabled
+  lazily after a world opens (disable with `SURVIVE_JIT=0`).
 - **Resources**: generated trees, ground textures and Cairo surfaces are
   released when leaving a world; spawned sound processes are detached and
   stopped when the game exits.
@@ -520,3 +521,4 @@ texture from Poly Haven ([CC0](https://polyhaven.com/license)).
 | `BUNDLE_PATH` | Override the Bundler gem directory |
 | `RAYON_NUM_THREADS` | Limit/override Rayon worker threads |
 | `WAYLAND_DISPLAY` | Detected on Linux to choose the Wayland window/icon path |
+| `SURVIVE_NO_NUMO` | Disable Numo::NArray acceleration of the snow layer (pure Ruby fallback) |

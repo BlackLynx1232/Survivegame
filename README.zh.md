@@ -101,7 +101,7 @@ bin\package-release.bat            # Windows
 | 吃下当前食物 | `F` |
 | 采集最近灌木 / 挖掘最近石头 | `I` |
 | 用现有材料制作斧头 | `C` |
-| 统计覆盖层（FPS、GPU、JIT） | `F3` |
+| FPS 计数器（左上角） | 始终开启 |
 | 缩放镜头（最大视野扩大一倍） | `Z` 或鼠标滚轮 |
 | 暂停菜单 / 控制设置 / 世界列表 | `Escape` |
 
@@ -218,8 +218,8 @@ Iron shears (1, 2 iron ingots):
 - **回退路径**：macOS/Windows 或没有 Vulkan 时使用 Cairo/Glimmer，玩法不变。
 - **裁剪**：Rust 返回保守可见的实体/掉落物索引；在 GTK/Cairo 上还会有第二遍裁剪，跳过被不透明精灵像素完全遮住的物体（缓存 PNG 透明度，考虑绘制顺序和动画，玩家始终保留）。只过滤绘制列表，不影响模拟和存档。
 - **性能指标**：CPU 动作吞吐约为原始的 5 倍（`bin/bench-cpu`）；GPU 帧耗时约为旧 Cairo 路径的 2.5 分之一（`bin/bench-frame`：Vulkan 0.77 ms + 1.00 ms 合成，对比 Cairo 2.48 ms）。
-- **统计**：默认隐藏，按 `F3` 切换：重绘 FPS、平滑帧时间、GPU 阶段耗时与相对 CPU 的 FPS 提升、JIT 状态（YJIT/RJIT 或解释器）和引擎帧率。
-- **刷新**：动画计时器最高 30 Hz；静态或暂停画面不持续重绘；天气和落叶最高 15 Hz。JIT 在打开世界后延迟启用（`SURVIVE_JIT=0` 可禁用）。
+- **统计**：FPS 计数器始终显示在左上角，只展示一个 FPS 数值——真实渲染速度（游戏逻辑仍以 30 Hz 运行）。
+- **刷新**：游戏逻辑以 30 Hz 运行，但世界中的画面会按帧开销允许的速度尽快重绘——左上角的 FPS 就是真实渲染速度，因此优化会直接体现在上面；静态或暂停画面不持续重绘；天气和落叶最高 15 Hz；如果安装了 Numo::NArray，雪层与脚印会以向量化计算（`SURVIVE_NO_NUMO=1` 可禁用）。JIT 在打开世界后延迟启用（`SURVIVE_JIT=0` 可禁用）。
 - **资源**：离开世界时释放生成的树木、地面纹理和 Cairo 表面；游戏退出时停止并分离声音子进程。
 
 ## 设置与本地化
@@ -288,3 +288,4 @@ python3 test/mob_navigation_test.py
 | `BUNDLE_PATH` | 覆盖 Bundler 的 gem 目录 |
 | `RAYON_NUM_THREADS` | 限制/覆盖 Rayon 线程数 |
 | `WAYLAND_DISPLAY` | Linux 下用于选择 Wayland 窗口/图标路径 |
+| `SURVIVE_NO_NUMO` | 禁用雪层的 Numo::NArray 加速（回退到纯 Ruby 路径） |

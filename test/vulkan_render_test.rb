@@ -148,12 +148,9 @@ class VulkanRenderTest < Minitest::Test
       assert_equal 201, menu.instance_variable_get(:@gpu_render_quads)
 
       menu.send(:record_frame_cost, 0.0025)
+      menu.instance_variable_set(:@current_fps, 120)
       label = menu.send(:fps_label)
-      assert_includes label, 'FPS:'
-      assert_includes label, 'кадр:'
-      assert_includes label, 'GPU:'
-      assert_includes label, 'JIT:'
-      assert_match(/[+-]\d+% FPS к CPU/, label)
+      assert_equal 'FPS: 120', label
     ensure
       menu.send(:dispose_game_textures)
     end

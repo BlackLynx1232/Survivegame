@@ -101,7 +101,7 @@ bin\package-release.bat            # Windows
 | 선택한 음식 먹기 | `F` |
 | 가장 가까운 덤불 채집 / 돌 채굴 | `I` |
 | 가진 재료로 도끼 제작 | `C` |
-| 통계 오버레이(FPS, GPU, JIT) | `F3` |
+| FPS 카운터(왼쪽 위) | 항상 표시 |
 | 카메라 줌(최대 시야 2배) | `Z` 또는 마우스 휠 |
 | 일시정지 / 조작 설정 / 월드 목록 | `Escape` |
 
@@ -218,8 +218,8 @@ Iron shears (1, 2 iron ingots):
 - **폴백**: macOS/Windows 또는 Vulkan이 없으면 Cairo/Glimmer를 사용하며 게임플레이는 동일합니다.
 - **컬링**: Rust가 보수적 가시 엔티티/드롭 인덱스를 반환하고, GTK/Cairo에서는 불투명 스프라이트 픽셀에 완전히 가려진 객체를 두 번째 패스로 건너뜁니다(PNG 알파 캐시, 그리기 순서, 애니메이션 고려, 플레이어 항상 유지). 드로잉만 필터링합니다.
 - **측정**: CPU 액션 처리량은 원본 대비 ≈5배(`bin/bench-cpu`), GPU 프레임은 기존 Cairo 경로보다 ≈2.5배 빠릅니다(`bin/bench-frame`: Vulkan 0.77ms + 1.00ms 블릿 vs Cairo 2.48ms).
-- **통계**: 기본 숨김, `F3` 토글: 재그리기 FPS, 평활화된 프레임 시간, GPU 단계 시간과 CPU 대비 FPS 상승, JIT 상태(YJIT/RJIT 또는 인터프리터), 엔진 FPS.
-- **애니메이션**: 최대 30Hz 타이머, 정적/일시정지 화면은 계속 다시 그리지 않음, 날씨와 낙엽은 최대 15Hz. JIT는 월드를 연 뒤 지연 활성화(`SURVIVE_JIT=0` 비활성화).
+- **통계**: FPS 카운터가 항상 왼쪽 위에 표시되며 실제 렌더링 속도인 단일 FPS 값만 보여 줍니다(게임 로직은 여전히 30Hz).
+- **애니메이션**: 게임 로직은 30Hz로 동작하지만, 월드 안에서는 프레임 비용이 허용하는 만큼 빠르게 화면을 다시 그립니다(왼쪽 위 FPS 카운터가 실제 렌더링 속도이므로 최적화가 그대로 보입니다). 정적/일시정지 화면은 계속 다시 그리지 않으며, 날씨와 낙엽은 최대 15Hz. 눈 레이어와 발자국은 Numo::NArray가 설치되어 있으면 벡터화됩니다(`SURVIVE_NO_NUMO=1`로 비활성). JIT는 월드를 연 뒤 지연 활성화(`SURVIVE_JIT=0` 비활성화).
 - **리소스**: 월드를 나가면 텍스처, Cairo 표면, 스프라이트를 해제하고, 게임 종료 시 사운드 프로세스를 분리·중지합니다.
 
 ## 설정과 현지화
@@ -288,3 +288,4 @@ python3 test/mob_navigation_test.py
 | `BUNDLE_PATH` | Bundler gem 디렉터리 재정의 |
 | `RAYON_NUM_THREADS` | Rayon 스레드 수 제한 |
 | `WAYLAND_DISPLAY` | Linux에서 Wayland 창/아이콘 경로 감지 |
+| `SURVIVE_NO_NUMO` | 눈 레이어의 Numo::NArray 가속 비활성화(순수 Ruby 경로로 대체) |

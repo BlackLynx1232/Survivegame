@@ -101,7 +101,7 @@ Les paquets sont propres à chaque plateforme (moteur et gems natifs compilés p
 | Manger la nourriture sélectionnée | `F` |
 | Récolter le buisson / miner la pierre le plus proche | `I` |
 | Fabriquer une hache avec les ressources disponibles | `C` |
-| Superposition de stats (FPS, GPU, JIT) | `F3` |
+| Compteur FPS (coin supérieur gauche) | toujours affiché |
 | Zoom de la caméra (vue ×2 au maximum) | `Z` ou molette de la souris |
 | Pause / commandes / liste des mondes | `Escape` |
 
@@ -218,8 +218,8 @@ Ensemble complet : 24 laines. Chaque pièce est unique, ne va que dans son empla
 - **Repli** : Cairo/Glimmer sous macOS/Windows ou sans Vulkan ; le gameplay reste identique.
 - **Culling** : Rust renvoie des indices conservateurs d'entités/drops visibles ; sur GTK/Cairo, une seconde passe ignore les objets entièrement couverts par des pixels opaques (cache alpha PNG, ordre de dessin, animations ; joueur toujours conservé). Seul le dessin est filtré.
 - **Mesures** : débit CPU ≈5× la base (`bin/bench-cpu`) ; frame GPU ≈2,5× plus rapide que l'ancien chemin Cairo (`bin/bench-frame` : Vulkan 0,77 ms + 1,00 ms blit contre Cairo 2,48 ms).
-- **Stats** : masquées par défaut, `F3` les bascule : FPS de redraw, temps de frame lissé, temps GPU et gain FPS vs CPU, état JIT (YJIT/RJIT ou interpréteur), FPS du moteur.
-- **Animation** : minuterie jusqu'à 30 Hz ; écrans statiques/en pause non redessinés en continu ; météo et feuilles jusqu'à 15 Hz. Le JIT est activé paresseusement après ouverture d'un monde (`SURVIVE_JIT=0` pour désactiver).
+- **Stats** : le compteur FPS est toujours affiché en haut à gauche avec une seule valeur FPS — la vitesse réelle de rendu (la logique du jeu reste à 30 Hz).
+- **Animation** : la logique du jeu tourne à 30 Hz, mais dans un monde l'image est redessinée aussi vite que le coût de la frame le permet — les FPS affichés en haut à gauche sont la vitesse réelle de rendu, les optimisations y sont donc visibles ; écrans statiques/en pause non redessinés en continu ; météo et feuilles jusqu'à 15 Hz ; la couche de neige avec traces est vectorisée avec Numo::NArray si le gem est installé (`SURVIVE_NO_NUMO=1` pour désactiver). Le JIT est activé paresseusement après ouverture d'un monde (`SURVIVE_JIT=0` pour désactiver).
 - **Ressources** : textures, surfaces Cairo et sprites libérés en quittant un monde ; processus audio détachés et arrêtés à la fermeture.
 
 ## Réglages et localisation
@@ -288,3 +288,4 @@ Sprites personnage, animaux, objets et items : illustrations 2D originales. Le s
 | `BUNDLE_PATH` | Remplacer le dossier de gems Bundler |
 | `RAYON_NUM_THREADS` | Limiter les threads Rayon |
 | `WAYLAND_DISPLAY` | Détecté sous Linux pour le chemin fenêtre/icône Wayland |
+| `SURVIVE_NO_NUMO` | Désactiver l'accélération Numo::NArray de la couche de neige (retour au Ruby pur) |

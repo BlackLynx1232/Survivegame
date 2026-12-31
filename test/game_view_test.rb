@@ -80,25 +80,25 @@ class GameViewTest < Minitest::Test
     assert_equal original, state
   end
 
-  def test_f3_toggles_fps_debug_overlay
+  def test_fps_counter_is_always_drawn_in_top_left_corner
     menu = WorldsMenu.new
     menu.instance_variable_set(:@screen, :game)
-    menu.instance_variable_set(:@game_overlay, :pause)
-    canvas = Struct.new(:redraws) do
-      def queue_redraw_all
-        self.redraws += 1
-      end
-    end.new(0)
-    menu.canvas = canvas
-    refute menu.instance_variable_get(:@show_fps_overlay)
-
-    event = { ext_key: 'f3', key: '', modifiers: [] }
-    assert menu.handle_key(event)
-    assert menu.instance_variable_get(:@show_fps_overlay)
-    assert_equal 1, canvas.redraws
-    assert menu.handle_key({ key: 'F3', modifiers: [] })
-    refute menu.instance_variable_get(:@show_fps_overlay)
-    assert_equal 2, canvas.redraws
+    menu.instance_variable_set(:@width, 800)
+    menu.instance_variable_set(:@height, 600)
+    menu.define_singleton_method(:draw_game_screen) {}
+    texts = []
+    menu.define_singleton_method(:draw_text) do |content, x, y, width, **options|
+      texts << [content, x, y, width, options]
+    end
+    menu.draw(area_width: 800, area_height: 600)
+    fps = texts.find { |content, *| content.to_s.start_with?('FPS: ') }
+    refute_nil fps, 'FPS должен рисоваться всегда'
+    _content, x, y, _width, options = fps
+    assert_equal WorldsMenu::FPS_COUNTER_X, x
+    assert_equal WorldsMenu::FPS_COUNTER_Y, y
+    assert_operator x, :<=, 10, 'FPS у самого левого края'
+    assert_operator y, :<=, 10, 'FPS у самого верхнего края'
+    assert_equal WorldsMenu::FPS_COUNTER_SIZE, options[:size]
   end
 
   def test_snow_model_draws_dense_cover_in_january_and_melts_to_nothing_in_may
@@ -590,6 +590,13 @@ class GameViewTest < Minitest::Test
       menu.send(:draw_game_hud, state)
       assert_equal %w[Здоровье Сытость], labels
     end
+  end
+
+  def test_clocks_are_below_the_fps_counter
+    fps_bottom = WorldsMenu::FPS_COUNTER_Y + WorldsMenu::FPS_COUNTER_SIZE + 3
+    assert_operator WorldsMenu::CLOCK_DAY_CENTER[1] - 35, :>=, fps_bottom, 'циферблат не под FPS'
+    assert_operator WorldsMenu::CLOCK_YEAR_CENTER[1] - 35, :>=, fps_bottom, 'циферблат не под FPS'
+    assert_operator WorldsMenu::CLOCK_LABEL_Y, :>, WorldsMenu::CLOCK_DAY_CENTER[1] + 35, 'подписи под часами'
   end
 
   def test_clock_hands_reflect_unequal_day_and_season_lengths

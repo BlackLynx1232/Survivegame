@@ -83,13 +83,16 @@ class JitTest < Minitest::Test
     end
   end
 
-  def test_jit_label_appears_in_f3_overlay
+  def test_fps_label_shows_single_metric
     menu = WorldsMenu.allocate
     menu.instance_variable_set(:@frame_cost_ms, 1.25)
-    menu.instance_variable_set(:@current_fps, 30)
+    menu.instance_variable_set(:@current_fps, 208)
     label = menu.send(:fps_label)
-    assert_includes label, 'кадр:'
-    assert_includes label, 'JIT:'
+    assert_equal 'FPS: 208', label
+    refute_includes label, 'кадр:'
+    refute_includes label, 'GPU:'
+    refute_includes label, 'CPU'
+    refute_includes label, 'JIT'
   end
 
   def test_jit_is_not_enabled_before_world_opens

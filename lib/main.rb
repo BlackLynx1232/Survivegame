@@ -76,6 +76,9 @@ class SurviveGame
       # Фокус всё равно обрабатывается через MouseWheelListener
     end
     @animation_timer = Glimmer::LibUI.timer(1.0 / 30) { @menu.update_game; true }
+    # Рендер не привязан к 30 Гц игровой логики: кадр рисуется так быстро,
+    # как позволяет его стоимость, чтобы FPS в оверлее отражал оптимизации.
+    @render_timer = Glimmer::LibUI.timer(0.001) { @menu.queue_render_redraw; true }
     @mouse_wheel_listener = MouseWheelListener.new(@canvas.libui, on_focus_lost: -> { @menu.handle_focus_lost }) do |x, y, steps|
       @menu.handle_mouse_wheel(x, y, steps)
     end

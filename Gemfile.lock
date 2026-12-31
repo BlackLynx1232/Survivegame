@@ -30,6 +30,7 @@ GEM
     matrix (0.4.3)
     method_source (1.1.0)
     mini_portile2 (2.8.9)
+    numo-narray-alt (0.12.1)
     os (1.1.4)
     pastel (0.8.0)
       tty-color (~> 0.5)
@@ -67,6 +68,7 @@ DEPENDENCIES
   bigdecimal
   csv
   glimmer-dsl-libui (~> 0.13.1)
+  numo-narray-alt
   sqlite3 (~> 2.0)
 
 CHECKSUMS
@@ -85,6 +87,7 @@ CHECKSUMS
   matrix (0.4.3) sha256=a0d5ab7ddcc1973ff690ab361b67f359acbb16958d1dc072b8b956a286564c5b
   method_source (1.1.0) sha256=181301c9c45b731b4769bc81e8860e72f9161ad7d66dd99103c9ab84f560f5c5
   mini_portile2 (2.8.9) sha256=0cd7c7f824e010c072e33f68bc02d85a00aeb6fce05bb4819c03dfd3c140c289
+  numo-narray-alt (0.12.1) sha256=1b22591280b6ea9f24744855755c88dce472d4f66edcbea70417319fe178e508
   os (1.1.4) sha256=57816d6a334e7bd6aed048f4b0308226c5fb027433b67d90a9ab435f35108d3f
   pastel (0.8.0) sha256=481da9fb7d2f6e6b1a08faf11fa10363172dc40fd47848f096ae21209f805a75
   perfect-shape (1.0.8) sha256=f03ada909cbfd5ceb2f858902be239d8cf17c81e37ec4b9fac9633fed7b43c2c

@@ -23,6 +23,7 @@ require_relative 'vignette_cache'
 require_relative 'ground_texture' if Platform.native_cairo?
 require 'chunky_png'
 require 'fileutils'
+require_relative 'numo_support'
 
 class WorldsMenu
   include Glimmer
@@ -283,10 +284,10 @@ class WorldsMenu
           end
         end
         @current_fps = SurviveEngine.frame_rate
-        if @show_fps_overlay
-          record_frame_cost(Process.clock_gettime(Process::CLOCK_MONOTONIC) - frame_started)
-          draw_text(fps_label, 10, 135, 640, size: 11, shade: :text)
-        end
+        record_frame_cost(Process.clock_gettime(Process::CLOCK_MONOTONIC) - frame_started)
+        # FPS-счётчик включён всегда и рисуется в самом левом верхнем углу.
+        draw_text(fps_label, FPS_COUNTER_X, FPS_COUNTER_Y, FPS_COUNTER_WIDTH,
+                  size: FPS_COUNTER_SIZE, shade: :text)
       ensure
         @draw_context = nil
       end
@@ -532,13 +533,7 @@ class WorldsMenu
 
   def handle_key(event)
     return false unless @screen == :game
-    if @sleep
-      if event[:key].to_s.downcase == 'f3'
-        @show_fps_overlay = !@show_fps_overlay
-        @canvas&.queue_redraw_all
-      end
-      return true
-    end
+    return true if @sleep
     return true if @game_overlay == :save_error
 
     show_death_if_needed
@@ -547,11 +542,6 @@ class WorldsMenu
     update_run_modifier(event)
     key = event[:ext_key]&.to_s
     key = event[:key].to_s.downcase if key.nil? || key.empty?
-    if key.downcase == 'f3'
-      @show_fps_overlay = !@show_fps_overlay
-      @canvas&.queue_redraw_all
-      return true
-    end
     if key.downcase == 'z'
       toggle_zoom unless @zoom_key_held
       @zoom_key_held = true
@@ -646,6 +636,18 @@ class WorldsMenu
   end
 
   public
+
+  # Непрерывная перерисовка игрового кадра: логика тикает 30 раз в секунду,
+  # а рендер идёт так быстро, как позволяет стоимость кадра — поэтому FPS
+  # в счётчике FPS (левый верхний угол) отражает реальную скорость отрисовки и её оптимизации.
+  def queue_render_redraw
+    return false unless @canvas && @screen == :game
+    return false if @sleep || @simulation_failed
+    return false unless @game_overlay.nil? || %i[inventory chest].include?(@game_overlay)
+
+    @canvas.queue_redraw_all
+    true
+  end
 
   def update_game(now = Process.clock_gettime(Process::CLOCK_MONOTONIC))
     return if check_background_save_failed(now)
@@ -1704,6 +1706,12 @@ class WorldsMenu
     draw_sleep_overlay(state, now)
   end
 
+  # Счётчик FPS всегда в самом левом верхнем углу экрана.
+  FPS_COUNTER_X = 6
+  FPS_COUNTER_Y = 4
+  FPS_COUNTER_WIDTH = 180
+  FPS_COUNTER_SIZE = 11
+
   GPU_INSTANCE_FLOATS = 16
   SHADOW_COLOR = [8, 12, 22].freeze
   # Тень-силуэт сплющивается по вертикали (доля высоты спрайта) и верхушкой
@@ -2137,27 +2145,11 @@ class WorldsMenu
 
   # Строка HUD: фактический FPS (частота перерисовок), стоимость кадра и
   # прирост FPS рендера текстур/чанков относительно прежнего CPU/Cairo пути.
+  # Единый показатель FPS в левом верхнем углу экрана: одно число — реальная
+  # частота кадров рендера, без разбивки по GPU/CPU/кадру.
   def fps_label
     actual = @current_fps || SurviveEngine.frame_rate
-    return format('FPS: %.0f', actual) unless @frame_cost_ms && @frame_cost_ms.positive?
-
-    frame_fps = 1000.0 / @frame_cost_ms
-    label = format('FPS: %.0f  кадр: %.2f мс (~%.0f FPS)', actual, @frame_cost_ms, frame_fps)
-    unless @gpu_render_ms && @gpu_render_ms.positive? && @gpu_render_quads && @gpu_uvs
-      return "#{label}  #{SurviveJit.label}"
-    end
-
-    gpu_ms = @gpu_render_ms
-    gpu_fps = 1000.0 / gpu_ms
-    baseline_ms = cairo_render_baseline_ms(@gpu_render_quads)
-    label += format('  GPU: %.2f мс (~%.0f FPS)', gpu_ms, gpu_fps)
-    if baseline_ms && baseline_ms.positive?
-      base_fps = 1000.0 / baseline_ms
-      gain = (gpu_fps - base_fps) / base_fps * 100.0
-      label += format(', %+.0f%% FPS к CPU (~%.0f FPS, %.2f мс)', gain, base_fps, baseline_ms)
-    end
-    label += "  #{SurviveJit.label}"
-    label
+    format('FPS: %.0f', actual)
   end
 
   def draw_seasonal_ground_gpu(list, rows, columns, map_x, map_y, tile, time, fallen)
@@ -2439,6 +2431,11 @@ class WorldsMenu
 
   def build_snow_layer_gpu(layer, state, time, tile, map_x, map_y, min_row, max_row,
                            min_column, max_column)
+    if NumoSupport.enabled?
+      return build_snow_layer_gpu_numo(layer, state, time, tile, map_x, map_y, min_row, max_row,
+                                       min_column, max_column)
+    end
+
     seed = state.fetch('seed', 0)
     depth = snow_layer_depth(state, time)
     blocked = snow_blocked_cells(state)
@@ -2459,6 +2456,241 @@ class WorldsMenu
                            depth, seed, blocked) do |cx, cy, rx, ry, angle, alpha|
       gpu_emit_colored_ellipse(layer, cx, cy, rx, ry, angle, SNOW_FOOTPRINT, alpha)
     end
+  end
+
+  # Векторизованный Numo::NArray вариант слоя снега: те же тона, шум, толщина
+  # и сугробы, но расчёт по всей видимой сетке идёт массивами, а не по клеткам.
+  def build_snow_layer_gpu_numo(layer, state, time, tile, map_x, map_y, min_row, max_row,
+                                min_column, max_column)
+    seed = state.fetch('seed', 0)
+    depth = snow_layer_depth(state, time)
+    blocked = snow_blocked_cells(state)
+    build_snow_tiles_numo(layer, depth, seed, tile, map_x, map_y, min_row, max_row,
+                          min_column, max_column, blocked)
+    add_numo_snow_tracks(layer, state, tile, map_x, map_y, min_row, max_row, min_column, max_column,
+                         depth, seed, blocked)
+    layer
+  end
+
+  # Следы на снегу — часть слоя снега: при ходьбе по снегу вьюпорт меняется
+  # каждый кадр, но сами следы — нет, поэтому их геометрия считается один раз
+  # на состояние мира (Numo-массивы) и переиспользуется между кадрами.
+  def add_numo_snow_tracks(layer, state, tile, map_x, map_y, min_row, max_row, min_column, max_column,
+                           depth, seed, _blocked)
+    return if depth <= SNOW_MIN_VISIBLE_DEPTH
+
+    uv = @gpu_uvs && @gpu_uvs['__disk']
+    return unless uv
+
+    geometry = numo_snow_track_geometry(state, depth, seed, tile)
+    return unless geometry
+
+    xs, ys, base_x, base_y, radius_x, radius_y, alpha, rotation = geometry
+    visible = xs.ge(min_column) & xs.le(max_column) & ys.ge(min_row) & ys.le(max_row)
+    count = visible.cast_to(Numo::Int64).sum
+    return if count.zero?
+
+    matrix = Numo::DFloat.zeros(count, GPU_INSTANCE_FLOATS)
+    matrix[true, 0] = base_x[visible] + map_x - radius_x[visible]
+    matrix[true, 1] = base_y[visible] + map_y - radius_y[visible]
+    matrix[true, 2] = radius_x[visible] * 2.0
+    matrix[true, 3] = radius_y[visible] * 2.0
+    matrix[true, 4] = uv[0]
+    matrix[true, 5] = uv[1]
+    matrix[true, 6] = uv[2]
+    matrix[true, 7] = uv[3]
+    matrix[true, 8] = SNOW_FOOTPRINT[0] / 255.0
+    matrix[true, 9] = SNOW_FOOTPRINT[1] / 255.0
+    matrix[true, 10] = SNOW_FOOTPRINT[2] / 255.0
+    matrix[true, 11] = alpha[visible]
+    matrix[true, 12] = rotation[visible]
+    layer.concat(matrix.to_a.flatten)
+  end
+
+  # Кэш геометрии следов по состоянию мира: при ходьбе состояние не меняется
+  # между кадрами, пока анимация шага сдвигает только вьюпорт.
+  def numo_snow_track_geometry(state, depth, seed, tile)
+    tracks = snow_tracks_for(state)
+    return nil if tracks.empty?
+
+    key = [state.object_id, tracks.object_id, tracks.length, depth, seed, tile]
+    cache = @numo_snow_track_cache
+    return cache[1] if cache && cache[0] == key
+
+    geometry = build_numo_snow_track_geometry(state, tracks, depth, seed, tile)
+    @numo_snow_track_cache = [key, geometry]
+    geometry
+  end
+
+  def build_numo_snow_track_geometry(state, tracks, depth, seed, tile)
+    blocked = snow_blocked_cells(state)
+    current = state.key?('ticks') ? state['ticks'].to_i : state.fetch('world_seconds', 0).to_i
+    xs = []
+    ys = []
+    dir_x = []
+    dir_y = []
+    offsets = []
+    ages = []
+    players = []
+    tracks.each do |track|
+      next unless track.is_a?(Hash)
+
+      x = track['x'].to_i
+      y = track['y'].to_i
+      next if blocked[[x, y]]
+
+      direction = if track['d'].is_a?(Numeric)
+                    SNOW_DIRECTION_VECTORS.fetch(track['d'].to_i, [1.0, 0.0])
+                  else
+                    SNOW_DIRECTIONS.fetch(track['d'], [1.0, 0.0])
+                  end
+      xs << x
+      ys << y
+      dir_x << direction[0]
+      dir_y << direction[1]
+      offsets << (track['o'].to_i.zero? ? -1.0 : 1.0)
+      ages << [current - track.fetch('t', current).to_i, 0].max
+      players << if track['k'].is_a?(Numeric)
+                   track['k'].to_i.zero?
+                 else
+                   track['k'] == 'player'
+                 end
+    end
+    return nil if xs.empty?
+
+    x_arr = Numo::Int64.cast(xs)
+    y_arr = Numo::Int64.cast(ys)
+    noise = numo_snow_noise(x_arr, y_arr, seed)
+    local = ((depth - noise) / [depth, 0.001].max) * 0.6 + 0.4 * depth
+    local = local.clip(0.12, 1.0)
+    local[noise.gt(depth**0.6)] = 0.0
+    fade = (1.0 - Numo::Int64.cast(ages).cast_to(Numo::DFloat) / SNOW_TRACK_LIFETIME.to_f).clip(0.0, 1.0)
+    alpha = ((0.45 + 0.35 * local) * fade * (0.5 + 0.5 * depth)).clip(0.0, 0.9)
+    keep = local.gt(0.08) & fade.gt(0.05) & alpha.gt(0.02)
+    count = keep.cast_to(Numo::Int64).sum
+    return nil if count.zero?
+
+    dx_raw = Numo::DFloat.cast(dir_x)[keep]
+    dy_raw = Numo::DFloat.cast(dir_y)[keep]
+    length = Numo::NMath.sqrt(dx_raw * dx_raw + dy_raw * dy_raw)
+    length[length.eq(0.0)] = 1.0
+    dx = dx_raw / length
+    dy = dy_raw / length
+    offset = Numo::DFloat.cast(offsets)[keep] * tile * 0.09
+    base_x = (x_arr[keep].cast_to(Numo::DFloat) + 0.5) * tile - dy * offset
+    base_y = (y_arr[keep].cast_to(Numo::DFloat) + 0.5) * tile + dx * offset
+    player_mask = Numo::Bit.cast(players)[keep]
+    radius_x = Numo::DFloat.new(count).fill(tile * 0.11)
+    radius_x[player_mask] = tile * 0.15
+    radius_y = Numo::DFloat.new(count).fill(tile * 0.06)
+    radius_y[player_mask] = tile * 0.08
+    [x_arr[keep], y_arr[keep], base_x, base_y, radius_x, radius_y, alpha[keep],
+     Numo::NMath.atan2(dy, dx)]
+  end
+
+  # Векторный аналог snow_tile_noise для Numo::Int64-массивов координат.
+  # Произведения берутся по модулю 2^31: результат всё равно маскируется
+  # в 31 бит, зато огромные seed мира (u64) не переполняют Int64-литерал Numo.
+  def numo_snow_noise(xs, ys, seed)
+    seed_term = (seed.to_i & 0x7fffffff) * 83_492_791
+    hash = (((xs & 0x7fffffff) * 73_856_093) ^ ((ys & 0x7fffffff) * 19_349_663) ^
+            Numo::Int64[seed_term]) & 0x7fffffff
+    hash = (hash ^ (hash >> 13)) & 0x7fffffff
+    ((hash >> 4) % 1000).cast_to(Numo::DFloat) / 1000.0
+  end
+
+  def build_snow_tiles_numo(layer, depth, seed, tile, map_x, map_y, min_row, max_row,
+                            min_column, max_column, blocked)
+    return unless depth > SNOW_MIN_VISIBLE_DEPTH
+
+    columns = max_column - min_column + 1
+    rows = max_row - min_row + 1
+    return if columns <= 0 || rows <= 0
+
+    total = columns * rows
+    index = Numo::Int64.new(total).seq
+    row = min_row + index / columns
+    column = min_column + index % columns
+    allowed = Numo::Bit.ones(total)
+    blocked.each do |key, _|
+      bx, by = key
+      next unless bx.between?(min_column, max_column) && by.between?(min_row, max_row)
+
+      allowed[(by - min_row) * columns + (bx - min_column)] = 0
+    end
+    noise = numo_snow_noise(column, row, seed)
+    thickness = ((depth - noise) / [depth, 0.001].max) * 0.6 + 0.4 * depth
+    thickness = thickness.clip(0.12, 1.0)
+    thickness[noise.gt(depth**0.6)] = 0.0
+    thickness[allowed.eq(0)] = 0.0
+    visible = thickness.gt(0.0)
+    xs = column[visible]
+    ys = row[visible]
+    height = thickness[visible]
+    count = xs.size
+    return if count.zero?
+
+    x_pixel = map_x + xs.cast_to(Numo::DFloat) * tile
+    y_pixel = map_y + ys.cast_to(Numo::DFloat) * tile
+    add_numo_snow_rects(layer, x_pixel, y_pixel, xs, ys, count, tile, seed, depth)
+    add_numo_snow_mounds(layer, x_pixel, y_pixel, xs, ys, height, tile, seed, depth)
+  end
+
+  def add_numo_snow_rects(layer, x_pixel, y_pixel, xs, ys, count, tile, seed, depth)
+    xf = xs.cast_to(Numo::DFloat)
+    yf = ys.cast_to(Numo::DFloat)
+    wave = Numo::NMath.sin(xf * 0.47 + yf * 0.29 + seed.to_i * 0.013) +
+           Numo::NMath.sin(xf * 0.17 - yf * 0.53 + seed.to_i * 0.007)
+    tone = Numo::Int64.zeros(count)
+    tone[wave.gt(0.55)] = 1
+    tone[wave.lt(-0.55)] = 2
+    alpha = (0.68 + 0.32 * depth).clamp(0.0, 1.0)
+    matrix = Numo::DFloat.zeros(count, GPU_INSTANCE_FLOATS)
+    matrix[true, 0] = x_pixel
+    matrix[true, 1] = y_pixel
+    matrix[true, 2] = tile + 1
+    matrix[true, 3] = tile + 1
+    matrix[true, 8] = Numo::DFloat[SNOW_TONES[0][0], SNOW_TONES[1][0], SNOW_TONES[2][0]][tone] / 255.0
+    matrix[true, 9] = Numo::DFloat[SNOW_TONES[0][1], SNOW_TONES[1][1], SNOW_TONES[2][1]][tone] / 255.0
+    matrix[true, 10] = Numo::DFloat[SNOW_TONES[0][2], SNOW_TONES[1][2], SNOW_TONES[2][2]][tone] / 255.0
+    matrix[true, 11] = alpha
+    layer.concat(matrix.to_a.flatten)
+  end
+
+  def add_numo_snow_mounds(layer, x_pixel, y_pixel, xs, ys, height, tile, seed, depth)
+    uv = @gpu_uvs && @gpu_uvs['__disk']
+    return unless uv
+
+    mound = numo_snow_noise(xs, ys, seed ^ 0x1234).lt(0.24 * depth)
+    mound_count = mound.cast_to(Numo::Int64).sum
+    return unless mound_count.positive?
+
+    x_mound = x_pixel[mound]
+    y_mound = y_pixel[mound]
+    radius = tile * 0.20 * (0.45 + height[mound] * 0.55)
+    center_x = x_mound + tile * (0.32 + 0.36 * numo_snow_noise(xs[mound], ys[mound], seed ^ 0x777))
+    center_y = y_mound + tile * (0.40 + 0.30 * numo_snow_noise(xs[mound], ys[mound], seed ^ 0x999))
+    alpha = (0.68 + 0.32 * depth).clamp(0.0, 1.0)
+    append_numo_disks(layer, center_x + radius * 0.18, center_y + radius * 0.32, radius * 1.05,
+                      uv, SNOW_EDGE_SHADE, 0.28 * alpha, mound_count)
+    append_numo_disks(layer, center_x, center_y, radius, uv, SNOW_MOUND, 0.60 * alpha, mound_count)
+  end
+
+  def append_numo_disks(layer, center_x, center_y, radius, uv, shade, alpha, count)
+    matrix = Numo::DFloat.zeros(count, GPU_INSTANCE_FLOATS)
+    matrix[true, 0] = center_x - radius
+    matrix[true, 1] = center_y - radius
+    matrix[true, 2] = radius * 2.0
+    matrix[true, 3] = radius * 2.0
+    matrix[true, 4] = uv[0]
+    matrix[true, 5] = uv[1]
+    matrix[true, 6] = uv[2]
+    matrix[true, 7] = uv[3]
+    matrix[true, 8] = shade[0] / 255.0
+    matrix[true, 9] = shade[1] / 255.0
+    matrix[true, 10] = shade[2] / 255.0
+    matrix[true, 11] = alpha
+    layer.concat(matrix.to_a.flatten)
   end
 
   def append_snow_tile_ops(ops, column, row, x, y, tile, thickness, seed, depth)
@@ -3094,6 +3326,12 @@ class WorldsMenu
     end
   end
 
+  # Часы суток и года смещены вниз, чтобы счётчик FPS в левом верхнем
+  # углу не наползал на циферблаты (радиус 35).
+  CLOCK_DAY_CENTER = [48, 69].freeze
+  CLOCK_YEAR_CENTER = [160, 69].freeze
+  CLOCK_LABEL_Y = 108
+
   def draw_world_clocks(state)
     time = clock_data(state)
     return unless time
@@ -3102,16 +3340,18 @@ class WorldsMenu
     colors_year = [[50, 151, 66], [235, 201, 49], [185, 49, 40], [46, 99, 185]]
     day_position = time.fetch(:day_fraction)
     year_position = (%w[Весна Лето Осень Зима].index(time.fetch(:season)) + time.fetch(:season_fraction)) / 4.0
+    day_x, day_y = CLOCK_DAY_CENTER
+    year_x, year_y = CLOCK_YEAR_CENTER
     if Platform.native_cairo? && @draw_context
-      draw_clock_face_native(48, 47, colors_day, day_position, time.fetch(:part_weights))
-      draw_clock_face_native(160, 47, colors_year, year_position)
+      draw_clock_face_native(day_x, day_y, colors_day, day_position, time.fetch(:part_weights))
+      draw_clock_face_native(year_x, year_y, colors_year, year_position)
     else
-      draw_clock_face(48, 47, colors_day, day_position, time.fetch(:part_weights))
-      draw_clock_face(160, 47, colors_year, year_position)
+      draw_clock_face(day_x, day_y, colors_day, day_position, time.fetch(:part_weights))
+      draw_clock_face(year_x, year_y, colors_year, year_position)
     end
-    draw_text(time.fetch(:part), 0, 86, 96, size: 10, shade: :text, align: :center)
+    draw_text(time.fetch(:part), 0, CLOCK_LABEL_Y, 96, size: 10, shade: :text, align: :center)
     label = "#{@locale.translate(time.fetch(:season))}, #{@locale.translate(time.fetch(:month))} #{time.fetch(:day)}, #{time.fetch(:year)} #{@locale.translate('год')}"
-    draw_text(label, 98, 86, 180, size: 10, shade: :text, align: :center)
+    draw_text(label, 98, CLOCK_LABEL_Y, 180, size: 10, shade: :text, align: :center)
   end
 
   def draw_clock_face_native(cx, cy, colors, fraction, weights = [0.25, 0.25, 0.25, 0.25])
