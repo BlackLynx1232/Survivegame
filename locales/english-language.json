@@ -318,5 +318,18 @@
   "Вы забрались в палатку.": "You climbed into the tent.",
   "Вы проснулись.": "You woke up.",
   "Спать можно только после 20:00.": "You can only sleep after 20:00.",
-  "Z — зум, колесо мыши — приближение и отдаление.": "Z — zoom, mouse wheel zooms in and out."
+  "Z — зум, колесо мыши — приближение и отдаление.": "Z — zoom, mouse wheel zooms in and out.",
+  "Ведро": "Bucket",
+  "Ведро молока": "Milk bucket",
+  "Кожа": "Leather",
+  "Сумка": "Bag",
+  "СУМКА": "BAG",
+  "Корова мычит": "A cow moos",
+  "Корову подоили.": "Milked the cow.",
+  "Молоко выпито.": "Drank the milk.",
+  "Создано ведро.": "Crafted a bucket.",
+  "Создана сумка.": "Crafted a bag.",
+  "Сумка уже создана.": "The bag has already been crafted.",
+  "Для сумки нужно 6 кожи.": "The bag requires 6 leather.",
+  "Нет места для ведра с молоком.": "No room for the milk bucket."
 }

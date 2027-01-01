@@ -3,6 +3,7 @@
 require 'fiddle'
 require 'fiddle/import'
 require_relative 'platform'
+require_relative 'ui_scale'
 
 class PngEmojiIcons
   G_CONNECT_AFTER = 1
@@ -53,6 +54,8 @@ class PngEmojiIcons
   private
 
   def draw_icons(context)
+    cairo.cairo_save(context)
+    cairo.cairo_scale(context, UiScale.factor, UiScale.factor)
     @menu.raster_positions.each do |position|
       surface = if position[:kind] == :logo
                   @logo_surface
@@ -77,6 +80,7 @@ class PngEmojiIcons
         cairo.cairo_paint(context)
       end
     end
+    cairo.cairo_restore(context)
   end
 
   # Превью миров переиспользуют поверхность по пути; иначе PNG-сурфейс

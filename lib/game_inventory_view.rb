@@ -11,7 +11,8 @@ module GameInventoryView
     'shears' => 'Ножницы', 'wool' => 'Шерсть',
     'wool_helmet' => 'Шерстяной шлем', 'wool_chestplate' => 'Шерстяной нагрудник',
     'wool_leggings' => 'Шерстяные штаны', 'wool_boots' => 'Шерстяные ботинки',
-    'coal' => 'Уголь', 'torch' => 'Факел', 'tent' => 'Палатка'
+    'coal' => 'Уголь', 'torch' => 'Факел', 'tent' => 'Палатка',
+    'bucket' => 'Ведро', 'milk_bucket' => 'Ведро молока', 'leather' => 'Кожа', 'bag' => 'Сумка'
   }.freeze
 
   # Верхняя информация (здоровье, сытость, температуры): остаётся видна
@@ -54,11 +55,16 @@ module GameInventoryView
     size = [[(@width - 30) / 9.0, 56].min, 20].max
     x = (@width - 9 * size) / 2.0
     y = @height - size - 12
+    slots = layout.fetch('slots').first(9)
+    selected_index = layout.fetch('selected_hotbar')
+    stacks = slots.map { |stack| stack && stack.values_at('item', 'count') }
+    cached_hud_layer([:hotbar, stacks, selected_index, @high_contrast], x, y, 9 * size, size) do |left, top|
+      slots.each_with_index do |stack, index|
+        draw_inventory_slot(left + index * size, top, size, stack, selected: selected_index == index)
+      end
+    end
     9.times do |index|
-      slot_x = x + index * size
-      draw_inventory_slot(slot_x, y, size, layout.fetch('slots')[index],
-                          selected: layout.fetch('selected_hotbar') == index)
-      register_target(slot_x, y, size, size, -> { inventory_operation { @game_session.select_hotbar(index) } })
+      register_target(x + index * size, y, size, size, -> { inventory_operation { @game_session.select_hotbar(index) } })
     end
     selected = layout.fetch('slots')[layout.fetch('selected_hotbar')]
     if selected
@@ -82,12 +88,18 @@ module GameInventoryView
   end
 
   def draw_status_bar(label, value, x, y, width, color)
-    fill_rectangle(x - 6, y - 5, width + 12, 38, [28, 29, 22], 0.88)
-    draw_text(label, x, y - 1, width * 0.55, size: 10, shade: :text)
-    draw_text("#{value} / 100", x + width * 0.5, y - 1, width * 0.5, size: 10, shade: :text, align: :right)
-    fill_rectangle(x, y + 17, width, 11, [15, 17, 15])
-    fill_width = (width - 4) * value.clamp(0, 100) / 100.0
-    fill_rectangle(x + 2, y + 19, fill_width, 7, color) if fill_width.positive?
+    key = [:status, label, value, color, @high_contrast, @locale.language]
+    cached_hud_layer(key, x - 6, y - 5, width + 12, 38) do |left, top|
+      inner = left + 6
+      baseline = top + 5
+      fill_rectangle(left, top, width + 12, 38, [28, 29, 22], 0.88)
+      draw_text(label, inner, baseline - 1, width * 0.55, size: 10, shade: :text)
+      draw_text("#{value} / 100", inner + width * 0.5, baseline - 1, width * 0.5, size: 10, shade: :text,
+                align: :right)
+      fill_rectangle(inner, baseline + 17, width, 11, [15, 17, 15])
+      fill_width = (width - 4) * value.clamp(0, 100) / 100.0
+      fill_rectangle(inner + 2, baseline + 19, fill_width, 7, color) if fill_width.positive?
+    end
   end
 
   def draw_inventory_overlay
@@ -194,6 +206,47 @@ module GameInventoryView
     hotbar_y = items_y + size * 3 + size * 0.18
     9.times do |index|
       inventory_grid_slot('slots', index, grid_x + index * size, hotbar_y, size, layout.fetch('slots')[index],
+                          selected: layout.fetch('selected_hotbar') == index)
+    end
+    cursor = layout.fetch('cursor')
+    draw_inventory_stack(@mouse_x - size * 0.35, @mouse_y - size * 0.35, size * 0.7, cursor) if cursor
+  end
+
+  def draw_bag_overlay
+    layout = @game_session.inventory_layout
+    rectangle(0, 0, @width, @height) { fill rgb([12, 15, 12], 0.72) }
+    size = [[(@width - 100) / 11.0, (@height - 160) / 9.8, 54].min, 15].max
+    width = size * 9 + 32
+    height = size * 7.18 + 106
+    x = (@width - width) / 2.0
+    y = (@height - height) / 2.0
+    rectangle(x + 5, y + 6, width, height) { fill rgb([10, 10, 8], 0.65) }
+    rectangle(x, y, width, height) { fill rgb([187, 180, 161]) }
+    rectangle(x + 4, y + 4, width - 8, height - 8) { fill rgb([93, 92, 80]) }
+    draw_text('СУМКА', x + 16, y + 10, width - 32, size: 13, weight: :bold, shade: :text)
+    button('Закрыть', x + width - 100, y + 5, 90, 26, compact: true) do
+      if @mouse_button == 1
+        @drag_origin = nil
+        @right_drag = nil
+        @game_overlay = nil
+      end
+    end
+
+    bag_y = y + 42
+    InventoryLayout::BAG_SLOT_COUNT.times do |index|
+      inventory_grid_slot('bag', index, x + 16 + (index % 9) * size, bag_y + (index / 9) * size,
+                          size, layout.fetch('bag')[index])
+    end
+    inv_y = bag_y + size * 3 + 26
+    draw_text('ИНВЕНТАРЬ', x + 16, inv_y - 18, width - 32, size: 12, weight: :bold, shade: :text)
+    27.times do |offset|
+      index = offset + 9
+      inventory_grid_slot('slots', index, x + 16 + (offset % 9) * size, inv_y + (offset / 9) * size,
+                          size, layout.fetch('slots')[index])
+    end
+    hotbar_y = inv_y + size * 3 + size * 0.18
+    9.times do |index|
+      inventory_grid_slot('slots', index, x + 16 + index * size, hotbar_y, size, layout.fetch('slots')[index],
                           selected: layout.fetch('selected_hotbar') == index)
     end
     cursor = layout.fetch('cursor')

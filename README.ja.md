@@ -288,4 +288,5 @@ python3 test/mob_navigation_test.py
 | `BUNDLE_PATH` | Bundler の gem ディレクトリを上書き |
 | `RAYON_NUM_THREADS` | Rayon のスレッド数を制限 |
 | `WAYLAND_DISPLAY` | Linux で Wayland のウィンドウ/アイコン経路を選択 |
+| `GDK_BACKEND` | Wayland セッションでは、分数スケーリング時の描画遅延を避けるためゲームが X11（XWayland）を選択。`GDK_BACKEND=wayland` で上書き |
 | `SURVIVE_NO_NUMO` | 雪レイヤーの Numo::NArray 高速化を無効にする（純粋な Ruby 経路に戻る） |

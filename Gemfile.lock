@@ -4,6 +4,8 @@ GEM
     array_include_methods (1.5.1)
     awesome_print (1.9.2)
     bigdecimal (4.1.3)
+    bootsnap (1.27.2)
+      msgpack (~> 1.5)
     chunky_png (1.4.0)
     color (1.8)
     csv (3.3.7)
@@ -30,6 +32,7 @@ GEM
     matrix (0.4.3)
     method_source (1.1.0)
     mini_portile2 (2.8.9)
+    msgpack (1.8.8)
     numo-narray-alt (0.12.1)
     os (1.1.4)
     pastel (0.8.0)
@@ -66,6 +69,7 @@ PLATFORMS
 
 DEPENDENCIES
   bigdecimal
+  bootsnap
   csv
   glimmer-dsl-libui (~> 0.13.1)
   numo-narray-alt
@@ -75,6 +79,7 @@ CHECKSUMS
   array_include_methods (1.5.1) sha256=c29e905b8511814e8f488ce1a219bb5638a8f5fa88af215a95f95da610bff0ce
   awesome_print (1.9.2) sha256=e99b32b704acff16d768b3468680793ced40bfdc4537eb07e06a4be11133786e
   bigdecimal (4.1.3) sha256=61ebe1e5e559bdc3cc6f2c0ee7f427321fc838f59611c294356eb04d6e21cf66
+  bootsnap (1.27.2) sha256=2a810eba5829b6ed30deb0719df69c0cad17f2a46692c95a7c24bd0ca7a629ca
   bundler (4.1.1) sha256=7a76aebebc2e476cbc1e11314200d7fe83c7398d6930f1d048e4d3dd2d0e93e3
   chunky_png (1.4.0) sha256=89d5b31b55c0cf4da3cf89a2b4ebc3178d8abe8cbaf116a1dba95668502fdcfe
   color (1.8) sha256=0a8512ecf6a8fe14928707f7d2766680c955b3a2224de198c1e25c837cd36f82
@@ -87,6 +92,7 @@ CHECKSUMS
   matrix (0.4.3) sha256=a0d5ab7ddcc1973ff690ab361b67f359acbb16958d1dc072b8b956a286564c5b
   method_source (1.1.0) sha256=181301c9c45b731b4769bc81e8860e72f9161ad7d66dd99103c9ab84f560f5c5
   mini_portile2 (2.8.9) sha256=0cd7c7f824e010c072e33f68bc02d85a00aeb6fce05bb4819c03dfd3c140c289
+  msgpack (1.8.8) sha256=c7eab4ba08d2b272bf1d8bf1c2f9342b90d8e7a230efd2bf66389052f123320e
   numo-narray-alt (0.12.1) sha256=1b22591280b6ea9f24744855755c88dce472d4f66edcbea70417319fe178e508
   os (1.1.4) sha256=57816d6a334e7bd6aed048f4b0308226c5fb027433b67d90a9ab435f35108d3f
   pastel (0.8.0) sha256=481da9fb7d2f6e6b1a08faf11fa10363172dc40fd47848f096ae21209f805a75

@@ -215,6 +215,23 @@ class PlatformTest < Minitest::Test
     refute_empty Platform.app_config_dir({})
   end
 
+  def test_gdk_backend_override_prefers_x11_only_when_xwayland_is_available
+    wayland = { 'WAYLAND_DISPLAY' => 'wayland-0', 'DISPLAY' => ':1' }
+    assert_equal 'x11,wayland', Platform.gdk_backend_override(wayland, :linux)
+    assert_nil Platform.gdk_backend_override(wayland.merge('GDK_BACKEND' => 'wayland'), :linux)
+    assert_nil Platform.gdk_backend_override({ 'WAYLAND_DISPLAY' => 'wayland-0' }, :linux)
+    assert_nil Platform.gdk_backend_override({ 'DISPLAY' => ':0' }, :linux)
+    assert_nil Platform.gdk_backend_override(wayland, :macos)
+  end
+
+  def test_ui_scale_follows_dpi_only_on_x11_displays
+    require_relative '../lib/ui_scale'
+    assert_equal 1.6, UiScale.factor_for(':1', 153.599609375)
+    assert_equal 1.0, UiScale.factor_for('wayland-0', 153.6)
+    assert_equal 1.0, UiScale.factor_for(':0', 72.0)
+    assert_equal 1.0, UiScale.factor_for(':0', -1.0)
+  end
+
   def test_audio_command_depends_on_available_players
     Dir.mktmpdir do |dir|
       player = File.join(dir, 'paplay')

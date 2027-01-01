@@ -288,4 +288,5 @@ Charakter-, Tier-, Objekt- und Item-Sprites sind eigene 2D-Illustrationen. Boden
 | `BUNDLE_PATH` | Bundler-Gem-Verzeichnis überschreiben |
 | `RAYON_NUM_THREADS` | Rayon-Threads begrenzen |
 | `WAYLAND_DISPLAY` | Unter Linux für Wayland-Fenster/Icon-Pfad erkannt |
+| `GDK_BACKEND` | Unter Wayland wählt das Spiel X11 (XWayland), um langsames Rendern bei fraktionaler Skalierung zu vermeiden; `GDK_BACKEND=wayland` überschreibt das |
 | `SURVIVE_NO_NUMO` | Numo::NArray-Beschleunigung der Schneeschicht abschalten (reiner Ruby-Pfad) |

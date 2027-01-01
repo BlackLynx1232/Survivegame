@@ -8,6 +8,7 @@
 
 use ash::{vk, Device, Entry, Instance};
 use image::RgbaImage;
+use rayon::prelude::*;
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::ptr;
@@ -134,6 +135,8 @@ pub struct Renderer {
     vignette: [f32; 4],
     // x — 1.0 для замерзания (шипы рамки ещё и сверху).
     frost: [f32; 4],
+    // Пикселей кадра на точку интерфейса: во столько раз крупнее рамка эффекта.
+    ui_scale: f32,
 
     color_image: vk::Image,
     color_memory: vk::DeviceMemory,
@@ -268,6 +271,7 @@ impl Renderer {
         screen_dirty: false,
         vignette: [0.0; 4],
         frost: [0.0; 4],
+        ui_scale: 1.0,
         color_image: vk::Image::null(),
         color_memory: vk::DeviceMemory::null(),
         color_view: vk::ImageView::null(),
@@ -430,6 +434,7 @@ fn write_screen_uniforms(&mut self) {
     }
     values[40..44].copy_from_slice(&self.vignette);
     values[44..48].copy_from_slice(&self.frost);
+    values[45] = self.ui_scale;
     let bytes = unsafe { std::slice::from_raw_parts_mut(self.screen_mapped, SCREEN_BYTES) };
     for (index, value) in values.iter().enumerate() {
         bytes[index * 4..index * 4 + 4].copy_from_slice(&value.to_le_bytes());
@@ -483,6 +488,15 @@ pub fn set_vignette(&mut self, color: [f32; 3], alpha: f32, frost: bool) {
     self.vignette = incoming;
     self.frost = incoming_frost;
     self.screen_dirty = true;
+}
+
+// Размеры рамки заданы в точках интерфейса; масштаб меньше 1 не бывает.
+pub fn set_ui_scale(&mut self, scale: f32) {
+    let scale = scale.max(1.0);
+    if self.ui_scale != scale {
+        self.ui_scale = scale;
+        self.screen_dirty = true;
+    }
 }
 
 fn init_render_pass(&mut self) -> Result<(), String> {
@@ -1515,14 +1529,11 @@ pub fn build_atlas(
 ) -> Result<(RgbaImage, HashMap<String, [f32; 4]>, [f32; 4]), String> {
     let mut loaded: Vec<(String, RgbaImage)> = Vec::new();
     loaded.push(("__disk".to_owned(), build_disk_sprite(64)));
-    for (name, path) in sprites {
-        let Ok(image) = image::open(path) else { continue };
-        let image = image.to_rgba8();
-        if image.width() == 0 || image.height() == 0 {
-            continue;
-        }
-        loaded.push((name.clone(), image));
-    }
+    // Декодирование PNG — основная часть сборки атласа, поэтому параллельно.
+    loaded.par_extend(sprites.par_iter().filter_map(|(name, path)| {
+        let image = image::open(path).ok()?.to_rgba8();
+        (image.width() > 0 && image.height() > 0).then(|| (name.clone(), image))
+    }));
     loaded.sort_by(|a, b| b.1.height().cmp(&a.1.height()).then_with(|| a.0.cmp(&b.0)));
     let max_dim = max_dimension.clamp(256, MAX_INSTANCE_DIMENSION);
     let mut chosen = None;
@@ -1648,6 +1659,15 @@ pub fn set_vignette_colors(color: [f32; 3], alpha: f32, frost: bool) -> Result<b
         return Ok(false);
     };
     renderer.set_vignette(color, alpha, frost);
+    Ok(true)
+}
+
+pub fn set_ui_scale(scale: f32) -> Result<bool, String> {
+    let mut guard = global().lock().map_err(|_| "renderer mutex poisoned".to_owned())?;
+    let Some(renderer) = guard.as_mut() else {
+        return Ok(false);
+    };
+    renderer.set_ui_scale(scale);
     Ok(true)
 }
 
@@ -1900,6 +1920,16 @@ mod tests {
         let again = renderer.render(&scene_bytes).unwrap();
         assert_eq!(pixel(&again, 200, 2, 80), [255, 255, 255, 255]);
         assert_eq!(pixel(&again, 200, 100, 80), [255, 255, 255, 255]);
+
+        // При масштабе интерфейса 2 рамка вдвое толще: точка, бывшая вне рамки,
+        // оказывается внутри неё.
+        renderer.set_vignette(cold_color, 0.75, false);
+        let unscaled = renderer.render(&scene_bytes).unwrap();
+        assert_eq!(pixel(&unscaled, 200, 80, 80), [255, 255, 255, 255]);
+        renderer.set_ui_scale(2.0);
+        assert!(renderer.screen_dirty, "новый масштаб помечает uniform грязным");
+        let scaled = renderer.render(&scene_bytes).unwrap();
+        assert_ne!(pixel(&scaled, 200, 80, 80), [255, 255, 255, 255]);
         renderer.dispose();
     }
 

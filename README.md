@@ -521,4 +521,5 @@ texture from Poly Haven ([CC0](https://polyhaven.com/license)).
 | `BUNDLE_PATH` | Override the Bundler gem directory |
 | `RAYON_NUM_THREADS` | Limit/override Rayon worker threads |
 | `WAYLAND_DISPLAY` | Detected on Linux to choose the Wayland window/icon path |
+| `GDK_BACKEND` | Under Wayland the game picks X11 (XWayland) to avoid slow rendering with fractional scaling; set `GDK_BACKEND=wayland` to override |
 | `SURVIVE_NO_NUMO` | Disable Numo::NArray acceleration of the snow layer (pure Ruby fallback) |

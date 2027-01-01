@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative 'ui_scale'
+
 class WorldEditor
   include Glimmer
 
@@ -25,7 +27,7 @@ class WorldEditor
   end
 
   def build_window
-    @window = window(@translate.call('Редактировать мир'), 420, 200) {
+    @window = window(@translate.call('Редактировать мир'), UiScale.scaled(420), UiScale.scaled(200)) {
       margined true
       vertical_box {
         padded true

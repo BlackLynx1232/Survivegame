@@ -288,4 +288,5 @@ python3 test/mob_navigation_test.py
 | `BUNDLE_PATH` | 覆盖 Bundler 的 gem 目录 |
 | `RAYON_NUM_THREADS` | 限制/覆盖 Rayon 线程数 |
 | `WAYLAND_DISPLAY` | Linux 下用于选择 Wayland 窗口/图标路径 |
+| `GDK_BACKEND` | 在 Wayland 会话中游戏会选择 X11（XWayland），避免分数缩放下渲染缓慢；可用 `GDK_BACKEND=wayland` 覆盖 |
 | `SURVIVE_NO_NUMO` | 禁用雪层的 Numo::NArray 加速（回退到纯 Ruby 路径） |

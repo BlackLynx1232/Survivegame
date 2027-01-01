@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative 'ui_scale'
+
 class SeedEditor
   include Glimmer
 
@@ -21,7 +23,7 @@ class SeedEditor
   end
 
   def build_window
-    @window = window(@translate.call('Ключ генерации'), 420, 160) {
+    @window = window(@translate.call('Ключ генерации'), UiScale.scaled(420), UiScale.scaled(160)) {
       margined true
       vertical_box {
         padded true

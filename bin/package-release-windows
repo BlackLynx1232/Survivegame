@@ -104,14 +104,14 @@ mkdir -p "$stage/vendor/gems/gems" "$stage/vendor/gems/specifications"
 for gem_dir in "$linux_gems/gems"/*; do
   name="$(basename "$gem_dir")"
   case "$name" in
-    *-x86_64-linux*|*-linux-*|bigdecimal-*|sqlite3-*|numo-narray*) continue ;;
+    *-x86_64-linux*|*-linux-*|bigdecimal-*|sqlite3-*|numo-narray*|bootsnap-*|msgpack-*) continue ;;
   esac
   cp -a "$gem_dir" "$stage/vendor/gems/gems/"
 done
 for spec in "$linux_gems/specifications"/*.gemspec; do
   name="$(basename "$spec")"
   case "$name" in
-    bigdecimal-*|sqlite3-*|*-x86_64-linux*|numo-narray*) continue ;;
+    bigdecimal-*|sqlite3-*|*-x86_64-linux*|numo-narray*|bootsnap-*|msgpack-*) continue ;;
   esac
   cp -a "$spec" "$stage/vendor/gems/specifications/"
 done

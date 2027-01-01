@@ -2,8 +2,11 @@
 
 # Validates and edits a detached, JSON-compatible inventory layout.
 module InventoryLayout
-  ITEMS = %w[wood stone apples berries axe pickaxe planks campfire lighter raw_meat cooked_meat oar boat iron iron_axe iron_pickaxe chest shears wool wool_helmet wool_chestplate wool_leggings wool_boots coal torch tent].freeze
-  UNIQUE_ITEMS = %w[axe pickaxe lighter iron_axe iron_pickaxe shears wool_helmet wool_chestplate wool_leggings wool_boots].freeze
+  ITEMS = %w[wood stone apples berries axe pickaxe planks campfire lighter raw_meat cooked_meat oar boat iron iron_axe iron_pickaxe chest shears wool wool_helmet wool_chestplate wool_leggings wool_boots coal torch tent bucket milk_bucket leather bag].freeze
+  UNIQUE_ITEMS = %w[axe pickaxe lighter iron_axe iron_pickaxe shears wool_helmet wool_chestplate wool_leggings wool_boots bag].freeze
+  # Стеки как в Minecraft: вёдра по 16, ведро с молоком не складывается.
+  STACK_LIMITS = { 'bucket' => 16, 'milk_bucket' => 1 }.freeze
+  BAG_SLOT_COUNT = 27
   # Полный сет шерстяной брони: слоты идут в порядке шлем, нагрудник, штаны, ботинки.
   ARMOR_SLOT_ITEMS = %w[wool_helmet wool_chestplate wool_leggings wool_boots].freeze
   ARMOR_ITEMS = ARMOR_SLOT_ITEMS
@@ -35,12 +38,18 @@ module InventoryLayout
     # Факел: уголь над доской — четыре штуки, как в Minecraft.
     'torch' => { 1 => 'coal', 4 => 'planks' }.freeze,
     # Палатка: пять шерсти треугольником — три сверху и по одной вниз.
-    'tent' => { 0 => 'wool', 1 => 'wool', 2 => 'wool', 4 => 'wool', 7 => 'wool' }.freeze
+    'tent' => { 0 => 'wool', 1 => 'wool', 2 => 'wool', 4 => 'wool', 7 => 'wool' }.freeze,
+    # Ведро из трёх слитков «галочкой», как в Minecraft.
+    'bucket' => { 0 => 'iron', 2 => 'iron', 4 => 'iron' }.freeze,
+    # Сумка: шесть кожи — ручка сверху, бока и дно.
+    'bag' => { 1 => 'leather', 3 => 'leather', 5 => 'leather',
+               6 => 'leather', 7 => 'leather', 8 => 'leather' }.freeze
   }.freeze
   RECIPE_OUTPUTS = { 'axe' => 1, 'pickaxe' => 1, 'planks' => 4, 'campfire' => 1, 'lighter' => 1,
                      'oar' => 1, 'boat' => 1, 'iron_axe' => 1, 'iron_pickaxe' => 1, 'chest' => 1,
                      'shears' => 1, 'wool_helmet' => 1, 'wool_chestplate' => 1,
-                     'wool_leggings' => 1, 'wool_boots' => 1, 'torch' => 4, 'tent' => 1 }.freeze
+                     'wool_leggings' => 1, 'wool_boots' => 1, 'torch' => 4, 'tent' => 1,
+                     'bucket' => 1, 'bag' => 1 }.freeze
   MAX_U32 = (2**32) - 1
 
   class FullError < StandardError; end
@@ -48,7 +57,14 @@ module InventoryLayout
   module_function
 
   def limit(item)
-    UNIQUE_ITEMS.include?(item) ? 1 : 64
+    return 1 if UNIQUE_ITEMS.include?(item)
+
+    STACK_LIMITS.fetch(item, 64)
+  end
+
+  def bag_carried?(layout)
+    (layout['slots'] + layout['craft'] + layout['offhand'] + [layout['cursor']])
+      .any? { |stack| stack && stack['item'] == 'bag' }
   end
 
   def validate_totals!(totals)
@@ -61,7 +77,8 @@ module InventoryLayout
 
   def empty
     { 'slots' => Array.new(36), 'craft' => Array.new(9), 'offhand' => [nil],
-      'armor' => Array.new(ARMOR_SLOT_COUNT), 'cursor' => nil, 'selected_hotbar' => 0 }
+      'armor' => Array.new(ARMOR_SLOT_COUNT), 'bag' => Array.new(BAG_SLOT_COUNT),
+      'cursor' => nil, 'selected_hotbar' => 0 }
   end
 
   def worn?(layout, item)
@@ -71,14 +88,17 @@ module InventoryLayout
   def from_totals(totals)
     validate_totals!(totals)
     layout = empty
-    ITEMS.each { |item| add!(layout, item, totals.fetch(item)) }
+    # Сумка первой: тогда не поместившееся в инвентарь может уйти в неё.
+    ITEMS.sort_by { |item| item == 'bag' ? 0 : 1 }.each { |item| add!(layout, item, totals.fetch(item)) }
     layout
   end
 
   def validate!(layout, totals)
     validate_totals!(totals)
-    unless layout.is_a?(Hash) && layout.keys.sort == %w[armor craft cursor offhand selected_hotbar slots] &&
+    unless layout.is_a?(Hash) && layout.keys.sort == %w[armor bag craft cursor offhand selected_hotbar slots] &&
            layout['slots'].is_a?(Array) && layout['slots'].length == 36 &&
+           layout['bag'].is_a?(Array) && layout['bag'].length == BAG_SLOT_COUNT &&
+           layout['bag'].none? { |stack| stack.is_a?(Hash) && stack['item'] == 'bag' } &&
            layout['craft'].is_a?(Array) && layout['craft'].length == 9 &&
            layout['offhand'].is_a?(Array) && layout['offhand'].length == 1 &&
            layout['armor'].is_a?(Array) && layout['armor'].length == ARMOR_SLOT_COUNT &&
@@ -97,7 +117,7 @@ module InventoryLayout
       end
       counts[stack['item']] += stack['count']
     end
-    (layout['slots'] + layout['craft'] + layout['offhand'] + [layout['cursor']]).each do |stack|
+    (layout['slots'] + layout['craft'] + layout['offhand'] + layout['bag'] + [layout['cursor']]).each do |stack|
       next if stack.nil?
 
       unless stack.is_a?(Hash) && stack.keys.sort == %w[count item] &&
@@ -113,29 +133,34 @@ module InventoryLayout
   end
 
   # Outputs go to inventory slots, merging first, never into craft or cursor.
+  # Если основные слоты заняты и игрок носит сумку, остаток уходит в неё.
   def add!(layout, item, count)
-    slots = layout.fetch('slots')
-    slots.each do |stack|
-      next unless stack && stack['item'] == item
+    areas = [layout.fetch('slots')]
+    areas << layout.fetch('bag') if item != 'bag' && bag_carried?(layout)
+    areas.each do |cells|
+      cells.each do |stack|
+        next unless stack && stack['item'] == item
 
-      amount = [count, limit(item) - stack['count']].min
-      stack['count'] += amount
-      count -= amount
-    end
-    slots.each_index do |i|
-      break if count.zero?
-      next if slots[i]
+        amount = [count, limit(item) - stack['count']].min
+        stack['count'] += amount
+        count -= amount
+      end
+      cells.each_index do |i|
+        break if count.zero?
+        next if cells[i]
 
-      amount = [count, limit(item)].min
-      slots[i] = { 'item' => item, 'count' => amount }
-      count -= amount
+        amount = [count, limit(item)].min
+        cells[i] = { 'item' => item, 'count' => amount }
+        count -= amount
+      end
     end
     raise FullError, "not enough inventory space for #{item}" unless count.zero?
   end
 
   # Consume in stable order, including items placed outside the main inventory.
   def remove!(layout, item, count)
-    [layout.fetch('slots'), layout.fetch('craft'), layout.fetch('offhand'), layout.fetch('armor')].each do |area|
+    [layout.fetch('slots'), layout.fetch('craft'), layout.fetch('offhand'), layout.fetch('armor'),
+     layout.fetch('bag')].each do |area|
       area.each_index do |i|
         stack = area[i]
         next unless stack && stack['item'] == item
@@ -210,9 +235,11 @@ module InventoryLayout
   end
 
   def click!(layout, area, index, button)
-    raise ArgumentError, 'invalid inventory area' unless %w[slots craft offhand armor].include?(area)
+    raise ArgumentError, 'invalid inventory area' unless %w[slots craft offhand armor bag].include?(area)
     cells = layout.fetch(area)
     raise ArgumentError, 'invalid inventory index' unless index.is_a?(Integer) && index.between?(0, cells.length - 1)
+    # Сумку в саму себя не положить.
+    return layout if area == 'bag' && layout['cursor'] && layout['cursor']['item'] == 'bag'
     raise ArgumentError, 'invalid inventory button' unless %i[left right].include?(button)
 
     slot = cells[index]

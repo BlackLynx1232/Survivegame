@@ -288,4 +288,5 @@ python3 test/mob_navigation_test.py
 | `BUNDLE_PATH` | تجاوز مجلد حزم Bundler |
 | `RAYON_NUM_THREADS` | تحديد خيوط Rayon |
 | `WAYLAND_DISPLAY` | يُكتشف في Linux لمسار نافذة/أيقونة Wayland |
+| `GDK_BACKEND` | في جلسة Wayland تختار اللعبة X11 (XWayland) لتجنّب بطء الرسم مع التحجيم الكسري؛ استخدم `GDK_BACKEND=wayland` لتغيير ذلك |
 | `SURVIVE_NO_NUMO` | تعطيل تسريع طبقة الثلج عبر Numo::NArray (العودة إلى Ruby العادي) |

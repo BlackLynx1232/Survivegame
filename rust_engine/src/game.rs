@@ -393,6 +393,9 @@ struct Entity {
     sheared: bool,
     #[serde(default, skip_serializing_if = "is_zero")]
     sheared_ticks: u8,
+    // Корова — то же дружелюбное животное с тем же ИИ, что и овца.
+    #[serde(default, skip_serializing_if = "is_false")]
+    cow: bool,
     // Снег на кроне (0..1) — только у деревьев и кустов.
     #[serde(default, skip_serializing_if = "is_zero_f32")]
     snow: f32,
@@ -407,7 +410,7 @@ fn is_zero_f32(value: &f32) -> bool { *value == 0.0 }
 impl Entity {
     fn new(kind: EntityKind, x: i32, y: i32) -> Self {
         Self { kind, x, y, autumn_color: None, id: None, health: 3, scared: 0, grazing: false,
-               wander: None, wander_ticks: 0, sheared: false, sheared_ticks: 0, snow: 0.0 }
+               wander: None, wander_ticks: 0, sheared: false, sheared_ticks: 0, cow: false, snow: 0.0 }
     }
 }
 
@@ -470,6 +473,14 @@ struct Inventory {
     torch: u32,
     #[serde(default)]
     tent: u32,
+    #[serde(default)]
+    bucket: u32,
+    #[serde(default)]
+    milk_bucket: u32,
+    #[serde(default)]
+    leather: u32,
+    #[serde(default)]
+    bag: u32,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -582,6 +593,8 @@ struct AnimalState {
     sheared: bool,
     #[serde(default, skip_serializing_if = "is_zero")]
     sheared_ticks: u8,
+    #[serde(default, skip_serializing_if = "is_false")]
+    cow: bool,
 }
 
 fn first_animal_id() -> u64 { 1 }
@@ -616,14 +629,14 @@ fn valid_chest_item(item: &str) -> bool {
         "planks" | "campfire" | "lighter" | "raw_meat" | "cooked_meat" | "oar" |
         "boat" | "iron" | "iron_axe" | "iron_pickaxe" | "chest" | "shears" |
         "wool" | "wool_helmet" | "wool_chestplate" | "wool_leggings" | "wool_boots" |
-        "coal" | "torch" | "tent")
+        "coal" | "torch" | "tent" | "bucket" | "milk_bucket" | "leather" | "bag")
 }
 
 fn valid_chest_count(item: &str, count: u32) -> bool {
     count > 0 && count <= 1_000_000 &&
         (!matches!(item, "axe" | "pickaxe" | "lighter" | "iron_axe" | "iron_pickaxe" |
             "shears" | "wool_helmet" | "wool_chestplate" | "wool_leggings" |
-            "wool_boots") || count == 1)
+            "wool_boots" | "bag") || count == 1)
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -684,7 +697,7 @@ fn encode_chunk(chunk: (i32, i32), entities: &[Entity], mining: &[MiningProgress
     let data = compressed.iter().map(|b| format!("{b:02x}")).collect();
     let animals = entities.iter().filter(|e| e.kind == EntityKind::Animal).map(|e| {
         Ok(AnimalState { id: e.id.ok_or("animal missing id")?, health: e.health, scared: e.scared,
-                         grazing: e.grazing, sheared: e.sheared, sheared_ticks: e.sheared_ticks })
+                         grazing: e.grazing, sheared: e.sheared, sheared_ticks: e.sheared_ticks, cow: e.cow })
     }).collect::<Result<Vec<_>, &str>>().map_err(str::to_string)?;
     let iron_ore = entities.iter().filter(|e| e.kind == EntityKind::IronOre)
         .map(|e| (e.y.rem_euclid(CHUNK) * CHUNK + e.x.rem_euclid(CHUNK)) as u8).collect();
@@ -769,9 +782,10 @@ fn decode_chunk(chunk: &CachedChunk) -> Result<(Vec<Entity>, Vec<MiningProgress>
     }
     for (entity, state) in entities.iter_mut().filter(|e| e.kind == EntityKind::Animal).zip(&chunk.animals) {
         if state.id == 0 || !(1..=3).contains(&state.health) || state.scared > 5 ||
-            state.sheared_ticks > WOOL_REGROW_TICKS {
+            state.sheared_ticks > WOOL_REGROW_TICKS || (state.cow && state.sheared) {
             return Err("invalid cached animal state".into());
         }
+        entity.cow = state.cow;
         entity.id = Some(state.id);
         entity.health = state.health;
         entity.scared = state.scared;
@@ -1474,6 +1488,7 @@ fn validate_metadata(game: &Game) -> Result<(), String> {
         if entity.kind == EntityKind::Animal {
             if !(1..=3).contains(&entity.health) || entity.scared > 5 || entity.wander_ticks > 64 ||
                 entity.sheared_ticks > WOOL_REGROW_TICKS || (!entity.sheared && entity.sheared_ticks != 0) ||
+                (entity.cow && entity.sheared) ||
                 entity.wander.is_some_and(|(wx, wy)| wx.abs_diff(0) > COORDINATE_LIMIT as u32 ||
                     wy.abs_diff(0) > COORDINATE_LIMIT as u32) ||
                 entity.id.is_some_and(|id| id == 0 || id >= game.next_animal_id || !ids.insert(id)) {
@@ -1481,7 +1496,7 @@ fn validate_metadata(game: &Game) -> Result<(), String> {
             }
         } else if entity.id.is_some() || entity.health != 3 || entity.scared != 0 || entity.grazing ||
                   entity.wander.is_some() || entity.wander_ticks != 0 || entity.sheared ||
-                  entity.sheared_ticks != 0 {
+                  entity.sheared_ticks != 0 || entity.cow {
             return Err("invalid non-animal state".into());
         }
         if !entity.snow.is_finite() || !(0.0..=1.0).contains(&entity.snow) ||
@@ -1850,14 +1865,23 @@ fn spawn_friendly(game: &mut Game, active: &HashSet<(i32, i32)>) {
     let limit = match game.world_rules.as_ref().map(|rules| rules.friendly_mobs.as_str()) {
         Some("Мало") => 8, Some("Много") => 16, _ => 12,
     };
-    let count = game.entities.iter().filter(|e| e.kind == EntityKind::Animal).count() +
-        game.cached_chunks.iter().map(|chunk| chunk.animals.len()).sum::<usize>();
-    if count >= limit { return; }
+    // Лимит считается по активному окну, как и у враждебных мобов: животные из
+    // кэшированных чанков остаются в мире, но не занимают лимит навсегда — иначе
+    // далёкие коровы, которых игрок не убивает, навсегда запрещали бы появление
+    // новых коров рядом с ним, пока овцы продолжали бы появляться.
+    let (cows, sheep) = game.entities.iter().filter(|e| e.kind == EntityKind::Animal).map(|e| e.cow)
+        .fold((0, 0), |(cows, sheep), cow| if cow { (cows + 1, sheep) } else { (cows, sheep + 1) });
+    // У коров свой лимит (половина овечьего) поверх него, поэтому они появляются
+    // и в мирах, где овец уже максимум.
+    let (cows_allowed, sheep_allowed) = (cows < limit / 2, sheep < limit);
+    if !cows_allowed && !sheep_allowed { return; }
     let candidates = spawnable_positions(game, active, context);
     if candidates.is_empty() { return; }
     let random = noise(game.seed ^ game.ticks ^ 0x7f31, game.x, game.y);
     let (x, y) = candidates[random as usize % candidates.len()];
     let mut animal = Entity::new(EntityKind::Animal, x, y);
+    animal.cow = cows_allowed &&
+        (!sheep_allowed || noise(game.seed ^ game.ticks ^ 0x2c0d, x, y) % 2 == 0);
     animal.id = Some(game.next_animal_id);
     game.next_animal_id += 1;
     game.entities.push(animal);
@@ -2417,8 +2441,11 @@ fn apply_action(game: &mut Game, action: &str) -> Result<(), String> {
                     .ok_or("animal not found")?;
                 let health = game.entities[index].health;
                 if health <= damage {
+                    let animal = game.entities.remove(index);
                     game.inventory.raw_meat = game.inventory.raw_meat.checked_add(1).ok_or("raw meat overflow")?;
-                    game.entities.remove(index);
+                    if animal.cow {
+                        game.inventory.leather = game.inventory.leather.checked_add(2).ok_or("leather overflow")?;
+                    }
                 } else {
                     game.entities[index].health -= damage;
                     game.entities[index].scared = 5;
@@ -2615,12 +2642,50 @@ fn apply_action(game: &mut Game, action: &str) -> Result<(), String> {
                 advance = false;
             }
         }
+        _ if action.starts_with("milk:") => {
+            let (x, y) = target_position(action)?;
+            if !adjacent(game, x, y) { return Err("cow is out of reach".into()); }
+            if game.inventory.bucket == 0 { return Err("bucket not owned".into()); }
+            if !game.entities.iter().any(|e| e.kind == EntityKind::Animal && e.cow && (e.x, e.y) == (x, y)) {
+                return Err("cow not found".into());
+            }
+            game.inventory.milk_bucket = game.inventory.milk_bucket.checked_add(1).ok_or("milk overflow")?;
+            game.inventory.bucket -= 1;
+            game.message = "Корову подоили.".into();
+        }
+        "drink_milk" => {
+            if game.inventory.milk_bucket == 0 { return Err("milk not owned".into()); }
+            game.inventory.bucket = game.inventory.bucket.checked_add(1).ok_or("bucket overflow")?;
+            game.inventory.milk_bucket -= 1;
+            game.hunger = (game.hunger + 10).min(100);
+            game.message = "Молоко выпито.".into();
+        }
+        "craft_bucket" => {
+            if game.inventory.iron < 3 { return Err("not enough iron".into()); }
+            game.inventory.bucket = game.inventory.bucket.checked_add(1).ok_or("bucket overflow")?;
+            game.inventory.iron -= 3;
+            game.message = "Создано ведро.".into();
+        }
+        "craft_bag" => {
+            if game.inventory.bag > 0 {
+                game.message = "Сумка уже создана.".into();
+                advance = false;
+            } else if game.inventory.leather >= 6 {
+                game.inventory.leather -= 6;
+                game.inventory.bag = 1;
+                game.message = "Создана сумка.".into();
+            } else {
+                game.message = "Для сумки нужно 6 кожи.".into();
+                advance = false;
+            }
+        }
         // Стрижка овцы (животного) ножницами: даёт шерсть, животное становится стриженым.
         _ if action.starts_with("shear:") => {
             let (x, y) = target_position(action)?;
             if !adjacent(game, x, y) { return Err("animal is out of reach".into()); }
             if game.inventory.shears == 0 { return Err("shears not owned".into()); }
-            let index = game.entities.iter().position(|e| e.kind == EntityKind::Animal && e.x == x && e.y == y)
+            let index = game.entities.iter()
+                .position(|e| e.kind == EntityKind::Animal && !e.cow && e.x == x && e.y == y)
                 .ok_or("animal not found")?;
             if game.entities[index].sheared {
                 game.message = "Овца уже острижена.".into();
@@ -3824,6 +3889,47 @@ mod tests {
         game.ticks = 19;
         action(&mut game, "tick").unwrap();
         assert_eq!(game.entities.iter().filter(|e| e.kind == EntityKind::Animal).count(), 1);
+    }
+
+    // Коровы в кэшированных чанках не занимают лимит: иначе после прогулки по
+    // миру новые коровы рядом с игроком перестали бы появляться, а овцы — нет,
+    // потому что овец игрок убивает, а коров нет.
+    #[test]
+    fn cached_cows_do_not_block_new_cows_near_the_player() {
+        let mut rules = configured_rules();
+        rules.world_type = "Плоский".into();
+        let mut game = initial_game_with_rules(42, Some(rules)).unwrap();
+        game.entities.clear();
+        game.next_animal_id = 1;
+        let view = |game: &Game| SpawnContext {
+            night: false, min_x: game.x - 5, max_x: game.x + 5,
+            min_y: game.y - 4, max_y: game.y + 4,
+            difficulty: Difficulty::Peaceful, density: HostileDensity::Normal,
+        };
+        let animals = |game: &Game| game.entities.iter().filter(|e| e.kind == EntityKind::Animal).count();
+        let cows = |game: &Game| game.entities.iter().filter(|e| e.kind == EntityKind::Animal && e.cow).count();
+        let mut ticks = 9;
+        let run = |game: &mut Game, ticks: &mut u64| {
+            for _ in 0..200 {
+                game.ticks = *ticks;
+                *ticks += 10;
+                game.health = 100;
+                game.spawn_context = Some(view(game));
+                action(game, "tick").unwrap();
+            }
+        };
+        run(&mut game, &mut ticks);
+        assert_eq!((cows(&game), animals(&game)), (6, 18), "у игрока заполнены оба лимита");
+        // Игрок уходит далеко: чанки с животными уходят в кэш.
+        game.x += 48;
+        generate_nearby(&mut game).unwrap();
+        assert_eq!(animals(&game), 0, "в активном окне животных нет");
+        let cached_cows: usize = game.cached_chunks.iter()
+            .map(|chunk| chunk.animals.iter().filter(|animal| animal.cow).count()).sum();
+        assert_eq!(cached_cows, 6, "коровы сохранены в кэшированных чанках");
+        // Рядом с игроком снова появляются и коровы, и овцы.
+        run(&mut game, &mut ticks);
+        assert_eq!((cows(&game), animals(&game)), (6, 18), "коровы снова заполняют свой лимит");
     }
 
     #[test]

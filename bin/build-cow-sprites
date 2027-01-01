@@ -1,0 +1,38 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# Кадры коровы из assets/sprites/cow.svg и значки предметов коровьей ветки.
+# Порядок фигур в cow.svg тот же, что в animal.svg овцы.
+require 'rexml/document'
+require 'open3'
+
+sprites = File.join(File.expand_path('..', __dir__), 'assets', 'sprites')
+
+render = lambda do |svg, name|
+  image, errors, status = Open3.capture3('convert', '-background', 'none', 'svg:-', 'png:-', stdin_data: svg)
+  raise "Cannot render #{name}: #{errors}" unless status.success?
+
+  File.binwrite(File.join(sprites, "#{name}.png"), image)
+end
+
+legs = {
+  'walk1' => 'M42 104 30 128 38 136 48 134 62 110M94 106 106 130 115 134 121 129 110 102',
+  'walk2' => 'M42 104 47 132 57 137 63 133 62 110M94 106 87 132 96 137 106 134 110 102'
+}
+
+%w[left right].each do |direction|
+  %w[idle walk1 walk2 graze1 graze2 hurt].each do |pose|
+    document = REXML::Document.new(File.read(File.join(sprites, 'cow.svg')))
+    group = document.root.elements['g']
+    parts = group.elements.to_a
+    parts[1].attributes['d'] = legs.fetch(pose) if legs.key?(pose)
+    (5..9).each { |i| parts[i].attributes['transform'] = "translate(0 #{pose == 'graze1' ? 8 : 15})" } if pose.start_with?('graze')
+    parts[3].attributes['fill'] = '#dd8f80' if pose == 'hurt'
+    group.attributes['transform'] = 'translate(160 0) scale(-1 1)' if direction == 'left'
+    svg = +''
+    document.write(svg)
+    render.call(svg, "cow_#{direction}_#{pose}")
+  end
+end
+
+%w[bucket milk_bucket leather bag].each { |name| render.call(File.read(File.join(sprites, "#{name}.svg")), name) }

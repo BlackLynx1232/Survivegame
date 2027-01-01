@@ -540,6 +540,11 @@ fn renderer_set_vignette(
         .map_err(|error| Error::new(ruby.exception_runtime_error(), error))
 }
 
+fn renderer_set_ui_scale(ruby: &Ruby, scale: f64) -> Result<bool, Error> {
+    renderer::set_ui_scale(scale as f32)
+        .map_err(|error| Error::new(ruby.exception_runtime_error(), error))
+}
+
 fn renderer_frame(ruby: &Ruby, scene: RString) -> Result<Option<RString>, Error> {
     let bytes = unsafe { scene.as_slice() };
     match renderer::frame_visit(bytes, |frame| ruby.str_from_slice(frame)) {
@@ -600,6 +605,7 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
     module.define_singleton_method("renderer_resize", function!(renderer_resize, 2))?;
     module.define_singleton_method("renderer_set_night", function!(renderer_set_night, 5))?;
     module.define_singleton_method("renderer_set_vignette", function!(renderer_set_vignette, 5))?;
+    module.define_singleton_method("renderer_set_ui_scale", function!(renderer_set_ui_scale, 1))?;
     module.define_singleton_method("renderer_frame", function!(renderer_frame, 1))?;
     module.define_singleton_method("renderer_frame_ptr", function!(renderer_frame_ptr, 1))?;
     module.define_singleton_method("renderer_dispose", function!(renderer_dispose, 0))?;

@@ -11,8 +11,11 @@ require_relative 'fire_avoidance'
 
 class GameSession
   HOTBAR_FOOD_ACTIONS = { 'apples' => 'eat_apples', 'berries' => 'eat_berries',
-                          'raw_meat' => 'eat_raw_meat', 'cooked_meat' => 'eat_cooked_meat' }.freeze
-  EATING_ACTIONS = %w[eat eat_apples eat_berries eat_raw_meat eat_cooked_meat].freeze
+                          'raw_meat' => 'eat_raw_meat', 'cooked_meat' => 'eat_cooked_meat',
+                          'milk_bucket' => 'drink_milk' }.freeze
+  EATING_ACTIONS = %w[eat eat_apples eat_berries eat_raw_meat eat_cooked_meat drink_milk].freeze
+  # Тара, которая остаётся после еды или питья.
+  RETURNED_ITEMS = { 'milk_bucket' => 'bucket' }.freeze
   HUNGER_REGEN_THRESHOLD = 50
   HUNGER_REGEN_INTERVAL = 5
   CAMPFIRE_WARMTH_RADIUS = 2
@@ -107,6 +110,10 @@ class GameSession
         end
         unless layout.key?('armor')
           layout['armor'] = Array.new(InventoryLayout::ARMOR_SLOT_COUNT)
+          migrated = true
+        end
+        unless layout.key?('bag')
+          layout['bag'] = Array.new(InventoryLayout::BAG_SLOT_COUNT)
           migrated = true
         end
         migrated = true if migrate_legacy_wool_armor!(layout)
@@ -301,12 +308,36 @@ class GameSession
     updated = engine_action(@state, HOTBAR_FOOD_ACTIONS.fetch(held[2]))
     expected = @state.fetch('inventory').dup
     expected[held[2]] -= 1
-    raise ArgumentError, 'unexpected Rust held food result' unless updated.fetch('inventory') == expected
-
     layout = copy(inventory_layout)
     stack = layout.fetch('offhand')[0]
     stack['count'] -= 1
     layout['offhand'][0] = nil if stack['count'].zero?
+    return_container!(layout, 'offhand', 0, held[2], expected)
+    raise ArgumentError, 'unexpected Rust held food result' unless updated.fetch('inventory') == expected
+
+    updated['inventory_layout'] = layout
+    commit!(updated)
+  end
+
+  # Дойка: пустое ведро в выбранном слоте сменяется ведром молока.
+  def milk_cow(x, y)
+    layout = copy(inventory_layout)
+    index = layout.fetch('selected_hotbar')
+    stack = layout.fetch('slots')[index]
+    return false unless stack && stack['item'] == 'bucket' && @state.fetch('health').positive?
+
+    updated = engine_action(@state, "milk:#{x}:#{y}")
+    expected = @state.fetch('inventory').dup
+    expected['bucket'] -= 1
+    expected['milk_bucket'] += 1
+    raise ArgumentError, 'unexpected Rust milking result' unless updated.fetch('inventory') == expected
+
+    stack['count'] -= 1
+    if stack['count'].zero?
+      layout['slots'][index] = { 'item' => 'milk_bucket', 'count' => 1 }
+    else
+      InventoryLayout.add!(layout, 'milk_bucket', 1)
+    end
     updated['inventory_layout'] = layout
     commit!(updated)
   end
@@ -412,7 +443,8 @@ class GameSession
     distance = (drop.fetch('x') - updated.fetch('x')).abs + (drop.fetch('y') - updated.fetch('y')).abs
     raise ArgumentError, 'drop is out of reach' if distance > 1
 
-    drop.fetch('items').each do |item, count|
+    # Сумка первой: тогда не поместившиеся вещи из выпавшего набора уйдут в неё.
+    drop.fetch('items').sort_by { |item, _| item == 'bag' ? 0 : 1 }.each do |item, count|
       next if count.zero?
 
       total = updated.fetch('inventory').fetch(item) + count
@@ -461,14 +493,29 @@ class GameSession
     InventoryLayout.validate!(layout, before)
     expected = before.dup
     if @state.fetch('health').positive?
-      expected[selected.fetch('item')] -= 1
+      item = selected.fetch('item')
+      expected[item] -= 1
       selected['count'] -= 1
-      layout.fetch('slots')[layout.fetch('selected_hotbar')] = nil if selected['count'].zero?
+      index = layout.fetch('selected_hotbar')
+      layout.fetch('slots')[index] = nil if selected['count'].zero?
+      return_container!(layout, 'slots', index, item, expected)
     end
     unless updated.fetch('inventory') == expected
       raise ArgumentError, 'unexpected Rust selected food result'
     end
     InventoryLayout.validate!(layout, expected)
+  end
+
+  def return_container!(layout, area, index, item, expected)
+    container = RETURNED_ITEMS[item]
+    return unless container
+
+    expected[container] += 1
+    if layout.fetch(area)[index]
+      InventoryLayout.add!(layout, container, 1)
+    else
+      layout[area][index] = { 'item' => container, 'count' => 1 }
+    end
   end
 
   def engine_action(state, action)

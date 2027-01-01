@@ -21,6 +21,13 @@ module CairoDraw
     @context_pointer = pointer
   end
 
+  # Временные контексты освобождаются, и по тому же адресу может появиться
+  # другой — запомненный указатель нужно сбросить.
+  def forget_context
+    @context_id = nil
+    @context_pointer = nil
+  end
+
   def cairo
     @cairo ||= begin
       library = Platform.cairo_library
@@ -65,6 +72,9 @@ module CairoDraw
       extern 'void cairo_pattern_add_color_stop_rgba(void*, double, double, double, double, double)'
       extern 'void cairo_pattern_destroy(void*)'
       extern 'void* cairo_get_target(void*)'
+      extern 'void cairo_surface_get_device_scale(void*, void*, void*)'
+      extern 'void cairo_surface_set_device_scale(void*, double, double)'
+      extern 'void cairo_get_matrix(void*, void*)'
       extern 'void cairo_surface_flush(void*)'
       extern 'void* cairo_image_surface_get_data(void*)'
       end
@@ -262,8 +272,10 @@ module CairoDraw
     end
   end
 
-  # Выводит готовый RGBA/BGRA-кадр (например, из Vulkan-рендерера) одним Cairo-вызовом.
-  # Формат памяти — Cairo ARGB32 (BGRA на little-endian), как у рендерера.
+  # Выводит готовый кадр (например, из Vulkan-рендерера) одним Cairo-вызовом.
+  # Память — BGRA, как у рендерера. Кадр всегда непрозрачный, поэтому формат
+  # RGB24: Cairo копирует пиксели без альфа-смешивания, это в разы быстрее.
+  CAIRO_FORMAT_RGB24 = 1
   def paint_rgba(context, data, width, height, x = 0.0, y = 0.0)
     paint_rgba_ptr(context, Fiddle::Pointer[data], width, height, x, y)
   end
@@ -272,7 +284,8 @@ module CairoDraw
   def paint_rgba_ptr(context, address, width, height, x = 0.0, y = 0.0)
     cr = context_pointer(context)
     pointer = address.is_a?(Fiddle::Pointer) ? address : Fiddle::Pointer.new(address)
-    surface = cairo.cairo_image_surface_create_for_data(pointer, 0, width.to_i, height.to_i, width.to_i * 4)
+    surface = cairo.cairo_image_surface_create_for_data(pointer, CAIRO_FORMAT_RGB24, width.to_i, height.to_i,
+                                                        width.to_i * 4)
     status = cairo.cairo_surface_status(surface)
     unless status.zero?
       cairo.cairo_surface_destroy(surface)

@@ -2,6 +2,7 @@
 
 require_relative 'sound_player'
 require_relative 'settings_manager'
+require_relative 'ui_scale'
 
 class SettingsWindow
   include Glimmer
@@ -370,7 +371,7 @@ class SettingsWindow
     text(x.round, y.round, width.round) {
       align align
       string {
-        font family: 'Sans', size: size, weight: weight
+        font family: 'Sans', size: UiScale.font_size(size), weight: weight
         color rgb(shade)
         content.to_s
       }

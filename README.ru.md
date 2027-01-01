@@ -288,4 +288,5 @@ python3 test/mob_navigation_test.py
 | `BUNDLE_PATH` | Переопределить каталог гемов Bundler |
 | `RAYON_NUM_THREADS` | Ограничить потоки Rayon |
 | `WAYLAND_DISPLAY` | Определяется в Linux для Wayland-иконки/окна |
+| `GDK_BACKEND` | В сессии Wayland игра выбирает X11 (XWayland), чтобы не тормозить при дробном масштабе экрана; `GDK_BACKEND=wayland` отменяет это |
 | `SURVIVE_NO_NUMO` | Отключить ускорение слоя снега на Numo::NArray (обычный Ruby-путь) |

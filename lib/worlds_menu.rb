@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'platform'
+require_relative 'ui_scale'
 require_relative 'survive_engine'
 require_relative 'jit'
 require_relative 'sun_shadow'
@@ -20,6 +21,7 @@ require_relative 'mob_scenario'
 require_relative 'sound_player'
 require_relative 'cairo_draw'
 require_relative 'vignette_cache'
+require_relative 'surface_cache'
 require_relative 'ground_texture' if Platform.native_cairo?
 require 'chunky_png'
 require 'fileutils'
@@ -91,11 +93,13 @@ class WorldsMenu
     .map { |direction, pose| "animal_#{direction}_#{pose}" } +
     %w[left right].product(%w[idle walk1 walk2 graze1 graze2 hurt])
     .map { |direction, pose| "animal_sheared_#{direction}_#{pose}" } +
+    %w[left right].product(%w[idle walk1 walk2 graze1 graze2 hurt])
+    .map { |direction, pose| "cow_#{direction}_#{pose}" } +
     %w[zombie skeleton spider vampire].product(%w[left right], %w[idle walk1 walk2 attack hurt death])
     .map { |kind, direction, pose| "#{kind}_#{direction}_#{pose}" } + ['player_dead']).freeze
   SPRITE_PATHS = (%w[player animal tree bush stone wood apples berries axe pickaxe planks campfire chest
                      campfire_lit lighter raw_meat cooked_meat oar boat iron_ore coal_ore iron
-                     coal torch tent iron_axe iron_pickaxe
+                     coal torch tent iron_axe iron_pickaxe bucket milk_bucket leather bag
                      shears wool wool_helmet wool_chestplate wool_leggings wool_boots
                      tree_autumn tree_autumn_yellow tree_autumn_orange tree_autumn_red
                      tree_winter tree_spring tree_bare zombie skeleton spider vampire
@@ -141,6 +145,9 @@ class WorldsMenu
   ZOOM_TOGGLE_THRESHOLD = 0.5
   ZOOM_SMOOTHING = 14.0
   ZOOM_EPSILON = 0.001
+  # Панели инвентаря (перетаскивание стеков) и окна, при которых мир не встаёт.
+  INVENTORY_OVERLAYS = %i[inventory bag].freeze
+  LIVE_OVERLAYS = %i[inventory bag chest].freeze
 
   COLORS = {
     background: [16, 77, 61],
@@ -179,6 +186,7 @@ class WorldsMenu
     ambience_forest: 'Шум леса',
     ambience_forest_night: 'Ночной лес',
     ambience_rain: 'Шум дождя',
+    mob_cow_walk: 'Корова мычит', mob_cow_hurt: 'Корова мычит', mob_cow_death: 'Корова мычит',
     mob_animal_walk: 'Овца блеет', mob_animal_hurt: 'Овца блеет', mob_animal_attack: 'Овца блеет', mob_animal_death: 'Овца блеет',
     mob_zombie_walk: 'Зомби рычит', mob_zombie_hurt: 'Зомби ранен', mob_zombie_attack: 'Зомби атакует', mob_zombie_death: 'Зомби погиб',
     mob_skeleton_walk: 'Скелет шагает', mob_skeleton_hurt: 'Скелет ранен', mob_skeleton_attack: 'Скелет атакует', mob_skeleton_death: 'Скелет рассыпался',
@@ -264,9 +272,27 @@ class WorldsMenu
     @settings_manager.merge!(values) if commit
   end
 
+  # Экраны рисуются в логических координатах; на X11 Cairo растягивает их
+  # на масштаб интерфейса.
   def draw(params)
-    @width = params[:area_width]
-    @height = params[:area_height]
+    scale = UiScale.factor
+    return draw_screen(params, scale) if scale == 1.0
+
+    cairo_context = CairoDraw.context_pointer(params[:context])
+    CairoDraw.cairo.cairo_save(cairo_context)
+    begin
+      CairoDraw.cairo.cairo_scale(cairo_context, scale, scale)
+      draw_screen(params, scale)
+    ensure
+      CairoDraw.cairo.cairo_restore(cairo_context)
+    end
+  end
+
+  private def draw_screen(params, scale)
+    @pixel_width = params[:area_width].to_i
+    @pixel_height = params[:area_height].to_i
+    @width = params[:area_width] / scale
+    @height = params[:area_height] / scale
     @hit_targets = []
     @raster_positions = []
     if @screen == :game
@@ -280,6 +306,7 @@ class WorldsMenu
           case @game_overlay
           when :inventory then draw_inventory_overlay
           when :chest then draw_chest_overlay
+          when :bag then draw_bag_overlay
           else draw_game_overlay
           end
         end
@@ -324,13 +351,15 @@ class WorldsMenu
         else
           warn 'Boat action unavailable: no free shore'
         end
+      elsif holding_item?('bag') && !hit_target(x, y) && !object_under?(x, y)
+        open_bag
       elsif !hit_target(x, y) && !player_hit?(x, y)
-        interact_with_tent(x, y) || interact_with_fire(x, y)
+        milk_cow_at(x, y) || interact_with_tent(x, y) || interact_with_fire(x, y)
       end
       @canvas&.queue_redraw_all
       return
     end
-    return if button != 1 && (button != 3 || @game_overlay != :inventory)
+    return if button != 1 && (button != 3 || !INVENTORY_OVERLAYS.include?(@game_overlay))
 
     @mouse_button = button
     if target
@@ -352,7 +381,8 @@ class WorldsMenu
       end
       return
     end
-    if button == 3 && @screen == :game && @game_overlay == :inventory && @rendered_overlay == :inventory &&
+    if button == 3 && @screen == :game && INVENTORY_OVERLAYS.include?(@game_overlay) &&
+       @rendered_overlay == @game_overlay &&
        @game_session.inventory_layout['cursor']
       target = hit_target(x, y)
       slot = target && target[:inventory_slot]
@@ -360,7 +390,7 @@ class WorldsMenu
       return
     end
     if button == 3 && @screen == :game && @game_overlay.nil? && @rendered_overlay.nil? &&
-       !@game_session.state['in_boat'] &&
+       !@game_session.state['in_boat'] && !holding_item?('bag') &&
        !hit_target(x, y) && player_hit?(x, y)
       held = @game_session.held_food
       if held &&
@@ -371,7 +401,8 @@ class WorldsMenu
       end
       return
     end
-    return unless @screen == :game && @game_overlay == :inventory && @rendered_overlay == :inventory && button == 1
+    return unless @screen == :game && INVENTORY_OVERLAYS.include?(@game_overlay) &&
+                  @rendered_overlay == @game_overlay && button == 1
 
     target = hit_target(x, y)
     return unless target && target[:inventory_slot]
@@ -404,7 +435,7 @@ class WorldsMenu
     if button == 3 && @right_drag
       targets = @right_drag
       @right_drag = nil
-      if @screen == :game && @game_overlay == :inventory && @rendered_overlay == :inventory
+      if @screen == :game && INVENTORY_OVERLAYS.include?(@game_overlay) && @rendered_overlay == @game_overlay
         target = hit_target(x, y)
         slot = target && target[:inventory_slot]
         targets << slot if slot && slot.first != 'result' && !targets.include?(slot)
@@ -443,7 +474,8 @@ class WorldsMenu
       @canvas&.queue_redraw_all
       return
     end
-    if @right_drag && @screen == :game && @game_overlay == :inventory && @rendered_overlay == :inventory
+    if @right_drag && @screen == :game && INVENTORY_OVERLAYS.include?(@game_overlay) &&
+       @rendered_overlay == @game_overlay
       target = hit_target(x, y)
       slot = target && target[:inventory_slot]
       @right_drag << slot if slot && slot.first != 'result' && !@right_drag.include?(slot)
@@ -452,7 +484,7 @@ class WorldsMenu
       @eating = nil
       @canvas&.queue_redraw_all
     end
-    @canvas&.queue_redraw_all if @screen == :game && @game_overlay == :inventory && @game_session.inventory_layout['cursor']
+    @canvas&.queue_redraw_all if @screen == :game && INVENTORY_OVERLAYS.include?(@game_overlay) && @game_session.inventory_layout['cursor']
     @canvas&.queue_redraw_all if @screen == :game && @game_overlay == :chest && @chest_drag
   end
 
@@ -548,7 +580,7 @@ class WorldsMenu
       @canvas&.queue_redraw_all
       return true
     end
-    if @key_bindings.action_for(key) == 'inventory' && (@game_overlay.nil? || @game_overlay == :inventory)
+    if @key_bindings.action_for(key) == 'inventory' && (@game_overlay.nil? || INVENTORY_OVERLAYS.include?(@game_overlay))
       return true if @inventory_key_held == key
 
       @inventory_key_held = key
@@ -560,7 +592,7 @@ class WorldsMenu
       @drag_origin = nil
       if @binding_action
         @binding_action = nil
-      elsif @game_overlay == :inventory
+      elsif INVENTORY_OVERLAYS.include?(@game_overlay)
         @game_overlay = nil
       elsif @game_overlay == :chest
         @chest_drag = nil
@@ -576,7 +608,7 @@ class WorldsMenu
       return true
     end
     if @game_overlay
-      if @game_overlay == :inventory && @key_bindings.action_for(key) == 'inventory'
+      if INVENTORY_OVERLAYS.include?(@game_overlay) && @key_bindings.action_for(key) == 'inventory'
         @right_drag = nil
         @drag_origin = nil
         @game_overlay = nil
@@ -643,7 +675,7 @@ class WorldsMenu
   def queue_render_redraw
     return false unless @canvas && @screen == :game
     return false if @sleep || @simulation_failed
-    return false unless @game_overlay.nil? || %i[inventory chest].include?(@game_overlay)
+    return false unless @game_overlay.nil? || LIVE_OVERLAYS.include?(@game_overlay)
 
     @canvas.queue_redraw_all
     true
@@ -658,7 +690,7 @@ class WorldsMenu
       update_sleep(now)
       return
     end
-    if @screen == :game && @canvas && (@game_overlay.nil? || %i[inventory chest].include?(@game_overlay))
+    if @screen == :game && @canvas && (@game_overlay.nil? || LIVE_OVERLAYS.include?(@game_overlay))
       @canvas.queue_redraw_all
     end
     @settings_window.commit_if_dirty(now)
@@ -751,7 +783,7 @@ class WorldsMenu
   def update_ambient_animation(now)
     return unless @screen == :game && @game_session
 
-    active = @game_overlay.nil? || %i[inventory chest].include?(@game_overlay)
+    active = @game_overlay.nil? || LIVE_OVERLAYS.include?(@game_overlay)
     state = @game_session.state
     time = clock_data(state)
     climate = time && Climate.at(time, state.fetch('seed'))
@@ -772,7 +804,7 @@ class WorldsMenu
   end
 
   def update_ambient_sound
-    active = @screen == :game && @game_session && (@game_overlay.nil? || %i[inventory chest].include?(@game_overlay))
+    active = @screen == :game && @game_session && (@game_overlay.nil? || LIVE_OVERLAYS.include?(@game_overlay))
     unless active
       stop_ambient_sound
       return
@@ -811,7 +843,7 @@ class WorldsMenu
   end
 
   def update_world_time(now)
-    unless @screen == :game && (@game_overlay.nil? || %i[inventory chest].include?(@game_overlay)) &&
+    unless @screen == :game && (@game_overlay.nil? || LIVE_OVERLAYS.include?(@game_overlay)) &&
            !@simulation_failed && !@sleep
       @world_tick_at = nil
       pause_mob_animation(now) if @screen == :game
@@ -840,6 +872,60 @@ class WorldsMenu
   rescue StandardError => error
     @simulation_failed = true
     report_save_error(error)
+  end
+
+  def holding_item?(item)
+    layout = @game_session.inventory_layout
+    stack = layout.fetch('slots')[layout.fetch('selected_hotbar')]
+    !stack.nil? && stack['item'] == item
+  end
+
+  # Есть ли под курсором предмет на земле, с которым взаимодействует ПКМ.
+  def object_under?(x, y)
+    return false unless @game_viewport
+
+    tile, map_x, map_y = @game_viewport
+    state = @game_session.state
+    { tent: 'tents', fire: 'fires', boat: 'boats', chest: 'chests' }.any? do |kind, field|
+      state.fetch(field, []).any? { |entry| state_object_hit?(kind, entry, x, y, tile, map_x, map_y) }
+    end
+  end
+
+  def open_bag
+    stop_movement
+    @eating = nil
+    @game_overlay = :bag
+    SoundPlayer.play(:button_click)
+    @canvas&.queue_redraw_all
+    true
+  end
+
+  # ПКМ ведром по соседней корове наполняет его молоком.
+  def milk_cow_at(x, y)
+    return false unless @game_viewport && holding_item?('bucket')
+
+    tile, map_x, map_y = @game_viewport
+    state = @game_session.state
+    now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    cow = state.fetch('entities').find do |entity|
+      next false unless entity['cow'] &&
+                        (entity.fetch('x') - state.fetch('x')).abs + (entity.fetch('y') - state.fetch('y')).abs == 1
+
+      visual_x, visual_y = mob_visual_position(entity, now)
+      sprite_geometry_hit?(mob_sprite(entity, now), visual_x, visual_y, x, y, tile, map_x, map_y,
+                           rect: OBJECT_SPRITE_RECT, kind: entity['kind'])
+    end
+    return false unless cow
+
+    @player_action_at = now
+    SoundPlayer.play(:mob_cow_hurt) if @game_session.milk_cow(cow.fetch('x'), cow.fetch('y'))
+    true
+  rescue InventoryLayout::FullError
+    show_hint(@locale.translate('Нет места для ведра с молоком.'))
+    true
+  rescue StandardError => error
+    report_save_error(error)
+    true
   end
 
   def interact_with_fire(x, y)
@@ -1271,7 +1357,7 @@ class WorldsMenu
     selected = @game_session.inventory_layout
     held = selected.fetch('slots')[selected.fetch('selected_hotbar')]
     item = held && held['item']
-    action = if resource['kind'] == 'animal' && item == 'shears'
+    action = if resource['kind'] == 'animal' && !resource['cow'] && item == 'shears'
                'shear'
              elsif %w[animal zombie skeleton spider vampire].include?(resource['kind'])
                %w[axe pickaxe iron_axe iron_pickaxe].include?(item) ? "attack_#{item}" : 'attack'
@@ -1698,7 +1784,7 @@ class WorldsMenu
       end
     end
     @gpu_retry = false
-    @gpu_vignette_frame = gpu && SurviveEngine.respond_to?(:renderer_set_vignette)
+    @gpu_vignette_frame = gpu && gpu_vignette_supported?
     draw_world_lighting(state, gpu_scene: gpu)
     draw_climate_vignette(state)
     draw_game_hud(state)
@@ -2019,16 +2105,20 @@ class WorldsMenu
     return false if @gpu_failed || !@draw_context || !Platform.native_cairo?
     return false unless SurviveEngine.respond_to?(:renderer_available?) && SurviveEngine.renderer_available?
 
-    if @gpu_width != @width || @gpu_height != @height
+    # Кадр рендерится сразу в физических пикселях, без растягивания в Cairo.
+    width = @pixel_width || @width
+    height = @pixel_height || @height
+    if @gpu_width != width || @gpu_height != height
       if @gpu_uvs
-        return false unless SurviveEngine.renderer_resize(@width, @height)
+        return false unless SurviveEngine.renderer_resize(width, height)
       else
         sprites = SPRITE_PATHS.flat_map { |name, path| [name, path] }
-        return false unless SurviveEngine.renderer_init(@width, @height, GROUND_TEXTURE_PATH, sprites)
+        return false unless SurviveEngine.renderer_init(width, height, GROUND_TEXTURE_PATH, sprites)
       end
       @gpu_uvs = JSON.parse(SurviveEngine.renderer_atlas_uvs)
-      @gpu_width = @width
-      @gpu_height = @height
+      SurviveEngine.renderer_set_ui_scale(UiScale.factor) if SurviveEngine.respond_to?(:renderer_set_ui_scale)
+      @gpu_width = width
+      @gpu_height = height
       # После (пере)создания рендерера uniform ночи и эффекта нужно отправить заново.
       @gpu_night_key = nil
       @gpu_vignette_key = nil
@@ -2077,18 +2167,18 @@ class WorldsMenu
     dynamic_count = dynamic_instances.length / GPU_INSTANCE_FLOATS
     ground_count = ground_instances.length / GPU_INSTANCE_FLOATS
     scene = [ground_count, static_count + dynamic_count].pack('V2') +
-            ground_instances.pack('f*') + static_packed + dynamic_instances.pack('f*')
+            scale_instances(ground_instances.pack('f*') + static_packed + dynamic_instances.pack('f*'))
     started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     if SurviveEngine.respond_to?(:renderer_frame_ptr)
       address = SurviveEngine.renderer_frame_ptr(scene)
       return false unless address
 
-      CairoDraw.paint_rgba_ptr(@draw_context, address, @width, @height)
+      paint_device_pixels { CairoDraw.paint_rgba_ptr(@draw_context, address, @gpu_width, @gpu_height) }
     else
       frame = SurviveEngine.renderer_frame(scene)
       return false unless frame
 
-      CairoDraw.paint_rgba(@draw_context, frame, @width, @height)
+      paint_device_pixels { CairoDraw.paint_rgba(@draw_context, frame, @gpu_width, @gpu_height) }
     end
     record_gpu_render(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started,
                       ground_count + static_count + dynamic_count)
@@ -2097,6 +2187,40 @@ class WorldsMenu
     warn "Vulkan renderer error: #{error.message}"
     @gpu_failed = true
     false
+  end
+
+  # Переводит пиксельные поля инстансов в физические пиксели: прямоугольник
+  # (поля 0..3) и сдвиг тени (13, 14). UV, цвет и поворот не меняются.
+  def scale_instances(packed)
+    scale = UiScale.factor
+    return packed if scale == 1.0 || packed.empty?
+
+    if NumoSupport.enabled?
+      matrix = Numo::SFloat.from_binary(packed).reshape(true, GPU_INSTANCE_FLOATS)
+      matrix[true, 0..3] = matrix[true, 0..3] * scale
+      matrix[true, 13..14] = matrix[true, 13..14] * scale
+      return matrix.to_binary
+    end
+    values = packed.unpack('f*')
+    (0...values.length).step(GPU_INSTANCE_FLOATS) do |start|
+      [0, 1, 2, 3, 13, 14].each { |field| values[start + field] *= scale }
+    end
+    values.pack('f*')
+  end
+
+  # Готовый кадр рендерера уже в физических пикселях: выводим его 1:1.
+  def paint_device_pixels
+    scale = UiScale.factor
+    return yield if scale == 1.0
+
+    cairo_context = CairoDraw.context_pointer(@draw_context)
+    CairoDraw.cairo.cairo_save(cairo_context)
+    begin
+      CairoDraw.cairo.cairo_scale(cairo_context, 1.0 / scale, 1.0 / scale)
+      yield
+    ensure
+      CairoDraw.cairo.cairo_restore(cairo_context)
+    end
   end
 
   # Сглаженная оценка стоимости кадра целиком (мс) для отображения FPS рендера.
@@ -2905,9 +3029,10 @@ class WorldsMenu
     return [] unless @game_viewport
 
     tile, map_x, map_y = @game_viewport
-    state.fetch('entities', []).filter_map do |entity|
-      next unless entity['kind'] == 'tree'
-
+    trees = cached_for_state(state, :trees) do
+      state.fetch('entities', []).select { |entity| entity['kind'] == 'tree' }
+    end
+    trees.filter_map do |entity|
       sx = map_x + (entity.fetch('x') + 0.5) * tile
       sy = map_y + (entity.fetch('y') - 0.25) * tile
       next if sx < -tile * 1.5 || sx > @width + tile * 1.5
@@ -2980,7 +3105,15 @@ class WorldsMenu
 
     @gpu_night_key = key
     SurviveEngine.renderer_set_night(NIGHT_SHADE[0] / 255.0, NIGHT_SHADE[1] / 255.0,
-                                     NIGHT_SHADE[2] / 255.0, darkness.to_f, packed)
+                                     NIGHT_SHADE[2] / 255.0, darkness.to_f,
+                                     packed.map { |value| value * UiScale.factor })
+  end
+
+  # При масштабе интерфейса шейдеру нужен renderer_set_ui_scale; со старой
+  # сборкой движка рамку рисует draw_climate_vignette.
+  def gpu_vignette_supported?
+    SurviveEngine.respond_to?(:renderer_set_vignette) &&
+      (UiScale.factor == 1.0 || SurviveEngine.respond_to?(:renderer_set_ui_scale))
   end
 
   # Эффект перегрева/замерзания рисуется шейдером: на GPU уходят только цвет,
@@ -2991,7 +3124,7 @@ class WorldsMenu
 
     exposure = state.fetch('climate_exposure', 0)
     creative = state.dig('world_rules', 'game_mode') == 'Творческий'
-    if exposure.zero? || creative
+    if exposure.zero? || creative || !gpu_vignette_supported?
       return if @gpu_vignette_key == :off
 
       @gpu_vignette_key = :off
@@ -3287,7 +3420,7 @@ class WorldsMenu
     frost = temperature.negative?
     color = frost ? [171, 222, 247] : [246, 93, 29]
     alpha = [exposure / 60.0, 0.75].min
-    if Platform.native_cairo? && @draw_context
+    if Platform.native_cairo? && @draw_context && UiScale.factor == 1.0
       # Рамка хранится в дисковом кэше: создаётся один раз и автоматически
       # переиспользуется при следующих запусках и новых мирах.
       VignetteCache.paint(@draw_context, @width, @height, color, alpha, frost)
@@ -3296,33 +3429,33 @@ class WorldsMenu
     5.times do |index|
       thickness = 6 + index * 6
       opacity = alpha * (5 - index) / 10.0
-      rectangle(0, index * 6, @width, thickness) { fill rgb(color, opacity) }
-      rectangle(0, @height - thickness, @width, thickness) { fill rgb(color, opacity) }
-      rectangle(index * 6, 0, thickness, @height) { fill rgb(color, opacity) }
-      rectangle(@width - thickness, 0, thickness, @height) { fill rgb(color, opacity) }
+      fill_rectangle(0, index * 6, @width, thickness, color, opacity)
+      fill_rectangle(0, @height - thickness, @width, thickness, color, opacity)
+      fill_rectangle(index * 6, 0, thickness, @height, color, opacity)
+      fill_rectangle(@width - thickness, 0, thickness, @height, color, opacity)
     end
     step = 32
     (0..(@width / step).ceil).each do |index|
       x = index * step
       height = (10 + (index * 19 % 28)) * alpha
-      path do
-        figure(x, @height) do
-          line(x + step / 2.0, @height - height)
-          line(x + step, @height)
-          closed true
-        end
-        fill rgb(color, alpha * 0.55)
-      end
-      next unless temperature < 0
+      draw_vignette_spike(x, @height, step, -height, color, alpha * 0.55)
+      draw_vignette_spike(x, 0, step, height, color, alpha * 0.55) if frost
+    end
+  end
 
-      path do
-        figure(x, 0) do
-          line(x + step / 2.0, height)
-          line(x + step, 0)
-          closed true
-        end
-        fill rgb(color, alpha * 0.55)
+  def draw_vignette_spike(x, base_y, width, height, color, alpha)
+    if Platform.native_cairo? && @draw_context
+      CairoDraw.polygon(@draw_context, [[x, base_y], [x + width / 2.0, base_y + height], [x + width, base_y]],
+                        rgb(color, alpha))
+      return
+    end
+    path do
+      figure(x, base_y) do
+        line(x + width / 2.0, base_y + height)
+        line(x + width, base_y)
+        closed true
       end
+      fill rgb(color, alpha)
     end
   end
 
@@ -3355,11 +3488,14 @@ class WorldsMenu
   end
 
   def draw_clock_face_native(cx, cy, colors, fraction, weights = [0.25, 0.25, 0.25, 0.25])
-    start = -Math::PI / 2
-    colors.each_with_index do |color, quadrant|
-      sweep = weights.fetch(quadrant) * 2 * Math::PI
-      CairoDraw.sector(@draw_context, cx, cy, 35.0, start, sweep, rgb(color, 1.0))
-      start += sweep
+    weights = weights.map { |weight| weight.round(3) }
+    cached_hud_layer([:clock, colors, weights], cx - 36, cy - 36, 72, 72) do |x, y|
+      start = -Math::PI / 2
+      colors.each_with_index do |color, quadrant|
+        sweep = weights.fetch(quadrant) * 2 * Math::PI
+        CairoDraw.sector(@draw_context, x + 36, y + 36, 35.0, start, sweep, rgb(color, 1.0))
+        start += sweep
+      end
     end
     angle = fraction * 2 * Math::PI
     dx = Math.sin(angle) * 28.0
@@ -3749,7 +3885,7 @@ class WorldsMenu
     text(x.round, y.round, width.round) {
       align align
       string {
-        font family: 'Sans', size: size, weight: weight
+        font family: 'Sans', size: UiScale.font_size(size), weight: weight
         color rgb(shade)
         content.to_s
       }
@@ -3757,11 +3893,54 @@ class WorldsMenu
   end
 
   def draw_text_native(content, x, y, width, size, shade, weight, align)
+    return if content.empty?
+
+    color = rgb(shade)
+    ratio = SurfaceCache.pixel_ratio(@draw_context)
+    key = [:text, content, width, size, weight, color, align, ratio]
+    entry = SurfaceCache.fetch(key) ||
+            with_text_layout(content, width, size, color, weight, align) do |layout|
+              text_width, text_height = text_extents(layout)
+              # Слово шире поля не переносится, поэтому картинка берётся с запасом.
+              SurfaceCache.render(key, [width, text_width].max, text_height, ratio) do |target|
+                ::LibUI.draw_text(target, layout, 0, 0)
+              end
+            end
+    SurfaceCache.paint(@draw_context, entry, x, y)
+  end
+
+  def text_extents(layout)
+    sizes = Array.new(2) { Fiddle::Pointer.malloc(Fiddle::SIZEOF_DOUBLE) }
+    ::LibUI.draw_text_layout_extents(layout, *sizes)
+    sizes.map { |value| value[0, Fiddle::SIZEOF_DOUBLE].unpack1('d') }
+  end
+
+  # Рисует фрагмент HUD один раз и переиспользует, пока не изменится key.
+  # Блок получает левый верхний угол, от которого нужно рисовать.
+  def cached_hud_layer(key, x, y, width, height)
+    return yield(x, y) unless Platform.native_cairo? && @draw_context
+
+    ratio = SurfaceCache.pixel_ratio(@draw_context)
+    cache_key = [*key, width, height, ratio]
+    entry = SurfaceCache.fetch(cache_key) ||
+            SurfaceCache.render(cache_key, width, height, ratio) do |target|
+              screen = @draw_context
+              @draw_context = target
+              begin
+                yield(0, 0)
+              ensure
+                @draw_context = screen
+              end
+            end
+    SurfaceCache.paint(@draw_context, entry, x, y)
+  end
+
+  def with_text_layout(content, width, size, color, weight, align)
     @text_fonts ||= {}
     font = @text_fonts[[size, weight]] ||= begin
       descriptor = ::LibUI::FFI::FontDescriptor.malloc
       descriptor.Family = 'Sans'
-      descriptor.Size = size.to_f
+      descriptor.Size = UiScale.font_size(size).to_f
       descriptor.Weight = Glimmer::LibUI.enum_symbol_to_value(:text_weight, weight, default_symbol: :normal)
       descriptor.Italic = Glimmer::LibUI.enum_symbol_to_value(:text_italic, :normal)
       descriptor.Stretch = Glimmer::LibUI.enum_symbol_to_value(:text_stretch, :normal)
@@ -3769,7 +3948,6 @@ class WorldsMenu
     end
     string = ::LibUI.new_attributed_string('')
     ::LibUI.attributed_string_append_unattributed(string, content)
-    color = rgb(shade)
     color_attribute = ::LibUI.new_color_attribute(color[:r].to_f / 255.0, color[:g].to_f / 255.0,
                                                   color[:b].to_f / 255.0, color[:a].to_f)
     ::LibUI.attributed_string_set_attribute(string, color_attribute, 0, content.bytesize)
@@ -3779,9 +3957,12 @@ class WorldsMenu
     @text_params.Width = width
     @text_params.Align = Glimmer::LibUI.enum_symbol_to_value(:draw_text_align, align, default_symbol: :left)
     layout = ::LibUI.draw_new_text_layout(@text_params)
-    ::LibUI.draw_text(@draw_context, layout, x, y)
-    ::LibUI.draw_free_text_layout(layout)
-    ::LibUI.free_attributed_string(string)
+    begin
+      yield layout
+    ensure
+      ::LibUI.draw_free_text_layout(layout)
+      ::LibUI.free_attributed_string(string)
+    end
   end
 
   def draw_disk(center_x, center_y, radius, shade, alpha = 1.0)

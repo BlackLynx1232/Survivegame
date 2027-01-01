@@ -12,10 +12,35 @@ module StartupTiming
 end
 
 StartupTiming.mark('Ruby entrypoint loaded')
+# Прямой запуск `ruby lib/main.rb` (без bin/run): если гемы проекта стоят в
+# Bundler-каталоге, подключаем их через bundler/setup. bin/run и переносимый
+# пакет уже выставляют GEM_PATH, поэтому там проверка проходит сразу.
+begin
+  gem 'sqlite3'
+rescue Gem::LoadError
+  begin
+    gemfile = File.expand_path('../Gemfile', __dir__)
+    ENV['BUNDLE_GEMFILE'] ||= gemfile if File.file?(gemfile)
+    require 'bundler/setup'
+  rescue StandardError, LoadError
+    nil
+  end
+end
+require_relative 'platform'
+# Bootsnap кэширует поиск файлов и скомпилированный байткод: без него Ruby на
+# каждом старте заново ищет и компилирует сотни файлов Glimmer и игры.
+begin
+  require 'bootsnap'
+  Bootsnap.setup(cache_dir: File.join(Platform.app_cache_dir, 'bootsnap'), compile_cache_yaml: false)
+rescue LoadError, StandardError
+  nil
+end
+# GTK читает GDK_BACKEND один раз при инициализации, поэтому выбираем до Glimmer.
+gdk_backend = Platform.gdk_backend_override
+ENV['GDK_BACKEND'] = gdk_backend if gdk_backend
 StartupTiming.mark('loading Glimmer')
 require 'glimmer-dsl-libui'
 StartupTiming.mark('Glimmer loaded')
-require_relative 'platform'
 require_relative 'worlds_menu'
 require_relative 'png_emoji_icons'
 require_relative 'window_icon'
@@ -36,8 +61,10 @@ class SurviveGame
     StartupTiming.mark('cached logo ready')
     @window_icon_attempted = false
     @first_draw = true
+    UiScale.factor = UiScale.detect
+    scale = UiScale.factor
     StartupTiming.mark('creating window')
-    @window = window('Survive', *INITIAL_SIZE) {
+    @window = window('Survive', *INITIAL_SIZE.map { |side| UiScale.scaled(side) }) {
       margined false
       on_closing { @menu.save_before_close ? nil : false }
       @canvas = area {
@@ -46,18 +73,23 @@ class SurviveGame
           @menu.draw(params)
           unless @window_icon_attempted
             @window_icon_attempted = true
-            StartupTiming.mark('installing window icon')
-            WindowIcon.install(@window, WindowIcon::ICON_PATH)
-            StartupTiming.mark('window icon installed')
+            # Вне обработчика кадра: декодирование значка задерживало бы
+            # появление окна.
+            Glimmer::LibUI.timer(0.1) do
+              StartupTiming.mark('installing window icon')
+              WindowIcon.install(@window, WindowIcon::ICON_PATH)
+              StartupTiming.mark('window icon installed')
+              false
+            end
           end
           if @first_draw
             StartupTiming.mark('first canvas draw completed')
             @first_draw = false
           end
         end
-        on_mouse_down { |event| @menu.handle_mouse_down(event[:x], event[:y], event[:down]) }
-        on_mouse_up { |event| @menu.handle_mouse_up(event[:x], event[:y], event[:up]) }
-        on_mouse_move { |event| @menu.handle_mouse_move(event[:x], event[:y]) }
+        on_mouse_down { |event| @menu.handle_mouse_down(event[:x] / scale, event[:y] / scale, event[:down]) }
+        on_mouse_up { |event| @menu.handle_mouse_up(event[:x] / scale, event[:y] / scale, event[:up]) }
+        on_mouse_move { |event| @menu.handle_mouse_move(event[:x] / scale, event[:y] / scale) }
         on_key_down { |event| @menu.handle_key(event) }
         on_key_up { |event| @menu.handle_key_up(event) }
       }
@@ -80,7 +112,7 @@ class SurviveGame
     # как позволяет его стоимость, чтобы FPS в оверлее отражал оптимизации.
     @render_timer = Glimmer::LibUI.timer(0.001) { @menu.queue_render_redraw; true }
     @mouse_wheel_listener = MouseWheelListener.new(@canvas.libui, on_focus_lost: -> { @menu.handle_focus_lost }) do |x, y, steps|
-      @menu.handle_mouse_wheel(x, y, steps)
+      @menu.handle_mouse_wheel(x / scale, y / scale, steps)
     end
     @png_emoji_icons = PngEmojiIcons.new(@menu)
     @menu.native_icon_overlay = @png_emoji_icons.install(@canvas)

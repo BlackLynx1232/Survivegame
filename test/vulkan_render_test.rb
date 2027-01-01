@@ -26,6 +26,21 @@ class VulkanRenderTest < Minitest::Test
     [x, y, width, height, *uv, *color, 0.0, 0.0, 0.0, 0.0].pack('f*')
   end
 
+  def test_scaled_interface_scales_only_pixel_fields_of_instances
+    menu = WorldsMenu.allocate
+    instance = (1..16).map(&:to_f).pack('f*')
+    expected = [2, 4, 6, 8, 5, 6, 7, 8, 9, 10, 11, 12, 13, 28, 30, 16].map(&:to_f)
+    previous = UiScale.factor
+    UiScale.factor = 2.0
+    [true, false].each do |numo|
+      NumoSupport.stub(:enabled?, numo && NumoSupport::AVAILABLE) do
+        assert_equal expected * 2, menu.send(:scale_instances, instance * 2).unpack('f*')
+      end
+    end
+  ensure
+    UiScale.factor = previous
+  end
+
   def test_frame_without_initialized_renderer_returns_nil
     skip 'Cairo renderer is unavailable' unless Platform.native_cairo?
 

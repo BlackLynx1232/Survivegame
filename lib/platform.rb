@@ -110,20 +110,22 @@ module Platform
     @cache = nil
   end
 
+  # Эти пути запрашиваются десятки раз за кадр, поэтому список кандидатов
+  # строится только при первом обращении.
   def cairo_library
-    resolve_library(:cairo, library_candidates('cairo', versions: ['2', '2.0']))
+    cache.fetch(:cairo) { resolve_library(:cairo, library_candidates('cairo', versions: ['2', '2.0'])) }
   end
 
   def gtk3_library
-    resolve_library(:gtk3, library_candidates('gtk-3', versions: ['0']))
+    cache.fetch(:gtk3) { resolve_library(:gtk3, library_candidates('gtk-3', versions: ['0'])) }
   end
 
   def gdk3_library
-    resolve_library(:gdk3, library_candidates('gdk-3', versions: ['0']))
+    cache.fetch(:gdk3) { resolve_library(:gdk3, library_candidates('gdk-3', versions: ['0'])) }
   end
 
   def gobject_library
-    resolve_library(:gobject, library_candidates('gobject-2.0', versions: ['0']))
+    cache.fetch(:gobject) { resolve_library(:gobject, library_candidates('gobject-2.0', versions: ['0'])) }
   end
 
   # Нативный Cairo-мост через libui применим только когда libui построен на
@@ -140,6 +142,18 @@ module Platform
 
   def gtk_backend?
     native_cairo? && !gtk3_library.nil?
+  end
+
+  # Значение GDK_BACKEND, которое игре нужно выставить до инициализации GTK,
+  # или nil. GTK3 под Wayland при дробном масштабе экрана рисует в увеличенном
+  # размере (при 160% — в 4 раза больше пикселей), поэтому при доступном
+  # XWayland берём X11. Явно заданный пользователем GDK_BACKEND не меняется.
+  def gdk_backend_override(env = ENV, os_name = os)
+    return if %i[windows macos].include?(os_name)
+    return unless env['GDK_BACKEND'].to_s.empty?
+    return if env['WAYLAND_DISPLAY'].to_s.empty? || env['DISPLAY'].to_s.empty?
+
+    'x11,wayland'
   end
 
   def config_home(env = ENV)

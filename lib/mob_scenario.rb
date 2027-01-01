@@ -4,7 +4,7 @@ require_relative 'sound_player'
 
 module MobScenario
   MOB_MOVE_DURATION = 0.8
-  MOB_SOUND_KINDS = %w[animal zombie skeleton spider vampire].freeze
+  MOB_SOUND_KINDS = %w[animal cow zombie skeleton spider vampire].freeze
   MOB_SOUND_VOLUME = { 'walk' => 0.45, 'attack' => 0.75, 'hurt' => 0.85, 'death' => 0.85 }.freeze
   MOB_SOUND_DURATION = { 'walk' => 1.2, 'attack' => 1.5, 'hurt' => 0.9, 'death' => 2.0 }.freeze
   MOB_SOUND_COOLDOWN = { 'walk' => 8.0, 'attack' => 3.0, 'hurt' => 1.0, 'death' => 1.0 }.freeze
@@ -32,7 +32,7 @@ module MobScenario
       dx = entity['x'] - old['x']
       @mob_directions[key] = dx.negative? ? 'left' : 'right' unless dx.zero?
       @mob_movements[key] = { from: from, to: entity.values_at('x', 'y'), started_at: now }
-      play_mob_sound(entity['kind'], 'walk', now, entity: entity, state: after)
+      play_mob_sound(sound_kind(entity), 'walk', now, entity: entity, state: after)
     end
     @mob_movements.delete_if { |id, _| !active[id] }
     @mob_directions.delete_if { |id, _| !active[id] }
@@ -76,8 +76,19 @@ module MobScenario
            else
              'idle'
            end
-    prefix = kind == 'animal' && entity['sheared'] ? 'animal_sheared' : kind
+    prefix = if entity['cow']
+               'cow'
+             elsif kind == 'animal' && entity['sheared']
+               'animal_sheared'
+             else
+               kind
+             end
     "#{prefix}_#{direction}_#{pose}"
+  end
+
+  # Корова ведёт себя как овца (kind 'animal'), но выглядит и звучит по-своему.
+  def sound_kind(entity)
+    entity['cow'] ? 'cow' : entity['kind']
   end
 
   def record_hostile_attacks(before, after, now)
@@ -101,9 +112,9 @@ module MobScenario
     key = mob_key(entity)
     if current && current.fetch('health', 3) < entity.fetch('health', 3)
       (@mob_hurt_until ||= {})[key] = now + 0.3
-      play_mob_sound(entity['kind'], 'hurt', now, entity: entity)
+      play_mob_sound(sound_kind(entity), 'hurt', now, entity: entity)
     elsif !current
-      play_mob_sound(entity['kind'], 'death', now, entity: entity)
+      play_mob_sound(sound_kind(entity), 'death', now, entity: entity)
       if entity['kind'] != 'animal'
         x, y = mob_visual_position(entity, now)
         direction = @mob_directions&.fetch(key, nil) || 'right'

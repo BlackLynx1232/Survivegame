@@ -288,4 +288,5 @@ Sprite'y postaci, zwierząt, obiektów i przedmiotów to oryginalne ilustracje 2
 | `BUNDLE_PATH` | Nadpisanie katalogu gemów Bundlera |
 | `RAYON_NUM_THREADS` | Ograniczenie wątków Rayon |
 | `WAYLAND_DISPLAY` | Wykrywane w Linuxie dla ścieżki okna/ikony Wayland |
+| `GDK_BACKEND` | W sesji Wayland gra wybiera X11 (XWayland), aby uniknąć wolnego renderowania przy skalowaniu ułamkowym; `GDK_BACKEND=wayland` to zmienia |
 | `SURVIVE_NO_NUMO` | Wyłącz przyspieszenie warstwy śniegu przez Numo::NArray (powrót do czystego Ruby) |

@@ -288,4 +288,5 @@ python3 test/mob_navigation_test.py
 | `BUNDLE_PATH` | Bundler gem 디렉터리 재정의 |
 | `RAYON_NUM_THREADS` | Rayon 스레드 수 제한 |
 | `WAYLAND_DISPLAY` | Linux에서 Wayland 창/아이콘 경로 감지 |
+| `GDK_BACKEND` | Wayland 세션에서는 분수 배율에서의 느린 렌더링을 피하려고 게임이 X11(XWayland)을 선택합니다. `GDK_BACKEND=wayland`로 변경 |
 | `SURVIVE_NO_NUMO` | 눈 레이어의 Numo::NArray 가속 비활성화(순수 Ruby 경로로 대체) |

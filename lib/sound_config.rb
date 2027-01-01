@@ -46,6 +46,11 @@ module SoundConfig
     mob_animal_attack: '710300__michaelperfect__sheep-baaing-5-norwegian-sheep-expressing-itself-concisely',
     mob_animal_death: '710300__michaelperfect__sheep-baaing-5-norwegian-sheep-expressing-itself-concisely',
 
+    # Корова (то же животное, свой голос). Freesound 546481, CC0.
+    mob_cow_walk: '546481__invertedturtle__cow-moo',
+    mob_cow_hurt: '546481__invertedturtle__cow-moo',
+    mob_cow_death: '546481__invertedturtle__cow-moo',
+
     # Игрок — атака / добыча (используют общие звуки)
     player_attack: '533165__umnachtung__zombiemonster-roars-growls-grunts-devouring-sounds-juicy',
     player_attack_axe: '533165__umnachtung__zombiemonster-roars-growls-grunts-devouring-sounds-juicy',

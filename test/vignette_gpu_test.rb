@@ -62,6 +62,22 @@ class VignetteGpuTest < Minitest::Test
     end
   end
 
+  def test_scaled_interface_keeps_vignette_on_gpu_only_when_engine_can_scale_it
+    state = heat_state(30)
+    menu = build_menu(state, 40.0)
+    previous = UiScale.factor
+    UiScale.factor = 1.6
+    captured = []
+    SurviveEngine.stub(:renderer_set_vignette, ->(*args) { captured << args }) do
+      menu.stub(:gpu_vignette_supported?, false) { menu.send(:prepare_gpu_vignette, state) }
+      menu.send(:prepare_gpu_vignette, state) if SurviveEngine.respond_to?(:renderer_set_ui_scale)
+    end
+    assert_equal [0.0, 0.0, 0.0, 0.0, false], captured.first
+    assert_in_delta 0.5, captured.last[3], 1e-6 if SurviveEngine.respond_to?(:renderer_set_ui_scale)
+  ensure
+    UiScale.factor = previous
+  end
+
   def test_gpu_frame_skips_cpu_vignette_and_fallback_keeps_drawing
     state = heat_state(30)
     menu = build_menu(state, 40.0)

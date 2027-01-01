@@ -288,4 +288,5 @@ Los sprites de personaje, animales, objetos e ítems son ilustraciones 2D origin
 | `BUNDLE_PATH` | Sobrescribir la carpeta de gemas de Bundler |
 | `RAYON_NUM_THREADS` | Limitar hilos de Rayon |
 | `WAYLAND_DISPLAY` | Detectado en Linux para la ruta de ventana/icono Wayland |
+| `GDK_BACKEND` | En Wayland el juego elige X11 (XWayland) para evitar un renderizado lento con escalado fraccionario; `GDK_BACKEND=wayland` lo anula |
 | `SURVIVE_NO_NUMO` | Desactivar la aceleración Numo::NArray de la capa de nieve (vuelve a Ruby puro) |

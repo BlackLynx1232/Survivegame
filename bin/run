@@ -13,7 +13,7 @@ find_cruby() {
     /usr/bin/ruby /usr/local/bin/ruby \
     "$(command -v ruby 2>/dev/null || true)"; do
     [[ -n "$candidate" && -x "$candidate" ]] || continue
-    if [[ "$("$candidate" -e 'print RUBY_ENGINE' 2>/dev/null || true)" == "ruby" ]]; then
+    if [[ "$("$candidate" --disable-gems -e 'print RUBY_ENGINE' 2>/dev/null || true)" == "ruby" ]]; then
       printf '%s' "$candidate"
       return 0
     fi
@@ -72,8 +72,8 @@ fi
 
 BUNDLE_CMD=""
 gems_dir="$project_root/vendor/gems"
+ruby_abi="$("$RUBY" --disable-gems -rrbconfig -e 'print RbConfig::CONFIG["ruby_version"]' 2>/dev/null || true)"
 if [[ ! -d "$gems_dir/gems" ]]; then
-  ruby_abi="$("$RUBY" -rrbconfig -e 'print RbConfig::CONFIG["ruby_version"]' 2>/dev/null || true)"
   if [[ -n "$ruby_abi" && -d "$gems_dir/ruby/$ruby_abi/gems" ]]; then
     gems_dir="$gems_dir/ruby/$ruby_abi"
   fi
@@ -89,7 +89,6 @@ fi
 
 if [[ -z "${BUNDLE_PATH:-}" ]]; then
   # Каталог бандла использует ABI-версию Ruby (например, 3.3.0), а не 3.3.14.
-  ruby_abi="$("$RUBY" -rrbconfig -e 'print RbConfig::CONFIG["ruby_version"]' 2>/dev/null || true)"
   for candidate in \
     "$HOME/.local/share/gem/bundle/cruby/$ruby_abi" \
     "$HOME/.local/share/gem/bundle/ruby/$ruby_abi"; do
@@ -98,6 +97,26 @@ if [[ -z "${BUNDLE_PATH:-}" ]]; then
       break
     fi
   done
+fi
+
+# Если все гемы из Gemfile.lock уже установлены, Ruby запускается напрямую:
+# `bundle check` и `bundle exec` добавляли около 3 секунд к каждому старту.
+gems_installed() {
+  local name version
+  [[ -f Gemfile.lock ]] || return 1
+  while read -r name version; do
+    # Нужен только для сборки sqlite3 из исходников; с готовым гемом не ставится.
+    [[ "$name" == "mini_portile2" ]] && continue
+    compgen -G "$1/specifications/$name-$version*.gemspec" >/dev/null || return 1
+  done < <(sed -n '/^GEM$/,/^$/s/^    \([^ ]*\) (\(.*\))$/\1 \2/p' Gemfile.lock)
+}
+
+if [[ -n "${BUNDLE_PATH:-}" ]] && gems_installed "$BUNDLE_PATH/ruby/$ruby_abi"; then
+  # Только гемы игры: с системными RubyGems перебирает сотни спецификаций
+  # при каждом require, и Glimmer грузится на секунду дольше.
+  export GEM_HOME="$BUNDLE_PATH/ruby/$ruby_abi"
+  export GEM_PATH="$GEM_HOME"
+  exec "$RUBY" lib/main.rb
 fi
 
 bundle_bin=""
