@@ -26,7 +26,7 @@ Animals now keep a persistent wander target for several ticks instead of
 re-rolling a random direction every tick, so grazing, roaming and fleeing are
 less chaotic and more goal-directed. If the trained model is unavailable,
 Rust falls back to the built-in trained defaults matching the same feature
-layout; the Python script digest in the cache invalidates old six-feature
+layout; the Python source digest in the cache invalidates old six-feature
 models automatically and retrains on the next opened world.
 
 This is bounded, stateless local planning, not global pathfinding. Walls larger
@@ -46,10 +46,24 @@ radius, how many axes move directly away from the light, diagonal flag,
 continuation of the previous direction and reversal of the previous direction.
 Training examples are synthetic random scenarios with an oracle teacher
 (leave the light, keep calm steady steps) and an averaged perceptron; weights
-are cached under `$XDG_CACHE_HOME/survive/fire_avoidance` (script SHA-256
-invalidation, private directory and exclusive lock, same as navigation) and
-loaded by `lib/fire_avoidance.rb` into the engine via
-`SurviveEngine.set_fire_model`.
+are cached under `$XDG_CACHE_HOME/survive/fire_avoidance` (private directory,
+exclusive lock and source invalidation, all shared with navigation) and loaded
+by `lib/fire_avoidance.rb` into the engine via `SurviveEngine.set_fire_model`.
+
+## Shared training module and cache
+
+Both trainers import `mob_learning.py`, which holds the averaged perceptron,
+the private cache directory, the `flock` lock, the atomic model replace and
+`source_digest` — the SHA-256 of the trainer script followed by
+`mob_learning.py`. Editing either Python file invalidates the cached model;
+nothing else does.
+
+Python is therefore used once per Python change. The Ruby worker
+(`lib/mob_navigation.rb`) computes the same digest and, when the cached model
+already matches it (private directory, regular file, eight finite weights), it
+installs the weights directly — no Python process is started while the game
+runs. Only a missing or stale cache spawns the trainer, which then retrains
+under the lock.
 
 The C policy `survive_hostile_fire_decide` (`mob_ai.c`) takes the ready
 weights and optimises behaviour to avoid chaotic movement: while the mob is
@@ -69,11 +83,13 @@ kept outside lit zones.
 
 While the player sleeps in a tent, the engine skips the night in a single
 `sleep` action instead of ticking the world frame by frame. Existing animals
-and hostiles are relocated by `survive_mob_sleep_shift` (`mob_ai.c`), which
-simulates the whole skipped duration inside one C call over a 9×9 local
+and hostiles are relocated by `mob_sleep_shift` (`rust_engine/src/game/ai.rs`),
+which simulates the whole skipped duration in one pass over a 9×9 local
 passability snapshot (animals wander, hostiles approach the tent, the player
-tile stays blocked). Rust applies the returned destination as a teleport and
-updates tile occupancy sequentially, so no mobs overlap. The cost depends
-only on the step count clamped to `SURVIVE_SLEEP_MAX_STEPS` (4096) and one C
-call per mob, keeping the frame budget untouched; no mobs spawn during the
-skipped interval, and after waking the usual dawn rules apply to hostiles.
+tile stays blocked). It is a game-rule simulation without trained weights, so
+it lives in Rust, not in the C AI module. Rust applies the returned
+destination as a teleport and updates tile occupancy sequentially, so no mobs
+overlap. The cost depends only on the step count clamped to
+`SLEEP_SHIFT_MAX_STEPS` (4096), keeping the frame budget untouched; no mobs
+spawn during the skipped interval, and after waking the usual dawn rules apply
+to hostiles.

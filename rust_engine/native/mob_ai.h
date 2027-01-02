@@ -3,6 +3,14 @@
 
 #include <stdint.h>
 
+/*
+ * Only AI decision logic lives here: animal and hostile movement/flee/graze
+ * policies, local Dijkstra navigation and fire avoidance, the last two driven
+ * by weights trained in Python (train_navigation.py, train_fire_avoidance.py).
+ * Game rules (boat movement, collision, sleeping fast-forward, spawning) and
+ * all simulation stay in the Rust engine (rust_engine/src/game/).
+ */
+
 enum survive_mob_direction {
     SURVIVE_MOB_STAY = 0,
     SURVIVE_MOB_LEFT = 1,
@@ -71,21 +79,5 @@ int32_t survive_navigation_decide(const uint8_t *tiles, int32_t goal_x,
 int32_t survive_hostile_fire_decide(int32_t dx, int32_t dy, int32_t radius,
                                     int32_t prev_dir, uint32_t passable,
                                     const double *weights, uint32_t random_value);
-
-/*
- * Fast-forward mob movement while the player sleeps in a tent. tiles is a 9x9
- * row-major local map centred on the mob (0 blocked, nonzero free), dx_player
- * and dy_player are the player minus mob coordinates, steps is the skipped
- * tick count (clamped to SURVIVE_SLEEP_MAX_STEPS), seed keeps the walk
- * deterministic per mob and pursue makes hostile mobs approach the player
- * (animals just wander). The whole skipped night is simulated inside one C
- * call instead of per-tick engine work, and the returned destination is a
- * local cell 0..80 (41 = centre means the mob stayed); Rust applies it as a
- * teleport, so the frame budget does not depend on the slept duration.
- */
-#define SURVIVE_SLEEP_CENTER 40
-#define SURVIVE_SLEEP_MAX_STEPS 4096U
-int32_t survive_mob_sleep_shift(const uint8_t *tiles, int32_t dx_player, int32_t dy_player,
-                                uint32_t steps, uint32_t seed, uint32_t pursue);
 
 #endif

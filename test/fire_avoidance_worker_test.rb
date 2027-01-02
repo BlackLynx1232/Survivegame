@@ -9,12 +9,13 @@ class FireAvoidanceWorkerTest < Minitest::Test
     fixture = File.expand_path("../rust_engine/target/fire-worker-#{Process.pid}", __dir__)
     Dir.mkdir(fixture, 0o700)
     script = File.join(fixture, 'trainer.py')
+    shared = MobNavigation::SHARED_SOURCE
     File.write(script, <<~PY)
       import hashlib, json, os, sys
-      os.makedirs(sys.argv[1], exist_ok=True)
+      os.makedirs(sys.argv[1], mode=0o700, exist_ok=True)
+      digest = hashlib.sha256(open(__file__, "rb").read() + open(#{shared.inspect}, "rb").read()).hexdigest()
       with open(os.path.join(sys.argv[1], "model.json"), "w") as f:
-          json.dump({"source_sha256": hashlib.sha256(open(__file__, "rb").read()).hexdigest(),
-                     "weights": [4.9, 1, -1, 0, 1, 1, 1, -1]}, f)
+          json.dump({"source_sha256": digest, "weights": [4.9, 1, -1, 0, 1, 1, 1, -1]}, f)
     PY
     models = []
     worker = MobNavigation::Worker.new(script: script, cache_root: fixture,

@@ -7,8 +7,14 @@ require_relative 'platform'
 # The trainer is started only when a world opens, never from a game tick.
 module MobNavigation
   SCRIPT = File.expand_path('../rust_engine/native/train_navigation.py', __dir__)
+  # Общий модуль обучения: его правка тоже меняет веса, поэтому он входит в
+  # дайджест вместе со скриптом тренера.
+  SHARED_SOURCE = File.expand_path('../rust_engine/native/mob_learning.py', __dir__)
 
   class Worker
+    FEATURE_COUNT = 8
+    MAX_MODEL_BYTES = 4096
+
     attr_reader :installed_digest
 
     def initialize(script: SCRIPT, cache_root: nil, model_sink: nil,
@@ -33,7 +39,7 @@ module MobNavigation
     end
 
     def prepare
-      digest = Digest::SHA256.file(@script).hexdigest
+      digest = source_digest
       return if @installed_digest == digest
 
       @model_sink.call('')
@@ -41,6 +47,13 @@ module MobNavigation
       root = @cache_root || Platform.cache_home
       root = Platform.cache_home if !root || root.empty? || (Platform.unix? && !root.start_with?('/'))
       cache = File.join(root, 'survive', @cache_name)
+      # Готовые веса из кэша ставим без запуска Python: тренер нужен, только
+      # когда Python-код изменился или модели ещё нет.
+      if (weights = cached_weights(cache, digest))
+        @model_sink.call(JSON.generate(weights))
+        @installed_digest = digest
+        return
+      end
       pid = @mutex.synchronize do
         return if @stopping
 
@@ -71,18 +84,9 @@ module MobNavigation
       end
       raise "trainer exited with #{status.exitstatus || status.termsig}" unless status.success?
 
-      flags = File::RDONLY
-      flags |= File::NOFOLLOW if defined?(File::NOFOLLOW)
-      flags |= File::NONBLOCK if defined?(File::NONBLOCK)
-      content = File.open(File.join(cache, 'model.json'), flags) do |file|
-        raise 'model is not a regular file' unless file.stat.file?
-
-        file.read(4097)
-      end
-      raise 'model file too large' if content.bytesize > 4096
-      model = JSON.parse(content)
+      model = read_model(File.join(cache, 'model.json'))
       raise 'training script changed or cache is stale' unless model.fetch('source_sha256') == digest &&
-        Digest::SHA256.file(@script).hexdigest == digest
+        source_digest == digest
 
       @model_sink.call(JSON.generate(model.fetch('weights')))
       @installed_digest = digest
@@ -96,6 +100,46 @@ module MobNavigation
       warn "#{@label}: #{e.message}; using existing policy"
     ensure
       @mutex.synchronize { @pid = nil }
+    end
+
+    # SHA-256 скрипта тренера и общего модуля обучения — ровно тот же порядок,
+    # что в mob_learning.source_digest: правка любого Python-файла сбрасывает кэш.
+    def source_digest
+      Digest::SHA256.hexdigest(File.binread(@script) + File.binread(SHARED_SOURCE))
+    end
+
+    def read_model(path)
+      flags = File::RDONLY
+      flags |= File::NOFOLLOW if defined?(File::NOFOLLOW)
+      flags |= File::NONBLOCK if defined?(File::NONBLOCK)
+      content = File.open(path, flags) do |file|
+        raise 'model is not a regular file' unless file.stat.file?
+
+        file.read(MAX_MODEL_BYTES + 1)
+      end
+      raise 'model file too large' if content.bytesize > MAX_MODEL_BYTES
+
+      JSON.parse(content)
+    end
+
+    # Кэш годится без запуска Python, если каталог приватный и принадлежит
+    # пользователю (как требует тренер), а веса совпадают по дайджесту и форме.
+    def cached_weights(cache, digest)
+      info = File.lstat(cache)
+      return nil unless info.directory? && info.uid == Process.uid && (info.mode & 0o077).zero?
+
+      model = read_model(File.join(cache, 'model.json'))
+      weights = model.fetch('weights')
+      return nil unless model.fetch('source_sha256') == digest && valid_weights?(weights)
+
+      weights
+    rescue StandardError
+      nil
+    end
+
+    def valid_weights?(weights)
+      weights.is_a?(Array) && weights.length == FEATURE_COUNT &&
+        weights.all? { |value| value.is_a?(Numeric) && value.to_f.finite? && value.abs <= 10_000 }
     end
 
     def shutdown

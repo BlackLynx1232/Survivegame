@@ -89,7 +89,9 @@ module InventoryLayout
     validate_totals!(totals)
     layout = empty
     # Сумка первой: тогда не поместившееся в инвентарь может уйти в неё.
-    ITEMS.sort_by { |item| item == 'bag' ? 0 : 1 }.each { |item| add!(layout, item, totals.fetch(item)) }
+    # Порядок остальных предметов — как в ITEMS: sort_by в Ruby нестабилен и
+    # переставлял слоты (дерево/камень) от запуска к запуску.
+    (['bag'] + (ITEMS - ['bag'])).each { |item| add!(layout, item, totals.fetch(item)) }
     layout
   end
 

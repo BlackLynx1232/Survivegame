@@ -5,22 +5,26 @@ Hostile mobs are hostile to the player, so they must leave the lit area of a
 campfire or the player's torch. The model scores the eight legal step
 directions from geometric features; the C policy (survive_hostile_fire_decide
 in rust_engine/native/mob_ai.c) applies the ready weights and smooths the
-behaviour (strict light class, hysteresis) to keep movement calm. Feature
-layout and tie-breaking must match the C code.
+behaviour (strict light class, hysteresis) to keep movement calm. Feature layout
+and tie-breaking must match the C code.
+
+Training runs once per Python change: the weights are cached by mob_learning.py
+and reused by the engine until a Python source changes.
 """
-import fcntl
-import hashlib
-import json
 import os
 import random
-import secrets
-import stat
 import sys
+
+# Изолированный режим (-I) не добавляет каталог скрипта в sys.path, поэтому
+# общий модуль обучения подключается явно.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import mob_learning
 
 DIRECTIONS = [(0, 0), (-1, 0), (1, 0), (0, -1), (0, 1),
               (-1, -1), (1, -1), (-1, 1), (1, 1)]
 OPPOSITE = {0: 0, 1: 2, 2: 1, 3: 4, 4: 3, 5: 8, 8: 5, 6: 7, 7: 6}
-FEATURES = 8
+FEATURES = mob_learning.FEATURES
+TRAIN_SEED = 1031
 
 
 def sign(value):
@@ -77,84 +81,12 @@ def examples(seed=27183, count=1400):
 
 
 def train():
-    data = examples()
-    rng = random.Random(1031)
-    weights = [0.0] * FEATURES
-    total = [0.0] * FEATURES
-    steps = 0
-    for _ in range(12):
-        rng.shuffle(data)
-        for candidates, best in data:
-            def score(vector):
-                return sum(a * b for a, b in zip(weights, vector))
-
-            predicted = max(candidates, key=lambda pair: score(pair[0]))
-            if predicted[1] != best:
-                target = max((p for p in candidates if p[1] == best), key=lambda p: score(p[0]))
-                for i in range(FEATURES):
-                    weights[i] += target[0][i] - predicted[0][i]
-            for i in range(FEATURES):
-                total[i] += weights[i]
-            steps += 1
-    return [round(v / steps, 6) for v in total]
+    return mob_learning.perceptron(examples(), seed=TRAIN_SEED)
 
 
 def run(cache_dir):
-    # Refuse shared or redirected cache directories and lock files.
-    os.makedirs(cache_dir, mode=0o700, exist_ok=True)
-    st = os.lstat(cache_dir)
-    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
-        raise ValueError("fire avoidance cache directory must be private and owned by the user")
-    digest = hashlib.sha256(open(__file__, "rb").read()).hexdigest()
-    lock = os.open(os.path.join(cache_dir, "training.lock"),
-                   os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        path = os.path.join(cache_dir, "model.json")
-        try:
-            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-            with os.fdopen(fd, "r", encoding="utf-8") as src:
-                if not stat.S_ISREG(os.fstat(src.fileno()).st_mode):
-                    raise ValueError("model is not a regular file")
-                text = src.read(4097)
-            if len(text) > 4096:
-                raise ValueError("model too large")
-            model = json.loads(text)
-            w = model["weights"]
-            if (model["source_sha256"] == digest and isinstance(w, list)
-                    and len(w) == FEATURES
-                    and all(type(v) in (float, int) and abs(v) <= 10000 for v in w)):
-                return
-        except (OSError, ValueError, KeyError, TypeError):
-            pass
-        weights = train()
-        if hashlib.sha256(open(__file__, "rb").read()).hexdigest() != digest:
-            raise RuntimeError("training script changed during training")
-        payload = json.dumps({"source_sha256": digest, "weights": weights}, allow_nan=False)
-        name = os.path.join(cache_dir, ".model-" + secrets.token_hex(16))
-        fd = os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as dst:
-                dst.write(payload)
-                dst.flush()
-                os.fsync(dst.fileno())
-            os.replace(name, path)
-        finally:
-            if os.path.exists(name):
-                os.unlink(name)
-    finally:
-        os.close(lock)
+    return mob_learning.run(__file__, cache_dir, "fire avoidance", train)
 
 
 if __name__ == "__main__":
-    try:
-        if len(sys.argv) != 2 or not os.path.isabs(sys.argv[1]):
-            raise ValueError("expected an absolute cache directory")
-        try:
-            os.nice(10)
-        except OSError:
-            pass
-        run(sys.argv[1])
-    except Exception as error:
-        print("Fire avoidance training failed: " + str(error), file=sys.stderr)
-        sys.exit(1)
+    mob_learning.main(sys.argv, "Fire avoidance", run)

@@ -2411,7 +2411,7 @@ class WorldsMenu
   SNOW_FOOTPRINT = [58, 84, 112].freeze
   SNOW_MIN_VISIBLE_DEPTH = 0.03
   SNOW_TRACK_LIFETIME = 180
-  # Коды направлений из движка (game.rs): 0 right, 1 left, 2 down, 3 up,
+  # Коды направлений из движка (rust_engine/src/game/weather.rs): 0 right, 1 left, 2 down, 3 up,
   # далее диагонали 4 down_right, 5 down_left, 6 up_right, 7 up_left.
   SNOW_DIRECTION_VECTORS = [[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0],
                             [1.0, 1.0], [-1.0, 1.0], [1.0, -1.0], [-1.0, -1.0]].freeze

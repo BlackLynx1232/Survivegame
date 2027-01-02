@@ -189,7 +189,7 @@ Pełny zestaw: 24 wełny. Każda część jest unikalna, pasuje tylko do swojego
 - Zombie, szkielety, pająki i wampiry pojawiają się nocą, ścigają i atakują w walce wręcz. Wampiry są najsilniejsze, zombie i szkielety najsłabsze. Trudność zmienia obrażenia; pokojowa blokuje wrogów. Znikają o świcie lub daleko od gracza.
 - Spawn tylko na całkowicie widocznych, pustych polach lądu w aktywnych chunkach, co najmniej 3 pola od gracza. Zwierzęta: najwyżej jedno co 10 s (limit 8/12/16); wrogowie: limit 4/6/8, interwał 8/5/3 s.
 - Decyzje mobów pochodzą z małego modułu C11 (unikanie lokalne, brak globalnego pathfindingu), walidowane i stosowane przez Rust. Oryginalne kierunkowe sprite 2D (chód, atak, obrażenia, śmierć).
-- Proces Python 3 w tle trenuje wspólny model nawigacji (mapy 5×5, etykiety Dijkstry, uśredniony perceptron). Wagi w cache `$XDG_CACHE_HOME/survive/navigation` (lub `~/.cache/survive/navigation`) z blokadą wyłączną, atomową podmianą i SHA-256 skryptu. Rust daje widok 9×9, C szuka osiągalnych pól, ranker wybiera trasy o równym koszcie. Bez modelu działa stara polityka. Szczegóły: `rust_engine/native/NAVIGATION.md`. Drugi skrypt Python trenuje model unikania ognia dla wrogich mobów (wyjście ze światła ognisk i pochodni gracza): `rust_engine/native/train_fire_avoidance.py` zapisuje wagi w `$XDG_CACHE_HOME/survive/fire_avoidance`, a polityka C używa gotowych wag i wygładza wybór histerezą, żeby moby wychodziły ze światła bez chaotycznych szarpnięć.
+- Proces Python 3 w tle trenuje wspólny model nawigacji (mapy 5×5, etykiety Dijkstry, uśredniony perceptron). Wagi w cache `$XDG_CACHE_HOME/survive/navigation` (lub `~/.cache/survive/navigation`) z blokadą wyłączną, atomową podmianą i SHA-256 trenera oraz `mob_learning.py`. Rust daje widok 9×9, C szuka osiągalnych pól, ranker wybiera trasy o równym koszcie. Bez modelu działa stara polityka. Szczegóły: `rust_engine/native/NAVIGATION.md`. Drugi skrypt Python trenuje model unikania ognia dla wrogich mobów (wyjście ze światła ognisk i pochodni gracza): `rust_engine/native/train_fire_avoidance.py` zapisuje wagi w `$XDG_CACHE_HOME/survive/fire_avoidance`, a polityka C używa gotowych wag i wygładza wybór histerezą, żeby moby wychodziły ze światła bez chaotycznych szarpnięć.
 - Wrogie moby boją się ognia: uciekają przed rozpalonymi ogniskami i graczem z pochodnią i nigdy nie wchodzą w oświetloną strefę; zwierzęta też omijają rozpalone ogniska. Lewe klatki mobów to prawdziwe lustro poziome, więc moby nie chodzą do góry nogami.
 
 ### Pory roku, pogoda i temperatura
@@ -249,6 +249,19 @@ rust_engine/  silnik Rust (logika, chunki, widoczność, renderer Vulkan)
 bin/          launchery, budowa/pakowanie, benchmarki, generatory assetów
 test/         zestawy Minitest (Ruby) i testy Python nawigacji
 ```
+
+**Granice między językami**
+
+Każdy język ma jedno zadanie; reguły gry nigdy nie trafiają do warstwy C ani Pythona.
+
+| Język | Odpowiedzialność | Gdzie |
+| --- | --- | --- |
+| **Ruby** | Przebieg gry i interfejs: stan sesji, ekwipunek i przedmioty, receptury, menu, ustawienia i lokalizacja, obsługa zapisu, wejście, rysowanie HUD (Cairo/Glimmer), odtwarzanie dźwięku | `lib/`, `bin/` (skrypty Ruby) |
+| **Rust** | Silnik gry: stan i reguły (`game/mod.rs`), generowanie świata (`game/world.rs`), pogoda, śnieg i liście (`game/weather.rs`), pakowanie chunków (`game/storage.rs`), symulacja mobów, spawn i przewijanie snu (`game/ai.rs`), akcje gracza (`game/actions.rs`), testy silnika (`game/tests.rs`), renderer Vulkan (`renderer.rs`), odcinanie niewidocznego (`visibility.rs`), punkty wejścia FFI dla Ruby (`lib.rs`) | `rust_engine/src/` |
+| **C** | Tylko niskopoziomowe AI mobów: decyzje o wędrowaniu/ucieczce/pasieniu, lokalna nawigacja Dijkstrą i unikanie ognia z wagami wytrenowanymi w Pythonie oraz stabilizacja tego modelu (klasy światła, histereza). Bez reguł gry, renderowania i pętli symulacji | `rust_engine/native/mob_ai.c` + `mob_ai.h` |
+| **Python** | Tylko trening offline: wyznacza wagi nawigacji i unikania ognia i zapisuje je w `$XDG_CACHE_HOME/survive/<model>/model.json`. Wspólny perceptron, blokada, atomowa podmiana i unieważnianie cache są w `mob_learning.py`; skrót obejmuje trener i ten moduł, więc trening powtarza się tylko po zmianie kodu Pythona. Przy poprawnym cache worker Ruby ustawia wagi bez uruchamiania Pythona (≈0,3 ms zamiast startu trenera) | `rust_engine/native/mob_learning.py`, `train_navigation.py`, `train_fire_avoidance.py` |
+
+`bin/launcher-windows.c` to natywny punkt wejścia Windows (`SurviveGame.exe` uruchamia `bin\run.bat`); to infrastruktura pakowania, nie logika gry.
 
 **Budowa i testy**
 

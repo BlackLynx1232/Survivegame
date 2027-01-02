@@ -11,7 +11,13 @@ import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "rust_engine/native/train_fire_avoidance.py"
+SHARED = ROOT / "rust_engine/native/mob_learning.py"
 FIRE = runpy.run_path(str(SCRIPT))
+
+
+def source_digest(script, shared):
+    """Same digest as mob_learning.source_digest: trainer, then shared module."""
+    return hashlib.sha256(Path(script).read_bytes() + Path(shared).read_bytes()).hexdigest()
 
 
 class FireAvoidanceTrainingTest(unittest.TestCase):
@@ -29,7 +35,7 @@ class FireAvoidanceTrainingTest(unittest.TestCase):
         self.assertGreater(accuracy(weights), accuracy([0] * 8))
 
     def test_trained_weights_match_rust_defaults(self):
-        text = (ROOT / "rust_engine/src/game.rs").read_text(encoding="utf-8")
+        text = (ROOT / "rust_engine/src/game/mod.rs").read_text(encoding="utf-8")
         match = re.search(r"DEFAULT_FIRE_WEIGHTS: \[f64; 8\] =\s*\[([^\]]+)\]", text)
         self.assertIsNotNone(match)
         defaults = [float(value) for value in match.group(1).split(",")]
@@ -41,6 +47,8 @@ class FireAvoidanceTrainingTest(unittest.TestCase):
         try:
             script = fixture / "train.py"
             script.write_bytes(SCRIPT.read_bytes())
+            shared = fixture / "mob_learning.py"
+            shared.write_bytes(SHARED.read_bytes())
             cache = fixture / "cache"
             cmd = [sys.executable, "-I", str(script), str(cache)]
             processes = [subprocess.Popen(cmd) for _ in range(2)]
@@ -48,7 +56,7 @@ class FireAvoidanceTrainingTest(unittest.TestCase):
                 self.assertEqual(process.wait(timeout=30), 0)
             path = cache / "model.json"
             first = path.read_bytes()
-            self.assertEqual(json.loads(first)["source_sha256"], hashlib.sha256(script.read_bytes()).hexdigest())
+            self.assertEqual(json.loads(first)["source_sha256"], source_digest(script, shared))
             self.assertEqual(len(json.loads(first)["weights"]), 8)
             mtime = path.stat().st_mtime_ns
             subprocess.run(cmd, check=True, timeout=30)
@@ -57,7 +65,7 @@ class FireAvoidanceTrainingTest(unittest.TestCase):
             subprocess.run(cmd, check=True, timeout=30)
             second = json.loads(path.read_bytes())
             self.assertNotEqual(second["source_sha256"], json.loads(first)["source_sha256"])
-            self.assertEqual(second["source_sha256"], hashlib.sha256(script.read_bytes()).hexdigest())
+            self.assertEqual(second["source_sha256"], source_digest(script, shared))
         finally:
             shutil.rmtree(fixture)
 

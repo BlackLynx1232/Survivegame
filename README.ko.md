@@ -189,7 +189,7 @@ Iron shears (1, 2 iron ingots):
 - 좀비, 스켈레톤, 거미, 뱀파이어가 밤에 나타나 추격하고 근접 공격합니다. 뱀파이어가 가장 강하고 좀비/스켈레톤이 약합니다. 난이도가 피해를 바꾸며 평화 난이도는 적 생성을 막습니다. 새벽이나 멀어지면 사라집니다.
 - 생성은 활성 청크의 완전히 보이는 빈 육지 칸에서 플레이어와 최소 3칸 거리에서만 일어납니다. 동물은 최대 10초마다 1마리(한도 8/12/16), 적은 한도 4/6/8, 간격 8/5/3초.
 - 몬스터 판단은 작은 C11 모듈(국소 회피, 전역 경로 탐색 없음)이 하며 Rust가 검증·적용합니다. 모든 몬스터에 방향별 2D 스프라이트(걷기, 공격, 피격, 사망).
-- 백그라운드 Python 3가 공용 내비게이션 모델을 학습합니다(5×5 지도, Dijkstra 라벨, 평균 퍼셉트론). 가중치는 `$XDG_CACHE_HOME/survive/navigation`(또는 `~/.cache/survive/navigation`)에 배타적 잠금, 원자적 교체, 스크립트 SHA-256과 함께 캐시됩니다. Rust가 9×9 시야를 주고 C가 도달 가능한 칸을 탐색하며 랭커가 동일 비용 경로를 고릅니다. 모델이 없거나 오류면 기존 정책을 사용합니다. 자세한 내용은 `rust_engine/native/NAVIGATION.md`. 두 번째 Python 스크립트가 적대 몹용 불 회피 모델(모닥불과 플레이어 횃불의 빛에서 벗어나기)을 학습합니다: `rust_engine/native/train_fire_avoidance.py`가 가중치를 `$XDG_CACHE_HOME/survive/fire_avoidance`에 캐시하고, C 정책이 학습된 가중치를 적용해 히스테리시스로 선택을 완만하게 만들어 몹이 빛 밖으로 안정적으로 벗어납니다.
+- 백그라운드 Python 3가 공용 내비게이션 모델을 학습합니다(5×5 지도, Dijkstra 라벨, 평균 퍼셉트론). 가중치는 `$XDG_CACHE_HOME/survive/navigation`(또는 `~/.cache/survive/navigation`)에 배타적 잠금, 원자적 교체, 학습 스크립트와 `mob_learning.py`의 SHA-256과 함께 캐시됩니다. Rust가 9×9 시야를 주고 C가 도달 가능한 칸을 탐색하며 랭커가 동일 비용 경로를 고릅니다. 모델이 없거나 오류면 기존 정책을 사용합니다. 자세한 내용은 `rust_engine/native/NAVIGATION.md`. 두 번째 Python 스크립트가 적대 몹용 불 회피 모델(모닥불과 플레이어 횃불의 빛에서 벗어나기)을 학습합니다: `rust_engine/native/train_fire_avoidance.py`가 가중치를 `$XDG_CACHE_HOME/survive/fire_avoidance`에 캐시하고, C 정책이 학습된 가중치를 적용해 히스테리시스로 선택을 완만하게 만들어 몹이 빛 밖으로 안정적으로 벗어납니다.
 - 적대 몹은 불을 무서워합니다. 켜진 모닥불과 횃불을 든 플레이어에게서 도망치며 불로 밝혀진 구역에 들어오지 않습니다. 동물도 켜진 모닥불을 피합니다. 몹의 왼쪽 프레임은 정확한 좌우 반전이라 어느 방향에서도 거꾸로 서지 않습니다.
 
 ### 계절, 날씨, 기온
@@ -249,6 +249,19 @@ rust_engine/  Rust 엔진(로직, 청크, 가시성, Vulkan 렌더러)
 bin/          런처, 빌드/패키징, 벤치마크, 에셋 생성기
 test/         Minitest(Ruby) 및 Python 내비게이션 테스트
 ```
+
+**언어 경계**
+
+각 언어는 한 가지 일만 합니다. 게임 규칙은 C나 Python 계층에 두지 않습니다.
+
+| 언어 | 역할 | 위치 |
+| --- | --- | --- |
+| **Ruby** | 게임 진행과 UI: 세션 상태, 인벤토리와 아이템, 제작 레시피, 메뉴, 설정과 현지화, 저장 조율, 입력, HUD 그리기(Cairo/Glimmer), 사운드 재생 | `lib/`, `bin/`(Ruby 스크립트) |
+| **Rust** | 게임 엔진: 상태와 규칙(`game/mod.rs`), 월드 생성(`game/world.rs`), 날씨·눈·낙엽(`game/weather.rs`), 청크 패킹(`game/storage.rs`), 몹 시뮬레이션·스폰·수면 빨리감기(`game/ai.rs`), 플레이어 행동(`game/actions.rs`), 엔진 테스트(`game/tests.rs`), Vulkan 렌더러(`renderer.rs`), 가시성 컬링(`visibility.rs`), Ruby FFI 진입점(`lib.rs`) | `rust_engine/src/` |
+| **C** | 저수준 몹 AI만: 배회/회피/풀뜯기 결정, Python으로 학습한 가중치를 쓰는 국소 Dijkstra 내비게이션과 불 회피, 그리고 그 모델의 안정화(빛 등급, 히스테리시스). 게임 규칙, 렌더링, 시뮬레이션 루프는 없음 | `rust_engine/native/mob_ai.c` + `mob_ai.h` |
+| **Python** | 오프라인 학습 전용: 내비게이션과 불 회피 가중치를 학습해 `$XDG_CACHE_HOME/survive/<model>/model.json`에 캐시합니다. 공용 퍼셉트론, 잠금, 원자적 교체, 캐시 무효화는 `mob_learning.py`에 있고, 다이제스트가 학습 스크립트와 이 모듈을 모두 포함하므로 Python 소스가 바뀔 때만 다시 학습합니다. 캐시가 유효하면 Ruby 워커가 Python을 실행하지 않고 가중치를 설치합니다(학습기 실행 대신 약 0.3ms) | `rust_engine/native/mob_learning.py`, `train_navigation.py`, `train_fire_avoidance.py` |
+
+`bin/launcher-windows.c`는 Windows 네이티브 진입점(`SurviveGame.exe`가 `bin\run.bat` 실행)이며 패키징 인프라로 게임 로직이 아닙니다.
 
 **빌드와 테스트**
 

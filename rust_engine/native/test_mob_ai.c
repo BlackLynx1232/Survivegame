@@ -1,5 +1,4 @@
 #include "mob_ai.h"
-#include "boat.h"
 
 #include <assert.h>
 #include <stddef.h>
@@ -148,38 +147,6 @@ static void test_hostile_fire(void)
     assert(d >= 1 && d <= 8);
 }
 
-static void test_mob_sleep_shift(void)
-{
-    uint8_t open[SURVIVE_NAV_CELLS];
-    uint8_t boxed[SURVIVE_NAV_CELLS];
-    unsigned i;
-    int32_t d, again;
-    for (i = 0; i < SURVIVE_NAV_CELLS; ++i) {
-        open[i] = 1;
-        boxed[i] = 0;
-    }
-    boxed[SURVIVE_SLEEP_CENTER] = 1;
-
-    /* Без шагов моб остаётся на месте. */
-    assert(survive_mob_sleep_shift(open, 3, 0, 0U, 7U, 1U) == SURVIVE_SLEEP_CENTER);
-    assert(survive_mob_sleep_shift(NULL, 3, 0, 10U, 7U, 1U) == SURVIVE_SLEEP_CENTER);
-    /* В замкнутой клетке сдвинуться некуда. */
-    assert(survive_mob_sleep_shift(boxed, 3, 0, 200U, 7U, 1U) == SURVIVE_SLEEP_CENTER);
-
-    /* Детерминированно и всегда в пределах 9x9, даже при огромном числе шагов. */
-    d = survive_mob_sleep_shift(open, 3, 2, 120U, 99U, 0U);
-    again = survive_mob_sleep_shift(open, 3, 2, 120U, 99U, 0U);
-    assert(d == again);
-    assert(d >= 0 && d < SURVIVE_NAV_CELLS);
-    d = survive_mob_sleep_shift(open, 2, 0, UINT32_MAX, 5U, 1U);
-    assert(d >= 0 && d < SURVIVE_NAV_CELLS);
-    /* Преследование тянет моба к игроку, блуждание — нет. */
-    d = survive_mob_sleep_shift(open, 4, 0, 40U, 11U, 1U);
-    assert(d % 9 - 4 >= 1);
-    boxed[SURVIVE_SLEEP_CENTER + 1] = 1;
-    assert(survive_mob_sleep_shift(boxed, 1, 0, 20U, 3U, 1U) == SURVIVE_SLEEP_CENTER + 1);
-}
-
 int main(void)
 {
     test_wander();
@@ -188,17 +155,10 @@ int main(void)
     test_navigation_around_u_wall();
     test_navigation_cost_and_model_tiebreak();
     test_hostile_fire();
-    test_mob_sleep_shift();
     assert(survive_mob_graze(0U, 0U) == 1);
     assert(survive_mob_graze(0U, 12U) == 1);
     assert(survive_mob_graze(0U, 1U) == 0);
     assert(survive_mob_graze(1U, 0U) == 0);
     assert(survive_mob_graze(UINT32_MAX, UINT32_MAX) == 0);
-    assert(survive_boat_can_move(1, 0, 1, 1, 0) == 1);
-    assert(survive_boat_can_move(1, 1, 1, 1, 0) == 1);
-    assert(survive_boat_can_move(1, 0, 0, 1, 0) == 0);
-    assert(survive_boat_can_move(1, 0, 1, 0, 0) == 0);
-    assert(survive_boat_can_move(1, 0, 1, 1, 1) == 0);
-    assert(survive_boat_can_move(INT32_MIN, 0, 1, 1, 0) == 0);
     return 0;
 }

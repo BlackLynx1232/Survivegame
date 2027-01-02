@@ -189,7 +189,7 @@ Iron shears (1, 2 iron ingots):
 - 僵尸、骷髅、蜘蛛、吸血鬼夜间出现，靠近并近战攻击。吸血鬼最强，僵尸和骷髅较弱。难度影响伤害；和平难度不生成敌对生物。黎明或距离过远时消失。
 - 生成只发生在活跃区块内完全可见的空地，且距离玩家至少 3 格。和平动物最多每 10 秒一只（上限 8/12/16）；敌对生物上限 4/6/8，生成间隔 8/5/3 秒。
 - 怪物决策来自小型 C11 模块（局部转向，无全局寻路），Rust 负责校验和落点。每种怪物都有多方向 2D 动画（行走、攻击、受伤、死亡）。
-- 后台 Python 3 训练共享寻路模型（5×5 地图、Dijkstra 标签、平均感知机）。权重缓存在 `$XDG_CACHE_HOME/survive/navigation`（或 `~/.cache/survive/navigation`），带独占锁、原子替换和脚本 SHA-256 校验。Rust 提供 9×9 视野，C 搜索可达格，排序模型在等代价路径中选择。无模型或出错时使用原策略。详见 `rust_engine/native/NAVIGATION.md`。 另一个 Python 脚本为敌对生物训练避火模型（离开篝火和玩家火把的光照区域）：`rust_engine/native/train_fire_avoidance.py` 将权重缓存到 `$XDG_CACHE_HOME/survive/fire_avoidance`，C 策略直接使用训练好的权重并用滞后机制平滑选择，使怪物平稳离开光照区而不乱窜。
+- 后台 Python 3 训练共享寻路模型（5×5 地图、Dijkstra 标签、平均感知机）。权重缓存在 `$XDG_CACHE_HOME/survive/navigation`（或 `~/.cache/survive/navigation`），带独占锁、原子替换，以及覆盖训练脚本与 `mob_learning.py` 的 SHA-256 校验。Rust 提供 9×9 视野，C 搜索可达格，排序模型在等代价路径中选择。无模型或出错时使用原策略。详见 `rust_engine/native/NAVIGATION.md`。 另一个 Python 脚本为敌对生物训练避火模型（离开篝火和玩家火把的光照区域）：`rust_engine/native/train_fire_avoidance.py` 将权重缓存到 `$XDG_CACHE_HOME/survive/fire_avoidance`，C 策略直接使用训练好的权重并用滞后机制平滑选择，使怪物平稳离开光照区而不乱窜。
 - 敌对生物惧怕火焰：会逃离点燃的篝火和手持火把的玩家，绝不进入被火光照亮的区域；动物也会避开点燃的篝火。怪物朝左的帧是真正的水平镜像，因此任何方向都不会倒立。
 
 ### 季节、天气与温度
@@ -249,6 +249,19 @@ rust_engine/  Rust 引擎（玩法、区块、可见性、Vulkan 渲染器）
 bin/          启动、构建、打包、基准测试与资源生成脚本
 test/         Minitest（Ruby）与 Python 寻路测试
 ```
+
+**语言边界**
+
+每种语言只有一项职责；游戏规则绝不放在 C 或 Python 层。
+
+| 语言 | 职责 | 位置 |
+| --- | --- | --- |
+| **Ruby** | 游戏流程与界面：会话状态、背包与物品、合成配方、菜单、设置与本地化、保存调度、输入处理、HUD 绘制（Cairo/Glimmer）、音效播放 | `lib/`、`bin/`（Ruby 脚本） |
+| **Rust** | 游戏引擎：状态与规则（`game/mod.rs`）、世界生成（`game/world.rs`）、天气、积雪与落叶（`game/weather.rs`）、区块打包（`game/storage.rs`）、怪物模拟、生成与睡眠快进（`game/ai.rs`）、玩家操作（`game/actions.rs`）、引擎测试（`game/tests.rs`）、Vulkan 渲染器（`renderer.rs`）、可见性剔除（`visibility.rs`）、Ruby FFI 入口（`lib.rs`） | `rust_engine/src/` |
+| **C** | 仅低层怪物 AI：游荡/逃跑/吃草决策、使用 Python 训练权重的局部 Dijkstra 寻路与避火，以及该模型的稳定化（光照分级、迟滞）。不含游戏规则、渲染或模拟循环 | `rust_engine/native/mob_ai.c` + `mob_ai.h` |
+| **Python** | 仅离线训练：拟合寻路与避火权重并缓存到 `$XDG_CACHE_HOME/survive/<model>/model.json`。共享感知机、锁、原子替换与缓存失效都在 `mob_learning.py` 中；摘要覆盖训练脚本与该模块，因此只有 Python 源码变化时才重新训练。缓存有效时 Ruby worker 直接安装权重，完全不启动 Python（约 0.3 ms，而非启动训练器） | `rust_engine/native/mob_learning.py`、`train_navigation.py`、`train_fire_avoidance.py` |
+
+`bin/launcher-windows.c` 是 Windows 原生入口（`SurviveGame.exe` 启动 `bin\run.bat`），属于打包基础设施而非游戏逻辑。
 
 **构建与测试**
 

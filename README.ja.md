@@ -189,7 +189,7 @@ Iron shears (1, 2 iron ingots):
 - ゾンビ、スケルトン、スパイダー、ヴァンパイアが夜に出現し、追跡して近接攻撃。ヴァンパイアが最強、ゾンビとスケルトンが最弱。難易度でダメージが変化し、平和難易度では敵が出ません。夜明けや遠距離で消えます。
 - スポーンはアクティブチャンク内の完全に見える空き地面で、プレイヤーから 3 マス以上。動物は最大 10 秒に 1 匹（上限 8/12/16）、敵は上限 4/6/8、間隔 8/5/3 秒。
 - モブの判断は小さな C11 モジュール（局所回避、全体経路探索なし）、Rust が検証・適用。各モブに方向別 2D スプライト（歩行、攻撃、被弾、死亡）。
-- バックグラウンドの Python 3 が共有ナビゲーションモデルを学習（5×5 マップ、Dijkstra ラベル、平均化パーセプトロン）。重みは `$XDG_CACHE_HOME/survive/navigation`（または `~/.cache/survive/navigation`）に排他ロック・原子的置換・スクリプト SHA-256 でキャッシュされます。Rust が 9×9 の視界を渡し、C が到達可能セルを探索、ランカーが等コスト経路を選びます。モデルが無い・エラー時は従来ポリシーを使用。詳細は `rust_engine/native/NAVIGATION.md`。 もう一つの Python スクリプトが敵モブ向けの火回避モデル（焚き火とプレイヤーの松明の光から離れる）を学習します：`rust_engine/native/train_fire_avoidance.py` が重みを `$XDG_CACHE_HOME/survive/fire_avoidance` にキャッシュし、C ポリシーが学習済みの重みを適用してヒステリシスで選択を滑らかにし、敵モブが光の外へ安定して逃げます。
+- バックグラウンドの Python 3 が共有ナビゲーションモデルを学習（5×5 マップ、Dijkstra ラベル、平均化パーセプトロン）。重みは `$XDG_CACHE_HOME/survive/navigation`（または `~/.cache/survive/navigation`）に排他ロック・原子的置換・学習スクリプトと `mob_learning.py` の SHA-256 でキャッシュされます。Rust が 9×9 の視界を渡し、C が到達可能セルを探索、ランカーが等コスト経路を選びます。モデルが無い・エラー時は従来ポリシーを使用。詳細は `rust_engine/native/NAVIGATION.md`。 もう一つの Python スクリプトが敵モブ向けの火回避モデル（焚き火とプレイヤーの松明の光から離れる）を学習します：`rust_engine/native/train_fire_avoidance.py` が重みを `$XDG_CACHE_HOME/survive/fire_avoidance` にキャッシュし、C ポリシーが学習済みの重みを適用してヒステリシスで選択を滑らかにし、敵モブが光の外へ安定して逃げます。
 - 敵モブは火を恐れます。点いた焚き火や松明を持つプレイヤーから逃げ、火に照らされた範囲に入りません。動物も点いた焚き火を避けます。モブの左向きフレームは正しい左右反転なので、どの方向でも逆さまになりません。
 
 ### 季節、天気、気温
@@ -249,6 +249,19 @@ rust_engine/  Rust エンジン（ゲームロジック、チャンク、可視�
 bin/          ランチャー、ビルド/パッケージ、ベンチマーク、アセット生成
 test/         Minitest（Ruby）および Python ナビゲーションテスト
 ```
+
+**言語の境界**
+
+各言語の役割は一つだけです。ゲームのルールが C 層や Python 層に置かれることはありません。
+
+| 言語 | 役割 | 場所 |
+| --- | --- | --- |
+| **Ruby** | ゲームの進行と UI：セッション状態、インベントリとアイテム、レシピ、メニュー、設定とローカライズ、保存の制御、入力、HUD 描画（Cairo/Glimmer）、サウンド再生 | `lib/`、`bin/`（Ruby スクリプト） |
+| **Rust** | ゲームエンジン：状態とルール（`game/mod.rs`）、ワールド生成（`game/world.rs`）、天候・雪・落ち葉（`game/weather.rs`）、チャンクのパック（`game/storage.rs`）、モブのシミュレーション・スポーン・睡眠の早送り（`game/ai.rs`）、プレイヤーの行動（`game/actions.rs`）、エンジンのテスト（`game/tests.rs`）、Vulkan レンダラー（`renderer.rs`）、可視判定（`visibility.rs`）、Ruby 向け FFI 入口（`lib.rs`） | `rust_engine/src/` |
+| **C** | 低レベルなモブ AI のみ：うろつく／逃げる／草を食む判断、Python で学習した重みを使う局所 Dijkstra ナビゲーションと火の回避、およびそのモデルの安定化（光クラス、ヒステリシス）。ゲームルールやレンダリング、シミュレーションループは置きません | `rust_engine/native/mob_ai.c` + `mob_ai.h` |
+| **Python** | オフライン学習のみ：ナビゲーションと火の回避の重みを求め、`$XDG_CACHE_HOME/survive/<model>/model.json` にキャッシュします。共有のパーセプトロン、ロック、原子的な置き換え、キャッシュの無効化は `mob_learning.py` にあり、ダイジェストは学習スクリプトとこのモジュールを対象とするため、Python のソースが変わったときだけ学習し直します。キャッシュが有効なら Ruby のワーカーが Python を起動せずに重みを設定します（学習の起動でなく約 0.3 ms） | `rust_engine/native/mob_learning.py`、`train_navigation.py`、`train_fire_avoidance.py` |
+
+`bin/launcher-windows.c` は Windows のネイティブ入口（`SurviveGame.exe` が `bin\run.bat` を起動）で、パッケージ用のインフラでありゲームのロジックではありません。
 
 **ビルドとテスト**
 

@@ -1,4 +1,4 @@
-# Survive (Beta)
+ффффффффф# Survive (Beta)
 
 🌐 **🇬🇧 English** · [🇷🇺 Русский](README.ru.md) · [🇨🇳 中文](README.zh.md) · [🇯🇵 日本語](README.ja.md) · [🇫🇷 Français](README.fr.md) · [🇪🇸 Español](README.es.md) · [🇩🇪 Deutsch](README.de.md) · [🇮🇹 Italiano](README.it.md) · [🇵🇱 Polski](README.pl.md) · [🇰🇷 한국어](README.ko.md) · [🇸🇦 العربية](README.ar.md)
 
@@ -300,7 +300,8 @@ slot and is saved with the inventory.
 - A background Python 3 process trains a shared navigation model (5×5 maps,
   Dijkstra labels, averaged perceptron). Weights are cached under
   `$XDG_CACHE_HOME/survive/navigation` (or `~/.cache/survive/navigation`), with
-  an exclusive lock, atomic replacement and script SHA-256 invalidation. Rust
+  an exclusive lock, atomic replacement and SHA-256 invalidation over the trainer
+  and `mob_learning.py`. Rust
   supplies a 9×9 tile view; C searches reachable cells and the ranker picks
   between equal-cost routes. Without a model (or on Python/cache errors) the
   original policy remains active. See `rust_engine/native/NAVIGATION.md`. A second Python script trains the hostile fire-avoidance model (leaving the light of campfires and the player's torch): `rust_engine/native/train_fire_avoidance.py` caches weights under `$XDG_CACHE_HOME/survive/fire_avoidance`; the C policy applies the trained weights and smooths the choice with hysteresis so mobs escape steadily without chaotic jitter.
@@ -474,6 +475,20 @@ rust_engine/  Rust engine (game logic, chunks, visibility, Vulkan renderer)
 bin/          launchers, build/package scripts, benchmarks, sprite builders
 test/         Minitest suites (Ruby) and Python navigation tests
 ```
+
+### Language Boundaries
+
+Each language has one job; game rules never live in the C or Python layers.
+
+| Language | Responsibility | Where |
+| --- | --- | --- |
+| **Ruby** | Game flow and interface: session state, inventory and items, crafting recipes, menus, settings and localization, save orchestration, input handling, HUD drawing (Cairo/Glimmer), sound playback | `lib/`, `bin/` (Ruby scripts) |
+| **Rust** | Game engine: state and rules (`game/mod.rs`), world generation (`game/world.rs`), weather, snow and leaves (`game/weather.rs`), chunk packing (`game/storage.rs`), mob simulation, spawning and sleep fast-forward (`game/ai.rs`), player actions (`game/actions.rs`), engine tests (`game/tests.rs`), Vulkan renderer (`renderer.rs`), visibility culling (`visibility.rs`), Ruby FFI entry points (`lib.rs`) | `rust_engine/src/` |
+| **C** | Low-level mob AI only: wander/flee/graze decisions, local Dijkstra navigation and fire avoidance driven by the Python-trained weights, and the stabilisation of that model (light classes, hysteresis). No game rules, no rendering, no simulation loops | `rust_engine/native/mob_ai.c` + `mob_ai.h` |
+| **Python** | Offline training only: fits the navigation and fire-avoidance weights and caches them in `$XDG_CACHE_HOME/survive/<model>/model.json`. The shared perceptron, lock, atomic replace and cache invalidation live in `mob_learning.py`; the digest covers the trainer plus that module, so training repeats only when a Python source changes. With a valid cache the Ruby worker installs the weights without starting Python at all (≈0.3 ms instead of spawning the trainer) | `rust_engine/native/mob_learning.py`, `train_navigation.py`, `train_fire_avoidance.py` |
+
+`bin/launcher-windows.c` is the native Windows entry point (`SurviveGame.exe` spawns
+`bin\run.bat`); it is packaging infrastructure rather than game logic.
 
 ### Build and Test
 

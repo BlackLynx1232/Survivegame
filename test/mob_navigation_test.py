@@ -10,7 +10,13 @@ import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "rust_engine/native/train_navigation.py"
+SHARED = ROOT / "rust_engine/native/mob_learning.py"
 NAV = runpy.run_path(str(SCRIPT))
+
+
+def source_digest(script, shared):
+    """Same digest as mob_learning.source_digest: trainer, then shared module."""
+    return hashlib.sha256(Path(script).read_bytes() + Path(shared).read_bytes()).hexdigest()
 
 
 class NavigationTrainingTest(unittest.TestCase):
@@ -33,6 +39,8 @@ class NavigationTrainingTest(unittest.TestCase):
         try:
             script = fixture / "train.py"
             script.write_bytes(SCRIPT.read_bytes())
+            shared = fixture / "mob_learning.py"
+            shared.write_bytes(SHARED.read_bytes())
             cache = fixture / "cache"
             cmd = [sys.executable, "-I", str(script), str(cache)]
             processes = [subprocess.Popen(cmd) for _ in range(2)]
@@ -40,15 +48,21 @@ class NavigationTrainingTest(unittest.TestCase):
                 self.assertEqual(process.wait(timeout=30), 0)
             path = cache / "model.json"
             first = path.read_bytes()
-            self.assertEqual(json.loads(first)["source_sha256"], hashlib.sha256(script.read_bytes()).hexdigest())
+            self.assertEqual(json.loads(first)["source_sha256"], source_digest(script, shared))
             mtime = path.stat().st_mtime_ns
             subprocess.run(cmd, check=True, timeout=30)
             self.assertEqual(path.stat().st_mtime_ns, mtime)
+            # Правка общего модуля обучения тоже сбрасывает кэш весов.
+            shared.write_bytes(shared.read_bytes() + b"\n# changed shared module\n")
+            subprocess.run(cmd, check=True, timeout=30)
+            refreshed = json.loads(path.read_bytes())
+            self.assertNotEqual(refreshed["source_sha256"], json.loads(first)["source_sha256"])
+            self.assertEqual(refreshed["source_sha256"], source_digest(script, shared))
             script.write_bytes(script.read_bytes() + b"\n# changed trainer\n")
             subprocess.run(cmd, check=True, timeout=30)
             second = json.loads(path.read_bytes())
-            self.assertNotEqual(second["source_sha256"], json.loads(first)["source_sha256"])
-            self.assertEqual(second["source_sha256"], hashlib.sha256(script.read_bytes()).hexdigest())
+            self.assertNotEqual(second["source_sha256"], refreshed["source_sha256"])
+            self.assertEqual(second["source_sha256"], source_digest(script, shared))
         finally:
             shutil.rmtree(fixture)
 

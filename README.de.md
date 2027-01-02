@@ -189,7 +189,7 @@ Volles Set: 24 Wolle. Jedes Teil ist einzigartig, passt nur in seinen Slot und w
 - Zombies, Skelette, Spinnen und Vampire erscheinen nachts, verfolgen und greifen im Nahkampf an. Vampire sind am stärksten, Zombies/Skelette am schwächsten. Schwierigkeit ändert Schaden; friedlich verhindert Gegner. Bei Sonnenaufgang oder zu großer Entfernung verschwinden sie.
 - Spawn nur auf voll sichtbaren, freien Landfeldern in aktiven Chunks, mindestens 3 Felder vom Spieler. Tiere max. eines alle 10 s (Limit 8/12/16); Gegner Limit 4/6/8, Intervall 8/5/3 s.
 - Mob-Entscheidungen kommen aus kleinem C11-Modul (lokales Ausweichen, kein globales Pathfinding), Rust prüft und wendet an. Originale gerichtete 2D-Sprites (Gehen, Angriff, Treffer, Tod).
-- Hintergrund-Python-3 trainiert ein gemeinsames Navigationsmodell (5×5-Karten, Dijkstra-Labels, gemittelter Perzeptron). Gewichte im Cache `$XDG_CACHE_HOME/survive/navigation` (oder `~/.cache/survive/navigation`) mit exklusivem Lock, atomarem Ersetzen und Skript-SHA-256. Rust liefert 9×9-Sicht, C sucht erreichbare Zellen, der Ranker wählt gleich teure Wege. Ohne Modell bleibt alte Politik aktiv. Siehe `rust_engine/native/NAVIGATION.md`. Ein zweites Python-Skript trainiert das Feuervermeidungsmodell für feindliche Mobs (Verlassen des Lichts von Lagerfeuern und der Spielerfackel): `rust_engine/native/train_fire_avoidance.py` cacht Gewichte unter `$XDG_CACHE_HOME/survive/fire_avoidance`; die C-Politik wendet die fertigen Gewichte an und glättet die Wahl mit Hysterese, damit Mobs ruhig aus dem Licht fliehen.
+- Hintergrund-Python-3 trainiert ein gemeinsames Navigationsmodell (5×5-Karten, Dijkstra-Labels, gemittelter Perzeptron). Gewichte im Cache `$XDG_CACHE_HOME/survive/navigation` (oder `~/.cache/survive/navigation`) mit exklusivem Lock, atomarem Ersetzen und SHA-256 über Trainer und `mob_learning.py`. Rust liefert 9×9-Sicht, C sucht erreichbare Zellen, der Ranker wählt gleich teure Wege. Ohne Modell bleibt alte Politik aktiv. Siehe `rust_engine/native/NAVIGATION.md`. Ein zweites Python-Skript trainiert das Feuervermeidungsmodell für feindliche Mobs (Verlassen des Lichts von Lagerfeuern und der Spielerfackel): `rust_engine/native/train_fire_avoidance.py` cacht Gewichte unter `$XDG_CACHE_HOME/survive/fire_avoidance`; die C-Politik wendet die fertigen Gewichte an und glättet die Wahl mit Hysterese, damit Mobs ruhig aus dem Licht fliehen.
 - Feindliche Mobs fürchten Feuer: Sie fliehen vor brennenden Lagerfeuern und vor einem Spieler mit Fackel und betreten die beleuchtete Zone nicht; auch Tiere meiden brennende Lagerfeuer. Die linken Mob-Frames sind echte horizontale Spiegelbilder, daher stehen Mobs in jede Richtung aufrecht.
 
 ### Jahreszeiten, Wetter und Temperatur
@@ -249,6 +249,19 @@ rust_engine/  Rust-Engine (Logik, Chunks, Sichtbarkeit, Vulkan-Renderer)
 bin/          Launcher, Build/Paketierung, Benchmarks, Asset-Generatoren
 test/         Minitest-Suiten (Ruby) und Python-Navigationstests
 ```
+
+**Sprachgrenzen**
+
+Jede Sprache hat genau eine Aufgabe; Spielregeln liegen nie in der C- oder Python-Schicht.
+
+| Sprache | Verantwortung | Wo |
+| --- | --- | --- |
+| **Ruby** | Spielablauf und Oberfläche: Sitzungszustand, Inventar und Items, Rezepte, Menüs, Einstellungen und Lokalisierung, Speicher-Orchestrierung, Eingabe, HUD-Zeichnung (Cairo/Glimmer), Soundwiedergabe | `lib/`, `bin/` (Ruby-Skripte) |
+| **Rust** | Spiel-Engine: Zustand und Regeln (`game/mod.rs`), Weltgenerierung (`game/world.rs`), Wetter, Schnee und Laub (`game/weather.rs`), Chunk-Packung (`game/storage.rs`), Mob-Simulation, Spawn und Schlaf-Vorspulen (`game/ai.rs`), Spieleraktionen (`game/actions.rs`), Engine-Tests (`game/tests.rs`), Vulkan-Renderer (`renderer.rs`), Sichtbarkeits-Culling (`visibility.rs`), Ruby-FFI-Einstiegspunkte (`lib.rs`) | `rust_engine/src/` |
+| **C** | Nur Low-Level-Mob-KI: Entscheidungen zu Umherstreifen/Flucht/Weiden, lokale Dijkstra-Navigation und Feuervermeidung mit den in Python trainierten Gewichten sowie die Glättung dieses Modells (Lichtklassen, Hysterese). Keine Spielregeln, kein Rendering, keine Simulationsschleifen | `rust_engine/native/mob_ai.c` + `mob_ai.h` |
+| **Python** | Nur Offline-Training: ermittelt die Gewichte für Navigation und Feuervermeidung und legt sie unter `$XDG_CACHE_HOME/survive/<model>/model.json` ab. Gemeinsames Perzeptron, Sperre, atomares Ersetzen und Cache-Invalidierung liegen in `mob_learning.py`; der Digest umfasst Trainer und dieses Modul, daher wird nur bei geändertem Python-Quellcode neu trainiert. Bei gültigem Cache setzt der Ruby-Worker die Gewichte ein, ohne Python zu starten (≈0,3 ms statt Trainerstart) | `rust_engine/native/mob_learning.py`, `train_navigation.py`, `train_fire_avoidance.py` |
+
+`bin/launcher-windows.c` ist der native Einstiegspunkt für Windows (`SurviveGame.exe` startet `bin\run.bat`); es ist Paketierungs-Infrastruktur und keine Spiellogik.
 
 **Build und Tests**
 

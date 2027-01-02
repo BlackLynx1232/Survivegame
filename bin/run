@@ -97,6 +97,12 @@ if [[ -z "${BUNDLE_PATH:-}" ]]; then
       break
     fi
   done
+  # Гемов ещё нет (например, чужой ПК и клон без vendor/gems): ставим их в
+  # пользовательский каталог. Системный /var/lib/gems/... доступен только
+  # root, и Bundler падает с PermissionError.
+  if [[ -z "${BUNDLE_PATH:-}" && -n "$ruby_abi" ]]; then
+    export BUNDLE_PATH="$HOME/.local/share/gem/bundle/cruby/$ruby_abi"
+  fi
 fi
 
 # Если все гемы из Gemfile.lock уже установлены, Ruby запускается напрямую:
@@ -130,11 +136,18 @@ if [[ -n "$bundle_bin" && -f Gemfile ]]; then
   if ! "$bundle_bin" check >/dev/null 2>&1; then
     echo "Ruby gems are missing, installing with Bundler..." >&2
     if ! "$bundle_bin" install; then
-      echo "Could not install Ruby gems. Run manually: $bundle_bin install" >&2
+      echo "Could not install Ruby gems." >&2
+      echo "Run manually: BUNDLE_PATH=\"${BUNDLE_PATH:-$HOME/.local/share/gem/bundle/cruby/$ruby_abi}\" $bundle_bin install" >&2
+      echo "Native gems are compiled by a C compiler: sudo apt install build-essential ruby-dev (Ubuntu/Debian)." >&2
       exit 1
     fi
   fi
   exec "$bundle_bin" exec "$RUBY" lib/main.rb
+fi
+
+if [[ -z "$bundle_bin" ]]; then
+  echo "Bundler not found and the game gems are not installed." >&2
+  echo "Install Bundler (sudo apt install ruby-bundler) or use a portable build that ships vendor/gems." >&2
 fi
 
 exec "$RUBY" lib/main.rb

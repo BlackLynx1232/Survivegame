@@ -9,7 +9,6 @@ module SoundConfig
   EVENT_MAP = {
     # UI
     button_click: '506054__mellau__button-click-1',
-    button_hover: 'button_hover',
 
     # Атмосфера / окружение
     ambience_forest: '564436__fester993__forest-ambience-1',
@@ -46,10 +45,10 @@ module SoundConfig
     mob_animal_attack: '710300__michaelperfect__sheep-baaing-5-norwegian-sheep-expressing-itself-concisely',
     mob_animal_death: '710300__michaelperfect__sheep-baaing-5-norwegian-sheep-expressing-itself-concisely',
 
-    # Корова (то же животное, свой голос). Freesound 546481, CC0.
-    mob_cow_walk: '546481__invertedturtle__cow-moo',
-    mob_cow_hurt: '546481__invertedturtle__cow-moo',
-    mob_cow_death: '546481__invertedturtle__cow-moo',
+    # Корова (то же животное, свой голос).
+    mob_cow_walk: 'dragon-studio-cow-moo-390282',
+    mob_cow_hurt: 'dragon-studio-cow-moo-390282',
+    mob_cow_death: 'dragon-studio-cow-moo-390282',
 
     # Игрок — атака / добыча (используют общие звуки)
     player_attack: '533165__umnachtung__zombiemonster-roars-growls-grunts-devouring-sounds-juicy',
